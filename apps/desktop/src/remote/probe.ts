@@ -12,7 +12,7 @@ export function powershellCommand(script: string): string {
 export const quoteSh = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 export const quotePs = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
-const POSIX_PROBE = `printf '__OMP_PROBE__\\n'; uname -s; uname -m; printf '%s\\n' "$HOME"; printf '%s\\n' "$XDG_DATA_HOME"; command -v tar || true; getconf GNU_LIBC_VERSION 2>/dev/null || true; df -Pk "$HOME" | tail -1`;
+const POSIX_PROBE = `printf '__OMP_PROBE__\\n'; uname -s; uname -m; printf '%s\\n' "$HOME"; printf '%s\\n' "$XDG_DATA_HOME"; command -v tar || true; getconf GNU_LIBC_VERSION 2>/dev/null || true; ldd --version 2>&1 | head -n 1 || true; df -Pk "$HOME" | tail -1`;
 const WINDOWS_PROBE = `$ErrorActionPreference='Stop'; $arch=if($env:PROCESSOR_ARCHITEW6432){$env:PROCESSOR_ARCHITEW6432}else{$env:PROCESSOR_ARCHITECTURE}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Write-Output '__OMP_WINDOWS__'; @{platform='win32';arch=$arch.ToLower();home=$env:USERPROFILE;root=(Join-Path $env:LOCALAPPDATA 'omp-studio\\remote');shell='powershell';freeBytes=(Get-PSDrive -Name ($env:USERPROFILE.Substring(0,1))).Free} | ConvertTo-Json -Compress`;
 
 /** Bootstrap runs before there is a Node executable on the remote machine. */
@@ -20,10 +20,11 @@ export async function detectRemoteEnvironment(connection: SshConnection & { inst
   let output = "";
   try { output = await run(connection, `sh -c ${quoteSh(POSIX_PROBE)}`, undefined, 30_000, signal, authentication); }
   catch (error) {
-    if (connection.kind === "wsl" || signal?.aborted || error instanceof RemoteConnectionError && ["network", "authentication", "host-key", "cancelled"].includes(error.connectionCode)) throw error;
+    if (connection.kind === "wsl" || connection.kind === "container" || signal?.aborted || error instanceof RemoteConnectionError && ["network", "authentication", "host-key", "cancelled"].includes(error.connectionCode)) throw error;
   }
   const fields = output.slice(output.indexOf("__OMP_PROBE__") + "__OMP_PROBE__".length).trim().split(/\r?\n/u);
   if (connection.kind === "wsl" && (!output.includes("__OMP_PROBE__") || fields[0] !== "Linux")) throw new RemoteConnectionError("environment", desktopText("未能在 WSL 发行版中检测到 Linux", "Could not detect Linux in the WSL distribution"));
+  if (connection.kind === "container" && (!output.includes("__OMP_PROBE__") || fields[0] !== "Linux")) throw new RemoteConnectionError("environment", desktopText("未能在容器中检测到 Linux；需要 Linux 容器和 /bin/sh", "Could not detect Linux in the container; a Linux container with /bin/sh is required"));
   let environment: RemoteEnvironment;
   if (output.includes("__OMP_PROBE__") && /^(Linux|Darwin)$/u.test(fields[0] ?? "")) {
     const platform = fields[0] === "Darwin" ? "darwin" : "linux";
@@ -33,6 +34,7 @@ export async function detectRemoteEnvironment(connection: SshConnection & { inst
     if (!fields[4]) throw new RemoteConnectionError("environment", desktopText("远端缺少 tar，无法解压私有运行环境", "Remote machine is missing tar, cannot extract the private runtime environment"));
     const libc = /glibc (\d+)\.(\d+)/u.exec(fields[5] ?? "");
     if (platform === "linux" && libc && (Number(libc[1]) < 2 || Number(libc[1]) === 2 && Number(libc[2]) < 28)) throw new RemoteConnectionError("environment", desktopText("远端 glibc 低于 2.28，无法运行随包 Node；请升级远端系统", "Remote glibc is older than 2.28 and cannot run bundled Node; please upgrade the remote OS"));
+    if (platform === "linux" && /musl/iu.test(fields[6] ?? "")) throw new RemoteConnectionError("environment", desktopText("当前签名运行环境仅支持 glibc；Alpine/musl 容器需要单独的 musl 制品", "The signed runtime environment currently supports glibc only; Alpine/musl containers require a separate musl artifact"));
     environment = { platform, arch, home, root, node: "node", version: "", shell: "posix" };
   } else {
     output = await run(connection, powershellCommand(WINDOWS_PROBE), undefined, 30_000, signal, authentication);

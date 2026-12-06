@@ -1,11 +1,13 @@
 import { sshAuthenticationRequest, type SshAuthentication } from "./authentication.js";
 import { sshArguments, systemSshExecutable, type SshConnection } from "./platform.js";
 import { wslCommandArgs, wslExecutable } from "./wsl.js";
+import { containerSpawn } from "./containers.js";
 import { RemoteConnectionError } from "./errors.js";
 import { desktopText } from "../desktop-language-shared.js";
 
 export interface RemoteSpawn { file: string; args: string[]; env?: NodeJS.ProcessEnv; dispose(): void; }
 export function remoteSpawn(profile: SshConnection, command: string, authentication?: SshAuthentication, options?: { tty?: boolean; sshExecutable?: string | undefined }): RemoteSpawn {
+  if (profile.kind === "container") return containerSpawn(profile, command, options);
   if (profile.kind === "wsl") {
     const file = wslExecutable();
     if (!file) throw new RemoteConnectionError("configuration", desktopText("未安装 WSL", "WSL is not installed"));

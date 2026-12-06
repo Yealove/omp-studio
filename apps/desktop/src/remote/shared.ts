@@ -1,22 +1,30 @@
 import type { ClientBootstrap, ClientCommandAccepted, ClientCommandRequest, ClientEvent, ClientQueryRequest, ClientQueryResponse, CommandName, QueryName, WorkspaceListReadModel } from "@omp-studio/client-contract";
+import { desktopText } from "../desktop-language-shared.js";
 
 export const REMOTE_CHANNELS = {
   openContext: "omp-studio:remote:open-context", closeContext: "omp-studio:remote:close-context",
   installRuntime: "omp-studio:remote:install-runtime",
   approve: "omp-studio:remote:approve", retryNetwork: "omp-studio:remote:retry-network",
   wslDistributions: "omp-studio:remote:wsl-distributions", ensureWsl: "omp-studio:remote:ensure-wsl",
+  containers: "omp-studio:remote:containers", ensureContainer: "omp-studio:remote:ensure-container",
   list: "omp-studio:remote:list", save: "omp-studio:remote:save", remove: "omp-studio:remote:remove", connect: "omp-studio:remote:connect", disconnect: "omp-studio:remote:disconnect", select: "omp-studio:remote:select",
   bootstrap: "omp-studio:remote:bootstrap", query: "omp-studio:remote:query", command: "omp-studio:remote:command", directories: "omp-studio:remote:directories", register: "omp-studio:remote:register", event: "omp-studio:remote:event", changed: "omp-studio:remote:changed",
 } as const;
 export type RemoteNetworkMode = "remote-first" | "remote-only" | "local-only";
 export type RemotePreparationStage = "probe" | "confirmation" | "download" | "upload" | "install" | "verify" | "configure" | "connect";
-export type RemoteTargetKind = "ssh" | "wsl";
+export type RemoteTargetKind = "ssh" | "wsl" | "container";
 export interface WslDistribution { name: string; version: 1 | 2; running: boolean; isDefault: boolean; }
 export interface WslInventory { available: boolean; distributions: WslDistribution[]; }
-export function targetNoun(profile?: { kind?: RemoteTargetKind }): "SSH" | "WSL" { return profile?.kind === "wsl" ? "WSL" : "SSH"; }
+export interface ContainerSummary { id: string; name: string; image: string; status: string; devcontainer: boolean; }
+export interface ContainerInventory { available: boolean; docker?: "native" | "wsl"; distro?: string; containers: ContainerSummary[]; message?: string; }
+export function targetNoun(profile?: { kind?: RemoteTargetKind }): string {
+  return profile?.kind === "wsl" ? "WSL" : profile?.kind === "container" ? desktopText("容器", "Container") : "SSH";
+}
 export interface RemoteConnectionProfile {
   kind?: RemoteTargetKind; distro?: string;
   id: string; name: string; host: string; user?: string; port?: number;
+  /** Container targets are attached to an existing running container. */
+  containerId?: string; containerName?: string; containerUser?: string; dockerDistro?: string;
   /** Detected information retained for display; never a user-supplied requirement. */
   platform?: "linux" | "win32" | "darwin";
   arch?: string; authMode?: "agent" | "password";
@@ -49,6 +57,8 @@ export interface RemoteDirectoryList { path: string; parent: string; directories
 export interface RemoteApi {
   wslDistributions?(): Promise<WslInventory>;
   ensureWsl?(distro: string): Promise<RemoteConnectionProfile>;
+  containers?(): Promise<ContainerInventory>;
+  ensureContainer?(id: string): Promise<RemoteConnectionProfile>;
   list(): Promise<RemoteInventory>;
   save(profile: Omit<RemoteConnectionProfile, "id"> & { id?: string }): Promise<RemoteConnectionProfile>;
   remove(id: string): Promise<void>;

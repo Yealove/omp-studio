@@ -6,7 +6,7 @@ import type { IconName } from "../icons";
 import { PLATFORM } from "../platform";
 
 export function useWorkspaceFileActions({ workspace, remote, targetId, onNotice, onOpenDisassembler }: {
-  workspace: WorkspaceListReadModel["workspaces"][number] | undefined; remote: false | "ssh" | "wsl"; targetId: string | null;
+  workspace: WorkspaceListReadModel["workspaces"][number] | undefined; remote: false | "ssh" | "wsl" | "container"; targetId: string | null;
   onNotice(notice: { text: string; icon: IconName }): void; onOpenDisassembler(path: string): void;
 }) {
   const { resolvedLanguage } = useI18n();
@@ -31,7 +31,7 @@ export function useWorkspaceFileActions({ workspace, remote, targetId, onNotice,
       cancelled = true;
     };
   }, [workspace]);
-  const fileShellUnavailable = remote === "ssh"
+  const fileShellUnavailable = remote === "ssh" || remote === "container"
     ? (zh ? "远程文件请先下载，再使用系统应用打开" : "Download remote files before opening with a system app")
     : globalThis.ompStudioChrome?.openFile === undefined
       ? (zh ? "仅桌面端可用" : "Desktop app only")

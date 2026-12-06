@@ -180,6 +180,23 @@ it("refreshes WSL distributions, translates the mounted menu and connects the en
   expect(ensure).toHaveBeenCalledWith("Ubuntu");
   expect(vi.mocked(remote.connect).mock.calls[0]?.[0]).toBe(profile.id);
 });
+it("lists running containers and connects the ensured container profile", async () => {
+  const remote = api();
+  const id = "a".repeat(64);
+  const profile = { id: `container-${id}`, name: "studio-dev", host: "studio-dev", kind: "container" as const, containerId: id, containerName: "studio-dev", containerUser: "vscode" };
+  remote.containers = vi.fn(async () => ({ available: true, docker: "native" as const, containers: [{ id, name: "studio-dev", image: "ubuntu:24.04", status: "Up 2 hours", devcontainer: true }] }));
+  remote.ensureContainer = vi.fn(async () => profile);
+  remote.list = vi.fn(async () => ({ profiles: [profile], statuses: [] }));
+  globalThis.ompStudioRemote = remote;
+  render(<ExecutionTargets client={local}>{() => <ExecutionTargetPicker />}</ExecutionTargets>);
+  fireEvent.click(await screen.findByRole("button", { name: /此计算机/ }));
+  const row = await screen.findByRole("menuitem", { name: /studio-dev/ });
+  expect(screen.getByText("容器")).toBeTruthy();
+  fireEvent.click(row);
+  await waitFor(() => expect(remote.ensureContainer).toHaveBeenCalledWith(id));
+  await waitFor(() => expect(remote.connect).toHaveBeenCalledWith(profile.id, undefined));
+});
+
 it("omits the group when WSL discovery reports unavailable", async () => {
   const remote = api();
   remote.wslDistributions = vi.fn(async () => ({ available: false, distributions: [] }));

@@ -188,7 +188,7 @@ export function FileMenuContent({ target, openers, onRun, desktopActionsReason }
         onPick={(openerId) => onRun({ type: "openWith", openerId })}
       />
       <div className="menu-sep" />
-      {kind !== "wsl" && target.kind==="file"&&(/\.(exe|dll|so|dylib|bin|elf|i64|idb|sys|o|a)$/i.test(target.path)||(PLATFORM==="darwin"&&!target.name.includes(".")))?<MenuItem icon="code" onClick={()=>onRun({type:"disassembler"})} {...desktopOnly}>{t("capabilities.disassemblerTab")}</MenuItem>:null}
+      {kind !== "wsl" && kind !== "container" && target.kind==="file"&&(/\.(exe|dll|so|dylib|bin|elf|i64|idb|sys|o|a)$/i.test(target.path)||(PLATFORM==="darwin"&&!target.name.includes(".")))?<MenuItem icon="code" onClick={()=>onRun({type:"disassembler"})} {...desktopOnly}>{t("capabilities.disassemblerTab")}</MenuItem>:null}
       <MenuItem icon="folder-open" onClick={() => onRun({ type: "reveal" })} {...desktopOnly}>
         {t("shell.fileRevealInExplorer", { fileManager: fileManagerName(t) })}
       </MenuItem>

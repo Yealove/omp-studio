@@ -3588,6 +3588,7 @@ export const en: LocaleDictionary = {
     "local": "This computer",
     "remote": "SSH · {name}",
     "remoteWsl": "WSL · {name}",
+    "remoteContainer": "Dev Container · {name}",
     "noProject": "No project",
     "noRepository": "Not a Git repository",
     "detached": "Detached HEAD",

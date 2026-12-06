@@ -122,7 +122,7 @@ export class RemoteEnvironmentInstaller {
   }
   private async start(profile: RemoteConnectionProfile, environment: RemoteEnvironment, installed: RemoteInstallation, authentication: SshAuthentication | undefined, signal: AbortSignal): Promise<void> {
     let input: Buffer | undefined;
-    if (profile.kind === "wsl") {
+    if (profile.kind === "wsl" || profile.kind === "container") {
       try {
         const marker = "__OMP_ENV__\n";
         const capture = await runSsh(profile, '"${SHELL:-/bin/sh}" -lic ' + quoteSh('printf "\\n__OMP_ENV__\\n"; env -0') + ' </dev/null 2>/dev/null', undefined, 10_000, signal);

@@ -2573,8 +2573,8 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
   const realActiveWorkspace = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
   // 桌面 shell 函数是否存在与是否有活动项目无关（侧栏项目行 ⋯ 菜单按行禁用只看它）；
   // 顶栏 / 应用菜单额外要求有活动项目，见 projectShellUnavailable。
-  const projectShellFunctionsUnavailable = executionTarget.kind === "ssh"
-    ? (zh ? "SSH 工作区不支持在本机打开" : "Not available for SSH workspaces")
+  const projectShellFunctionsUnavailable = executionTarget.kind === "ssh" || executionTarget.kind === "container"
+    ? (executionTarget.kind === "container" ? (zh ? "容器工作区不支持在本机打开" : "Not available for container workspaces") : (zh ? "SSH 工作区不支持在本机打开" : "Not available for SSH workspaces"))
     : globalThis.ompStudioChrome?.openProjectInEditor === undefined || globalThis.ompStudioChrome?.openProjectDirectory === undefined
     ? (zh ? "仅桌面端可用" : "Desktop only")
     : undefined;

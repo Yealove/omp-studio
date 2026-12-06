@@ -5,7 +5,7 @@ import { remoteLaunchCommand, type RemotePlatform, type RemoteShell, type SshCon
 import { RemotePeer, RemoteRequestTimeout, REMOTE_PROTOCOL_VERSION, type RemoteAttachment } from "./wire.js";
 import type { RemoteHello } from "./server.js";
 import { type SshAuthentication } from "./authentication.js";
-import { RemoteConnectionError, connectionCancelled, sshFailure, wslFailure } from "./errors.js";
+import { RemoteConnectionError, connectionCancelled, containerFailure, sshFailure, wslFailure } from "./errors.js";
 import { Transform } from "node:stream";
 import { remoteSpawn } from "./channel.js";
 import { targetNoun } from "./shared.js";
@@ -70,9 +70,9 @@ export class SshRemoteTransport implements ClientTransport {
   static async connect(options: SshRemoteOptions): Promise<SshRemoteTransport> {
     options.signal?.throwIfAborted();
     const launch = remoteSpawn(options.connection, options.launchCommand ?? remoteLaunchCommand(options.shell, options.executable, options.args), options.authentication, { sshExecutable: options.sshExecutable });
-    const wsl = options.connection.kind === "wsl";
+    const wsl = options.connection.kind === "wsl" || (options.connection.kind === "container" && Boolean(options.connection.dockerDistro));
     const noun = targetNoun(options.connection);
-    const failure = wsl ? wslFailure : sshFailure;
+    const failure = options.connection.kind === "container" ? containerFailure : wsl ? wslFailure : sshFailure;
     let child: ChildProcessWithoutNullStreams;
     try { child = (options.spawnProcess ?? spawn)(launch.file, launch.args, { stdio: "pipe", windowsHide: true, shell: false, env: launch.env }) as ChildProcessWithoutNullStreams; }
     catch (error) { launch.dispose(); throw failure("", error); }

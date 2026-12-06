@@ -5,7 +5,7 @@ import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { PLATFORM } from "../platform";
-import { PREVIEW_WSL_DIRECTORY, PREVIEW_WSL_DISTROS, PREVIEW_SSH_TARGETS } from "../preview/fixtures";
+import { PREVIEW_CONTAINERS, PREVIEW_WSL_DIRECTORY, PREVIEW_WSL_DISTROS, PREVIEW_SSH_TARGETS } from "../preview/fixtures";
 import { useExecutionTarget, useTargetMemory } from "./ExecutionTargets";
 import { SshPasswordDialog } from "./SshPasswordDialog";
 import { SshPreparationDialog } from "./SshPreparationDialog";
@@ -48,7 +48,7 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
   const [directoryTarget, setDirectoryTarget] = useState<string>();
   const [directories, setDirectories] = useState<RemoteDirectoryList>();
   const [path, setPath] = useState("");
-  const [demo, setDemo] = useTargetMemory<{ kind: "ssh" | "wsl"; name: string } | null>("preview-execution-target", () => null);
+  const [demo, setDemo] = useTargetMemory<{ kind: "ssh" | "wsl" | "container"; name: string } | null>("preview-execution-target", () => null);
   const [demoDirectory, setDemoDirectory] = useState(false);
   const [demoPath, setDemoPath] = useState(PREVIEW_WSL_DIRECTORY);
   const [demoPasswordProfile, setDemoPasswordProfile] = useState<RemoteConnectionProfile>();
@@ -61,6 +61,7 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
   const status = target.inventory.statuses.find(value => value.id === target.id);
   const localLabel = zh ? "此计算机" : "This computer";
   const isWsl = preview ? demo?.kind === "wsl" : target.kind === "wsl";
+  const isContainer = preview ? demo?.kind === "container" : target.kind === "container";
   const label = preview ? demo ? executionTargetLabel(demo.kind, demo.name) : localLabel : target.id ? executionTargetLabel(target.kind, target.name) : localLabel;
   const unavailable = !preview && !target.api;
   const installing = status?.operation === "installing-runtime";
@@ -101,13 +102,15 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
     setOpen(false); setDirectoryTarget(id); setDirectories(undefined); setPath(recent ?? "");
     void run(() => browse(id, recent));
   };
-  const choose = (requested: string | null, kind: "ssh" | "wsl" = "ssh") => {
+  const choose = (requested: string | null, kind: "ssh" | "wsl" | "container" = "ssh") => {
     closeMenu();
     if (preview) { setDemo(requested ? { kind, name: requested } : null); return; }
     if (!target.api) return;
     cancelled.current = false;
     void run(async () => {
-      const id = kind === "wsl" && requested ? (await target.api!.ensureWsl!(requested)).id : requested;
+      const id = kind === "wsl" && requested ? (await target.api!.ensureWsl!(requested)).id
+        : kind === "container" && requested ? (await target.api!.ensureContainer!(requested)).id
+        : requested;
       if (id === null) { await target.select(null); return; }
       if (target.inventory.statuses.find(value => value.id === id)?.state !== "connected") {
         setConnectingId(id);
@@ -161,21 +164,29 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
       else { setDirectoryTarget(saved.id); await browse(saved.id, saved.lastDirectory); }
     } finally { setConnectingId(undefined); }
   });
-  const profiles = preview ? PREVIEW_SSH_TARGETS : target.inventory.profiles.filter(profile => profile.kind !== "wsl");
+  const profiles = preview ? PREVIEW_SSH_TARGETS : target.inventory.profiles.filter(profile => profile.kind !== "wsl" && profile.kind !== "container");
   const wsl = preview ? { available: true, distributions: PREVIEW_WSL_DISTROS } : target.wsl;
   const looking = !preview && PLATFORM === "win32" && !!target.api?.wslDistributions && !wsl;
   const missing = preview || !wsl?.available ? [] : target.inventory.profiles.filter(profile => profile.kind === "wsl" && !wsl.distributions.some(item => item.name === profile.distro));
+  const containers = preview ? { available: true, docker: "native" as const, containers: PREVIEW_CONTAINERS } : target.containers;
+  const lookingContainers = !preview && !!target.api?.containers && !containers;
+  const containerProfiles = target.inventory.profiles.filter(profile => profile.kind === "container");
+  const missingContainers = !preview && containers?.available
+    ? containerProfiles.filter(profile => !containers.containers.some(container => container.id === profile.containerId))
+    : [];
   const wslHelp = zh ? "默认使用 WSL 网络，失败时经本机联网。模型配置从本机同步；文件、Git 和终端在 WSL 中运行。断开后发行版可能因空闲而停止，未完成的任务会中断。" : "Uses the WSL network first and falls back through this computer. Model config syncs from this computer; files, Git, and terminals run in WSL. After disconnecting, the distribution may stop when idle and interrupt unfinished tasks.";
+  const containerHelp = zh ? "只附加运行中的容器；当前版本不会读取 devcontainer.json 或启动、重建容器。文件、Git、Agent 和终端在容器内运行，断开不会停止容器。" : "Attaches to a running container only. This version does not read devcontainer.json or start/rebuild containers. Files, Git, the Agent, and terminals run inside the container; disconnecting does not stop it.";
   const directoryProfile = target.inventory.profiles.find(item => item.id === directoryTarget);
-  const wslDirectory = (preview && demoDirectory) || directoryProfile?.kind === "wsl";
+  const wslDirectory = (preview && demoDirectory && demo?.kind === "wsl") || directoryProfile?.kind === "wsl";
+  const containerDirectory = (preview && demoDirectory && demo?.kind === "container") || directoryProfile?.kind === "container";
   const directoryName = preview && demoDirectory ? demo?.name : directoryProfile?.name;
   const displayError = error || target.inventoryError;
   const networkLabels: Record<RemoteNetworkMode, string> = { "remote-first": zh ? "远端优先" : "Remote first", "remote-only": zh ? "仅远端" : "Remote only", "local-only": zh ? "仅本机" : "Via this computer" };
   const advancedSummary = [networkLabels[networkMode], installRoot.trim() ? (zh ? "自定义目录" : "Custom directory") : "", localProxyUrl.trim() ? (zh ? "上游代理" : "Upstream proxy") : ""].filter(Boolean).join(" · ");
 
   return <span className="execution-picker">
-    <button ref={button} type="button" className="ctx-item ctx-project-switch" aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => { onOpen?.(); if (!open) target.refreshWsl(); setOpen(value => !value); setError(""); }}>
-      {busy ? <span className="spinner" /> : <Icon name={isWsl ? "layers" : "terminal"} extra="sm" />}
+    <button ref={button} type="button" className="ctx-item ctx-project-switch" aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => { onOpen?.(); if (!open) { target.refreshWsl(); target.refreshContainers(); } setOpen(value => !value); setError(""); }}>
+      {busy ? <span className="spinner" /> : <Icon name={isWsl ? "layers" : isContainer ? "package" : "terminal"} extra="sm" />}
       <span>{label}</span>
       {!preview && target.id && status?.state !== "connected" ? <span className={remoteConnectionPending(status) ? "remote-pending" : "remote-offline"}>{remoteStatusLabel(status, zh)}</span> : null}
       {preview && marks ? <span className="chip xs">{zh ? "演示" : "Preview"}</span> : null}
@@ -215,6 +226,25 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
             <button className="icon-btn" aria-label={zh ? `移除 ${profile.name}` : `Remove ${profile.name}`} onClick={() => void run(async () => { if (target.id === profile.id) await target.select(null); await target.api!.disconnect(profile.id); await target.api!.remove(profile.id); await target.refresh(); })}><Icon name="x" extra="sm" /></button>
           </div>)}
         </> : null}
+        {containers || lookingContainers || containerProfiles.length ? <>
+          <div className="menu-label">{zh ? "容器" : "Containers"}</div>
+          {lookingContainers ? <p className="execution-menu-help">{zh ? "正在查找运行中的容器…" : "Looking for running containers…"}</p> : null}
+          {containers?.available && !containers.containers.length ? <p className="execution-menu-help">{zh ? "未找到运行中的容器。请先在 VS Code 或其他工具中启动 Dev Container。" : "No running containers found. Start a Dev Container in VS Code or another tool first."}</p> : null}
+          {containers && !containers.available ? <p className="execution-menu-help">{containers.message ?? (zh ? "Docker 不可用。" : "Docker is unavailable.")}</p> : null}
+          {containers?.containers.map(container => {
+            const profile = target.inventory.profiles.find(item => item.kind === "container" && item.containerId === container.id);
+            const state = !preview && profile ? target.inventory.statuses.find(item => item.id === profile.id) : undefined;
+            const selected = preview ? isContainer && demo?.name === container.name : profile?.id === target.id;
+            return <button key={container.id} role="menuitem" className="execution-menu-row" disabled={!preview && !target.api?.ensureContainer} onClick={() => choose(preview ? container.name : container.id, "container")}>
+              <Icon name="package" extra="sm" /><span>{container.name}<small>{container.image} · {container.devcontainer ? "Dev Container" : (zh ? "容器" : "Container")}{container.status ? ` · ${container.status}` : ""}{!preview && state ? ` · ${remoteStatusLabel(state, zh)}` : ""}</small></span>{selected ? <Icon name="check" extra="sm" /> : null}
+            </button>;
+          })}
+          {missingContainers.map(profile => <div className="execution-profile" key={profile.id}>
+            <button className="execution-menu-row" disabled role="menuitem"><Icon name="package" extra="sm" /><span>{profile.name}<small>{zh ? "容器未运行或已移除" : "Container is not running or was removed"}</small></span></button>
+            <button className="icon-btn" aria-label={zh ? `移除 ${profile.name}` : `Remove ${profile.name}`} onClick={() => void run(async () => { if (target.id === profile.id) await target.select(null); await target.api!.disconnect(profile.id); await target.api!.remove(profile.id); await target.refresh(); })}><Icon name="x" extra="sm" /></button>
+          </div>)}
+          {!isContainer ? <p className="execution-menu-help">{containerHelp}</p> : null}
+        </> : null}
         {profiles.length ? <div className="menu-label">SSH</div> : null}
         {profiles.map(profile => {
           const state = target.inventory.statuses.find(value => value.id === profile.id);
@@ -231,14 +261,14 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
         })}
         <div className="menu-sep" />
         <button className="execution-menu-row" role="menuitem" disabled={unavailable} onClick={() => edit()}><Icon name="plus" extra="sm" /><span>{zh ? "添加 SSH 连接" : "Add SSH connection"}</span></button>
-        {(preview ? isWsl : target.id) ? <>
-          <button className="execution-menu-row" role="menuitem" disabled={!preview && (status?.state !== "connected" || installing)} onClick={() => { if (preview) { closeMenu(); setDemoDirectory(true); setPath(demoPath); } else openDirectory(target.id!); }}><Icon name="folder-open" extra="sm" /><span>{isWsl ? (zh ? "选择 WSL 目录" : "Select WSL directory") : zh ? "选择远端目录" : "Select remote directory"}</span></button>
-          <button className="execution-menu-row" role="menuitem" disabled={installing} onClick={() => { closeMenu(); if (preview) { setDemo(null); return; } void run(async () => { await target.api!.disconnect(target.id!); await target.refresh(); }); }}><Icon name="x" extra="sm" /><span>{isWsl ? (zh ? "断开 WSL" : "Disconnect WSL") : zh ? "断开 SSH（不停止任务）" : "Disconnect SSH (keep tasks running)"}</span></button>
+        {(preview ? isWsl || isContainer : target.id) ? <>
+          <button className="execution-menu-row" role="menuitem" disabled={!preview && (status?.state !== "connected" || installing)} onClick={() => { if (preview) { closeMenu(); setDemoDirectory(true); setPath(isContainer ? "/workspaces/studio-dev" : demoPath); } else openDirectory(target.id!); }}><Icon name="folder-open" extra="sm" /><span>{isWsl ? (zh ? "选择 WSL 目录" : "Select WSL directory") : isContainer ? (zh ? "选择容器目录" : "Select container directory") : zh ? "选择远端目录" : "Select remote directory"}</span></button>
+          <button className="execution-menu-row" role="menuitem" disabled={installing} onClick={() => { closeMenu(); if (preview) { setDemo(null); return; } void run(async () => { await target.api!.disconnect(target.id!); await target.refresh(); }); }}><Icon name="x" extra="sm" /><span>{isWsl ? (zh ? "断开 WSL" : "Disconnect WSL") : isContainer ? (zh ? "断开容器（不停止任务）" : "Disconnect container (keep tasks running)") : zh ? "断开 SSH（不停止任务）" : "Disconnect SSH (keep tasks running)"}</span></button>
           <button className="execution-menu-row" role="menuitem" disabled={preview || status?.state !== "connected" || installing} onClick={() => { closeMenu(); void run(async () => { const result = await target.api!.installRuntime(target.id!); if (result.installed) { await target.refresh(); await target.select(target.id); } }); }}><Icon name="arrow-d" extra="sm" /><span>{zh ? "导入签名 Runtime" : "Import signed Runtime"}</span></button>
-          <button className="execution-menu-row" role="menuitem" disabled={!preview && status?.state !== "connected"} onClick={() => { closeMenu(); if (preview) return; void run(() => target.api!.retryNetwork(target.id!)); }}><Icon name="refresh" extra="sm" /><span>{isWsl ? (zh ? "重新检查 WSL 网络" : "Recheck WSL network") : zh ? "重新检查远端网络" : "Recheck remote network"}</span></button>
-          {isWsl ? <p className="execution-menu-help">{wslHelp}</p> : status?.networkMessage ? <p className="execution-menu-help">{status.networkMessage}</p> : null}
+          <button className="execution-menu-row" role="menuitem" disabled={!preview && status?.state !== "connected"} onClick={() => { closeMenu(); if (preview) return; void run(() => target.api!.retryNetwork(target.id!)); }}><Icon name="refresh" extra="sm" /><span>{isWsl ? (zh ? "重新检查 WSL 网络" : "Recheck WSL network") : isContainer ? (zh ? "重新检查容器网络" : "Recheck container network") : zh ? "重新检查远端网络" : "Recheck remote network"}</span></button>
+          {isWsl ? <p className="execution-menu-help">{wslHelp}</p> : isContainer ? <p className="execution-menu-help">{containerHelp}</p> : status?.networkMessage ? <p className="execution-menu-help">{status.networkMessage}</p> : null}
         </> : null}
-        {unavailable ? <p className="execution-menu-help">{zh ? "SSH 连接需要桌面客户端。" : "SSH connections require the desktop app."}</p> : null}
+        {unavailable ? <p className="execution-menu-help">{zh ? "SSH 与容器连接需要桌面客户端。" : "SSH and container connections require the desktop app."}</p> : null}
       </div>
     </> : null}
     {displayError && !modalOpen ? <span className="execution-error" role="alert">{displayError}</span> : null}
@@ -279,11 +309,11 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
           <button className="btn primary" disabled={busy}>{busy ? <><span className="spinner" aria-hidden="true" />{zh ? "连接中…" : "Connecting…"}</> : `${zh ? "连接并检查" : "Connect & inspect"}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`}</button>
         </footer>
       </form> : <form onSubmit={event => { event.preventDefault(); if (preview) { setDemoPath(path); closeModal(); return; } if (!directoryTarget) return; void run(async () => { await target.api!.register(directoryTarget, path); await target.select(directoryTarget); setDirectoryTarget(undefined); }); }}>
-        <SshDialogHead icon="folder-open" titleId="ssh-dialog-title" title={wslDirectory ? (zh ? "选择 WSL 项目目录" : "Choose WSL project directory") : (zh ? "选择远端项目目录" : "Choose remote project directory")}
-          sub={<><strong>{directoryName}</strong><span className="ssh-tag">{wslDirectory ? "WSL" : "SSH"}</span></>}
+        <SshDialogHead icon="folder-open" titleId="ssh-dialog-title" title={containerDirectory ? (zh ? "选择容器项目目录" : "Choose container project directory") : wslDirectory ? (zh ? "选择 WSL 项目目录" : "Choose WSL project directory") : (zh ? "选择远端项目目录" : "Choose remote project directory")}
+          sub={<><strong>{directoryName}</strong><span className="ssh-tag">{containerDirectory ? "Container" : wslDirectory ? "WSL" : "SSH"}</span></>}
           closeLabel={zh ? "关闭" : "Close"} closeDisabled={busy} onClose={closeModal} />
         <div className="ssh-dialog-body">
-          <SshField label={wslDirectory ? (zh ? "Linux 绝对路径" : "Linux absolute path") : zh ? "远端绝对路径" : "Remote absolute path"} htmlFor={`${fieldId}-path`}>
+          <SshField label={containerDirectory ? (zh ? "容器内绝对路径" : "Container absolute path") : wslDirectory ? (zh ? "Linux 绝对路径" : "Linux absolute path") : zh ? "远端绝对路径" : "Remote absolute path"} htmlFor={`${fieldId}-path`}>
             <div className="ssh-path-bar">
               {!preview ? <button type="button" className="btn outline" aria-label={zh ? "上一级" : "Up"} disabled={busy || !directories || directories.parent === directories.path} onClick={() => void run(() => browse(directoryTarget!, directories?.parent))}><Icon name="arrow-u" extra="sm" /></button> : null}
               <div className="ssh-input-affix"><Icon name="folder" extra="sm" /><input id={`${fieldId}-path`} className="ssh-input is-mono" autoFocus data-autofocus required value={path} onChange={event => setPath(event.target.value)} spellCheck={false} disabled={busy} /></div>

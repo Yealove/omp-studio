@@ -67,6 +67,8 @@ export function registerRemoteIpc(options: { ipc: Ipc; manager: RemoteConnection
   };
   handle(REMOTE_CHANNELS.wslDistributions, listWslDistributions);
   handle(REMOTE_CHANNELS.ensureWsl, distro => manager.ensureWsl(String(distro)));
+  handle(REMOTE_CHANNELS.containers, () => manager.listContainers());
+  handle(REMOTE_CHANNELS.ensureContainer, id => manager.ensureContainer(idOf(id)));
   handle(REMOTE_CHANNELS.list, () => manager.list());
   handle(REMOTE_CHANNELS.save, profile => manager.save(profile as Omit<RemoteConnectionProfile, "id"> & { id?: string }));
   handle(REMOTE_CHANNELS.remove, async id => {

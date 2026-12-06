@@ -5,9 +5,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ClientEvent } from "@omp-studio/client-contract";
 import { attachRemote, deployRemote, probeRemote, type RemoteEnvironment, type RemoteInstallation } from "./deploy.js";
 import { assertDistroName, listWslDistributions } from "./wsl.js";
+import { assertContainerId, containerProfile, listContainers, resolveContainer } from "./containers.js";
 import { targetNoun } from "./shared.js";
 import { sshArguments } from "./platform.js";
-import type { RemoteConnectionProfile, RemoteConnectionStatus, RemoteCredentials, RemoteDirectoryList, RemoteInventory } from "./shared.js";
+import type { ContainerInventory, RemoteConnectionProfile, RemoteConnectionStatus, RemoteCredentials, RemoteDirectoryList, RemoteInventory } from "./shared.js";
 import type { SshRemoteTransport } from "./transport.js";
 import { createPasswordAuthentication, type SshAuthentication } from "./authentication.js";
 import { connectionCancelled, connectionFailure, RemoteConnectionError } from "./errors.js";
@@ -22,6 +23,9 @@ function wslProfile(distro: string, previous?: RemoteConnectionProfile): RemoteC
 }
 function wslDisconnected(): string {
   return desktopText("WSL 已断开。发行版空闲后可能停止，未完成的任务会中断。", "WSL disconnected. The distribution may stop when idle and interrupt unfinished tasks.");
+}
+function containerDisconnected(): string {
+  return desktopText("容器已断开；容器内任务不会因断开而停止。", "Container disconnected; tasks inside it keep running.");
 }
 interface PreparedRemote extends RemoteInstallation { environment: RemoteEnvironment; attachment: RemoteAttachment; instanceId?: string; }
 export interface LiveRemote extends RemoteInstallation { transport: SshRemoteTransport; environment: RemoteEnvironment; generation: number; connectedAt: number; healthVersion: number; hostRestarted: boolean; }
@@ -75,6 +79,18 @@ export class RemoteConnectionManager {
     if (found.version !== 2) throw new RemoteConnectionError("configuration", desktopText("需要 WSL 2", "Requires WSL 2"));
     return this.save({ kind: "wsl", name: distro, host: distro, distro });
   }
+  listContainers(): Promise<ContainerInventory> {
+    return listContainers();
+  }
+  async ensureContainer(container: string): Promise<RemoteConnectionProfile> {
+    await this.#load();
+    const { docker, inspect } = await resolveContainer(container);
+    if (!inspect.running) throw new RemoteConnectionError("configuration", desktopText("容器已停止；请先启动容器再连接", "The container is stopped; start it before connecting"));
+    const id = `container-${inspect.id}`;
+    const existing = this.#profiles.get(id);
+    if (existing) return existing;
+    return this.save(containerProfile(inspect, docker));
+  }
   async save(input: Omit<RemoteConnectionProfile, "id"> & { id?: string }): Promise<RemoteConnectionProfile> {
     await this.#load();
     if (input.kind === "wsl") {
@@ -84,6 +100,26 @@ export class RemoteConnectionManager {
       if (existing) return existing;
       this.#profiles.set(profile.id, profile);
       this.#status.set(profile.id, { id: profile.id, state: "disconnected" });
+      await this.#flush();
+      this.#changed();
+      return profile;
+    }
+    if (input.kind === "container") {
+      assertContainerId(input.containerId);
+      if (!input.name?.trim() || input.name.length > 80) throw new Error("Connection name is required");
+      const id = input.id ?? `container-${input.containerId}`;
+      const existing = this.#profiles.get(id);
+      if (existing) return existing;
+      this.assertWritable(id);
+      const profile: RemoteConnectionProfile = {
+        ...input,
+        id,
+        name: input.name.trim(),
+        host: input.host || input.name.trim(),
+        networkMode: input.networkMode ?? "remote-first",
+      };
+      this.#profiles.set(id, profile);
+      this.#status.set(id, { id, state: "disconnected" });
       await this.#flush();
       this.#changed();
       return profile;
@@ -173,7 +209,7 @@ export class RemoteConnectionManager {
               try { await this.#attach(id, profile, prepared, controller.signal, authentication); }
               catch (error) {
                 controller.signal.throwIfAborted();
-                if (profile.kind !== "wsl" || !(error instanceof RemoteConnectionError) || error.connectionCode !== "host-unavailable" || !this.options.prepare) throw error;
+                if ((profile.kind !== "wsl" && profile.kind !== "container") || !(error instanceof RemoteConnectionError) || error.connectionCode !== "host-unavailable" || !this.options.prepare) throw error;
                 const installed = await this.options.prepare(profile, prepared.environment, undefined, controller.signal, (stage, message) => this.#setStatus({ ...this.#status.get(id)!, stage, message }));
                 Object.assign(prepared, installed);
                 if (installed.node) prepared.environment.node = installed.node;
@@ -308,7 +344,8 @@ export class RemoteConnectionManager {
     this.#live.delete(id);
     this.#resources.get(id)?.(); this.#resources.delete(id);
     if (this.#closed || !this.#wanted.has(id) || this.#maintenance.has(id)) {
-      this.#setStatus({ id, state: "disconnected", message: this.#profiles.get(id)?.kind === "wsl" ? wslDisconnected() : desktopText("SSH 已断开；未停止远端任务", "SSH disconnected; remote tasks were not stopped") });
+      const kind = this.#profiles.get(id)?.kind;
+      this.#setStatus({ id, state: "disconnected", message: kind === "wsl" ? wslDisconnected() : kind === "container" ? containerDisconnected() : desktopText("SSH 已断开；未停止远端任务", "SSH disconnected; remote tasks were not stopped") });
       return;
     }
     const failure = connectionFailure(error, this.#profiles.get(id)?.kind);
@@ -337,7 +374,8 @@ export class RemoteConnectionManager {
     const live = this.#live.get(id);
     this.#live.delete(id);
     this.#resources.get(id)?.(); this.#resources.delete(id);
-    this.#setStatus({ id, state: "disconnected", message: this.#profiles.get(id)?.kind === "wsl" ? wslDisconnected() : desktopText("连接已取消或断开；未停止远端任务", "Connection cancelled or disconnected; remote tasks were not stopped") });
+    const kind = this.#profiles.get(id)?.kind;
+    this.#setStatus({ id, state: "disconnected", message: kind === "wsl" ? wslDisconnected() : kind === "container" ? containerDisconnected() : desktopText("连接已取消或断开；未停止远端任务", "Connection cancelled or disconnected; remote tasks were not stopped") });
     const run = Promise.resolve().then(async () => {
       await live?.transport.close();
       await pending?.promise.catch(() => {});
@@ -397,7 +435,7 @@ export class RemoteConnectionManager {
     if (!remote || this.#status.get(id)?.state !== "connected") throw new Error(desktopText(`${targetNoun(this.#profiles.get(id))} 已断开或正在恢复，请等待同步完成`, `${targetNoun(this.#profiles.get(id))} is disconnected or recovering; wait for sync to finish`));
     return remote;
   }
-  profile(id: string): RemoteConnectionProfile { const profile = this.#profiles.get(id); if (!profile) throw new Error("Unknown SSH connection"); return profile; }
+  profile(id: string): RemoteConnectionProfile { const profile = this.#profiles.get(id); if (!profile) throw new Error("Unknown connection"); return profile; }
   directories(id: string, path?: string): Promise<RemoteDirectoryList> { return this.get(id).transport.peer.request("directories", path ? { path } : {}); }
 
   async close(): Promise<void> {
@@ -426,6 +464,7 @@ export class RemoteConnectionManager {
       const values = JSON.parse(text) as RemoteConnectionProfile[];
       for (let value of values) {
         if (value.kind === "wsl") { assertDistroName(value.distro); value = wslProfile(value.distro, value); }
+        else if (value.kind === "container") { assertContainerId(value.containerId); }
         else sshArguments(value);
         this.#profiles.set(value.id, value);
         this.#status.set(value.id, { id: value.id, state: "disconnected" });

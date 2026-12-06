@@ -11,11 +11,16 @@ import type { IconName } from "../icons";
 import type { ShellEventLogEntry } from "../shellMemory";
 import type { LedgerCommandRow } from "../panels/types";
 import type { CommandName, EventCursor, WorkspaceListReadModel, WorkspaceId } from "@omp-studio/client-contract";
+import type { ContainerSummary, WslDistribution } from "../../../desktop/src/remote/shared";
 
 export const PREVIEW_WSL_DIRECTORY = "/home/dev/project";
-export const PREVIEW_WSL_DISTROS: import("../../../desktop/src/remote/shared").WslDistribution[] = [
+export const PREVIEW_WSL_DISTROS: WslDistribution[] = [
   { name: "Ubuntu-24.04", version: 2, running: true, isDefault: true },
   { name: "Debian", version: 2, running: false, isDefault: false },
+];
+export const PREVIEW_CONTAINERS: ContainerSummary[] = [
+  { id: "demo-container-studio", name: "studio-dev", image: "mcr.microsoft.com/devcontainers/base:ubuntu", status: "Up 2 hours", devcontainer: true },
+  { id: "demo-container-vite", name: "vite-sandbox", image: "node:24-bookworm", status: "Up 10 minutes", devcontainer: false },
 ];
 export const PREVIEW_SSH_TARGETS = [
   { id: "demo-linux", name: "dev-linux", platform: "linux" as const },

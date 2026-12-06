@@ -3,6 +3,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { createWindowsBridgeAclPort } from "@omp-studio/studio-host";
+import type { RemoteTargetKind } from "./shared.js";
 
 export type RemotePlatform = "linux" | "win32" | "darwin";
 export type RemoteShell = "posix" | "cmd" | "powershell";
@@ -32,8 +33,11 @@ export function systemSshExecutable(platform: NodeJS.Platform = process.platform
 }
 
 export interface SshConnection {
-  readonly kind?: import("./shared.js").RemoteTargetKind;
+  readonly kind?: RemoteTargetKind;
   readonly distro?: string;
+  readonly containerId?: string;
+  readonly containerUser?: string;
+  readonly dockerDistro?: string;
   readonly host: string;
   readonly authMode?: "agent" | "password";
   readonly user?: string;

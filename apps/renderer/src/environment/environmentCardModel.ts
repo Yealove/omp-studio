@@ -14,7 +14,7 @@ export type EnvironmentRepository = {
 export type EnvironmentTarget = {
   readonly name?: string | undefined;
   readonly remote: boolean;
-  readonly kind?: "local" | "ssh" | "wsl";
+  readonly kind?: "local" | "ssh" | "wsl" | "container";
 };
 
 export type EnvironmentRuntimeStatus = "connected" | "connecting" | "disconnected" | "unavailable";
@@ -120,7 +120,7 @@ export function buildEnvironmentCard(input: EnvironmentCardInput, t: Environment
   const environmentTip = runtimeTipKey(input.runtimeStatus);
 
   const machine: EnvironmentCardView["machine"] = {
-    label: target.remote ? t(target.kind === "wsl" ? "environment.remoteWsl" : "environment.remote", { name: target.name ?? "SSH" }) : t("environment.local"),
+    label: target.remote ? t(target.kind === "wsl" ? "environment.remoteWsl" : target.kind === "container" ? "environment.remoteContainer" : "environment.remote", { name: target.name ?? (target.kind === "container" ? "Container" : "SSH") }) : t("environment.local"),
     dot: runtimeDot(input.runtimeStatus),
     ...(environmentTip === undefined ? {} : { tip: t(environmentTip) }),
   };

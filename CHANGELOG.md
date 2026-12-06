@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 新增「容器」工作位置：附加到已运行的 Linux Dev Container，在容器内运行 Agent、Git、文件和终端；当前版本不读取 `devcontainer.json`，也不会启动或重建容器。[使用说明](docs/devcontainer-workspaces.md)
+- Add a Container execution target that attaches to an existing running Linux Dev Container and runs the Agent, Git, files and terminals inside it. This version does not read `devcontainer.json` or start/rebuild containers. [Guide](docs/devcontainer-workspaces.md)
+
 ## [0.2.14] - 2026-12-04
 
 ### Changed

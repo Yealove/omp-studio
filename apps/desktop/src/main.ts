@@ -440,7 +440,7 @@ export async function main(): Promise<void> {
   }
   const remoteBundle = join(app.getAppPath(), "dist", "remote-host");
   const remoteHelpers = app.isPackaged ? join(process.resourcesPath, "ssh-askpass") : join(app.getAppPath(), "dist", "ssh-askpass");
-  const remoteInstaller = keysReady.then(keys => new RemoteEnvironmentInstaller({ logEnvironmentFallback: () => hostFactory.log?.write("warn", "wsl.login_environment", "Login shell environment unavailable; using the distribution environment"), cache: join(desktopPaths().stateRoot, "remote-packages"), repo: "the-snowpear/omp-studio", appVersion: app.getVersion(), keys, fetcher: net.fetch.bind(net) as typeof fetch,
+  const remoteInstaller = keysReady.then(keys => new RemoteEnvironmentInstaller({ logEnvironmentFallback: () => hostFactory.log?.write("warn", "remote.login_environment", "Login shell environment unavailable; using the target environment"), cache: join(desktopPaths().stateRoot, "remote-packages"), repo: "the-snowpear/omp-studio", appVersion: app.getVersion(), keys, fetcher: net.fetch.bind(net) as typeof fetch,
     mirror: async () => (await createUpdatePrefsStore({ appDataDirectory: desktopPaths().stateRoot }).read()).mirrorPrefix }));
   let remoteVaultInstaller: RuntimeInstaller | undefined;
   const remoteVault = new LocalCredentialVault({
@@ -525,6 +525,7 @@ export async function main(): Promise<void> {
   const wslDistro = (targetId: string | undefined) => {
     if (targetId === undefined) return;
     const profile = remoteConnections.profile(targetId);
+    if (profile.kind === "container") throw new Error(desktopText("容器工作区不支持在本机打开", "Not available for container workspaces"));
     if (profile.kind !== "wsl") throw new Error(desktopText("SSH 工作区不支持在本机打开", "Not available for SSH workspaces"));
     return profile.distro!;
   };

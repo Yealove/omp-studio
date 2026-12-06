@@ -22,6 +22,7 @@ export function SshPreparationDialog({ profile, kind = profile.kind, status, dem
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { const previous = document.activeElement as HTMLElement | null; dialog.current?.showModal(); return () => { dialog.current?.close(); previous?.focus(); }; }, []);
   const wsl = kind === "wsl";
+  const container = kind === "container";
   const confirm = status.state === "awaiting-approval";
   // showModal() would focus the close button; the footer's main action takes it, again when the phase swaps it out.
   useEffect(() => { dialog.current?.querySelector<HTMLElement>(".ssh-dialog-foot [data-autofocus]")?.focus(); }, [confirm]);
@@ -33,15 +34,17 @@ export function SshPreparationDialog({ profile, kind = profile.kind, status, dem
   const networkText = network === "remote-only" ? (zh ? "仅远端联网" : "Remote network only")
     : network === "local-only" ? (zh ? "仅通过本机联网" : "Through this computer only")
     : wsl ? (zh ? "WSL 网络优先，失败时经本机" : "WSL network first, falls back through this computer")
+    : container ? (zh ? "容器网络优先，失败时经本机" : "Container network first, falls back through this computer")
     : (zh ? "远端优先，失败时经本机" : "Remote first, falls back through this computer");
-  const title = wsl ? (confirm ? (zh ? "准备 WSL 工作区" : "Prepare WSL workspace") : (zh ? "连接 WSL 工作区" : "Connect WSL workspace"))
+  const title = container ? (confirm ? (zh ? "准备容器工作区" : "Prepare container workspace") : (zh ? "连接容器工作区" : "Connect container workspace"))
+    : wsl ? (confirm ? (zh ? "准备 WSL 工作区" : "Prepare WSL workspace") : (zh ? "连接 WSL 工作区" : "Connect WSL workspace"))
     : confirm ? (zh ? "准备远端工作区" : "Prepare remote workspace") : (zh ? "连接 SSH 工作区" : "Connect SSH workspace");
   const phases = zh ? ["连接与体检", "准备运行环境", "选择项目"] : ["Connect & inspect", "Prepare runtime", "Choose project"];
   const runIndex = RUN_STAGES.indexOf(STAGES[step]!);
   const message = status.message && status.message !== labels[step] ? status.message : undefined;
 
   return createPortal(<dialog ref={dialog} className="ssh-dialog" aria-labelledby="ssh-preparation-title" onCancel={event => { event.preventDefault(); onCancel(); }}>
-    <SshDialogHead icon={wsl ? "layers" : "server"} titleId="ssh-preparation-title" title={title}
+    <SshDialogHead icon={container ? "package" : wsl ? "layers" : "server"} titleId="ssh-preparation-title" title={title}
       badge={demo && marks ? <span className="chip xs">{zh ? "演示" : "Preview"}</span> : null}
       sub={<><strong>{profile.name}</strong>{system ? <span className="ssh-tag">{system}</span> : <span className="ssh-tag is-pending">{zh ? "识别中" : "Detecting"}</span>}{status.arch ? <span className="ssh-tag">{status.arch}</span> : null}</>}
       closeLabel={zh ? "取消连接" : "Cancel connection"} onClose={onCancel} />
@@ -55,7 +58,7 @@ export function SshPreparationDialog({ profile, kind = profile.kind, status, dem
     </ol>
     {confirm ? <div className="ssh-dialog-body">
       <div className="ssh-phase" key="confirm">
-        <p className="ssh-lead">{wsl ? (zh ? `将在 ${profile.name} 中安装 OMP Studio 运行环境，不影响发行版自带的 Node。` : `Installs the OMP Studio runtime inside ${profile.name}, leaving the distribution’s own Node alone.`) : (zh ? "将在这台机器上安装 OMP Studio 运行环境，无需预装 Node。" : "Installs the OMP Studio runtime on this machine. No preinstalled Node needed.")}</p>
+        <p className="ssh-lead">{container ? (zh ? `将在容器 ${profile.name} 中安装 OMP Studio 运行环境，不会启动、重建或停止容器。` : `Installs the OMP Studio runtime inside container ${profile.name}; the container is not started, rebuilt, or stopped.`) : wsl ? (zh ? `将在 ${profile.name} 中安装 OMP Studio 运行环境，不影响发行版自带的 Node。` : `Installs the OMP Studio runtime inside ${profile.name}, leaving the distribution’s own Node alone.`) : (zh ? "将在这台机器上安装 OMP Studio 运行环境，无需预装 Node。" : "Installs the OMP Studio runtime on this machine. No preinstalled Node needed.")}</p>
         <dl className="ssh-facts">
           <div><Icon name="package" extra="sm" /><dt>{zh ? "安装内容" : "Installs"}</dt><dd><span className="ssh-pills"><span>{zh ? "私有 Node" : "Private Node"}</span><span>Studio Host</span><span>{zh ? "签名 Runtime" : "Signed Runtime"}</span></span></dd></div>
           <div><Icon name="folder-open" extra="sm" /><dt>{zh ? "安装位置" : "Location"}</dt><dd><code>{status.installRoot}</code></dd></div>

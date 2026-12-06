@@ -3588,6 +3588,7 @@ const zhRaw = {
     "local": "此计算机",
     "remote": "SSH · {name}",
     "remoteWsl": "WSL · {name}",
+    "remoteContainer": "Dev Container · {name}",
     "noProject": "未选择项目",
     "noRepository": "非 Git 仓库",
     "detached": "游离 HEAD",

@@ -15,6 +15,7 @@ Public documentation for OMP Studio.
 | [time-travel.md](time-travel.md) | Time Travel 开启、检查点、代码/对话恢复、存储与限制 |
 | [ssh-workspaces.md](ssh-workspaces.md) | SSH 工作区连接、签名运行环境、远端文件与终端、断线恢复 |
 | [wsl-workspaces.md](wsl-workspaces.md) | Windows WSL 2 工作区、项目文件、本机编辑器和连接恢复 |
+| [devcontainer-workspaces.md](devcontainer-workspaces.md) | 附加到已运行的 Linux Dev Container、容器内工具链、生命周期与限制 |
 | [tmux.md](tmux.md) | SSH tmux 会话附加、窗口与分屏、隐藏与分离、恢复及限制 |
 | [../doc/ssh-workspace-test-prompt.md](../doc/ssh-workspace-test-prompt.md) | SSH 与账密功能的独立测试交接提示词 |
 | [model-adaptation.md](model-adaptation.md) | Model parameter recommendations, provenance and catalog maintenance |

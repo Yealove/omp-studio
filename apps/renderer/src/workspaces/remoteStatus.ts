@@ -1,8 +1,8 @@
 import type { RemoteConnectionStatus } from "../../../desktop/src/remote/shared";
 import { isZh } from "../i18n";
 
-export function executionTargetLabel(kind: "local" | "ssh" | "wsl", name: string): string {
-  return kind === "local" ? name : `${kind === "wsl" ? "WSL" : "SSH"} · ${name}`;
+export function executionTargetLabel(kind: "local" | "ssh" | "wsl" | "container", name: string): string {
+  return kind === "local" ? name : `${kind === "wsl" ? "WSL" : kind === "container" ? "Dev Container" : "SSH"} · ${name}`;
 }
 
 export function remoteStatusLabel(status?: RemoteConnectionStatus, zh = isZh()): string {

@@ -39,8 +39,22 @@ export function wslFailure(diagnostics: string, fallback?: unknown, exitCode?: n
   return new RemoteConnectionError("network", desktopText("WSL 通道已断开，请重新连接以核对任务状态", "WSL channel disconnected. Reconnect to check task status.") + (exitCode == null ? "" : ` (${exitCode})`));
 }
 
-export function connectionFailure(error: unknown, kind?: "wsl" | "ssh"): RemoteConnectionError {
+export function containerFailure(diagnostics: string, fallback?: unknown, exitCode?: number | null): RemoteConnectionError {
+  if (fallback instanceof RemoteConnectionError && fallback.connectionCode !== "network") return fallback;
+  const code = (fallback as NodeJS.ErrnoException | undefined)?.code;
+  if ((fallback as Error | undefined)?.name === "AbortError") return connectionCancelled(desktopText("容器", "Container"));
+  if (code === "ENOENT") return new RemoteConnectionError("configuration", desktopText("未找到 Docker CLI；请安装 Docker Desktop 或 Docker Engine，并确认 docker 在 PATH 中", "Docker CLI was not found; install Docker Desktop or Docker Engine and make sure docker is on PATH"));
+  if (/Cannot connect to the Docker daemon|Is the docker daemon running|permission denied while trying to connect|error during connect/iu.test(diagnostics)) return new RemoteConnectionError("configuration", desktopText("Docker 未运行，或当前用户无权访问 Docker daemon", "Docker is not running, or this user cannot access the Docker daemon"));
+  if (/No such container|is not running|container .* not found/iu.test(diagnostics)) return new RemoteConnectionError("configuration", desktopText("容器不存在或已停止；请先启动容器再重新连接", "The container does not exist or is stopped; start it and reconnect"));
+  if (/oci runtime exec failed|exec: .* not found|no such file or directory/iu.test(diagnostics)) return new RemoteConnectionError("environment", desktopText("容器内缺少 /bin/sh 或所需命令，无法准备运行环境", "The container is missing /bin/sh or required commands, so the runtime environment cannot be prepared"));
+  if (fallback instanceof RemoteConnectionError) return fallback;
+  if (exitCode === 0) return new RemoteConnectionError("host-unavailable", desktopText("容器 Host 通道已退出；任务状态需要重新连接核对", "The container Host channel exited; reconnect to verify task state"));
+  return new RemoteConnectionError("unknown", desktopText("容器连接失败，未自动重试；请检查容器是否运行以及 Docker 权限", "Container connection failed and was not retried; check that the container is running and Docker permissions"));
+}
+
+export function connectionFailure(error: unknown, kind?: "wsl" | "ssh" | "container"): RemoteConnectionError {
   if (error instanceof RemoteConnectionError) return error;
   if (kind === "wsl") return new RemoteConnectionError("environment", desktopText("WSL 工作区准备失败，请检查发行版和运行包", "WSL workspace preparation failed. Check the distribution and its runtime package."));
+  if (kind === "container") return containerFailure("", error);
   return sshFailure("", error);
 }

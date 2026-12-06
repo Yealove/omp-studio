@@ -5,7 +5,7 @@ import { useI18n } from "../i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { StudioClientImpl } from "@omp-studio/client";
 import type { StudioClient } from "@omp-studio/client-contract";
-import type { RemoteApi, RemoteTargetKind, WslInventory, RemoteInventory, RemoteConnectionProfile, RemoteCredentials } from "../../../desktop/src/remote/shared";
+import type { ContainerInventory, RemoteApi, RemoteTargetKind, WslInventory, RemoteInventory, RemoteConnectionProfile, RemoteCredentials } from "../../../desktop/src/remote/shared";
 import { SshPasswordDialog } from "./SshPasswordDialog";
 import { SshPreparationDialog } from "./SshPreparationDialog";
 import { createRemoteTransport, type RemoteTransportState } from "./remoteTransport";
@@ -14,6 +14,8 @@ interface ExecutionTargetContextValue {
   kind: RemoteTargetKind | "local";
   wsl: WslInventory | undefined;
   refreshWsl(): void;
+  containers: ContainerInventory | undefined;
+  refreshContainers(): void;
   localClient?: StudioClient;
   id: string | null;
   name: string;
@@ -30,7 +32,7 @@ interface ExecutionTargetContextValue {
   directoryRequest: number;
   memory: Map<string, unknown>;
 }
-const Context = createContext<ExecutionTargetContextValue>({ id: null, kind: "local", wsl: undefined, refreshWsl() {}, name: "This computer", inventory: { profiles: [], statuses: [] }, api: undefined, inventoryError: "", syncRevision: 0, syncError: "", refresh: async () => {}, connect: async () => {}, cancelConnection: async () => {}, select: async () => {}, openDirectory: () => {}, directoryRequest: 0, memory: new Map() });
+const Context = createContext<ExecutionTargetContextValue>({ id: null, kind: "local", wsl: undefined, refreshWsl() {}, containers: undefined, refreshContainers() {}, name: "This computer", inventory: { profiles: [], statuses: [] }, api: undefined, inventoryError: "", syncRevision: 0, syncError: "", refresh: async () => {}, connect: async () => {}, cancelConnection: async () => {}, select: async () => {}, openDirectory: () => {}, directoryRequest: 0, memory: new Map() });
 export function useExecutionTarget() { return useContext(Context); }
 interface TargetRegistry {
   client(id: string | null): StudioClient;
@@ -92,12 +94,29 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
     });
   }, [discover]);
   useEffect(() => { refreshWsl(); return () => { wslSequence.current++; }; }, [refreshWsl]);
+  const [containerInventory, setContainerInventory] = useState<ContainerInventory>();
+  const containerSequence = useRef(0);
+  const discoverContainers = !preview ? api?.containers : undefined;
+  const refreshContainers = useCallback(() => {
+    if (!discoverContainers) return;
+    const sequence = ++containerSequence.current;
+    void discoverContainers().then(value => {
+      if (sequence === containerSequence.current) setContainerInventory(value);
+    }, (cause: unknown) => {
+      if (sequence !== containerSequence.current) return;
+      setContainerInventory(last => last ?? { available: false, containers: [], message: cause instanceof Error ? cause.message : String(cause) });
+    });
+  }, [discoverContainers]);
+  useEffect(() => () => { containerSequence.current++; }, []);
   const [id, setId] = useState<string | null>(null);
   const [ready, setReady] = useState(!api);
   const [generation, setGeneration] = useState(0);
   const [rawInventory, setInventory] = useState<RemoteInventory>({ profiles: [], statuses: [] });
   const profilesRef = useRef(rawInventory.profiles);
-  const noun = (targetId: string) => profilesRef.current.find(item => item.id === targetId)?.kind === "wsl" ? "WSL" : "SSH";
+  const noun = (targetId: string) => {
+    const kind = profilesRef.current.find(item => item.id === targetId)?.kind;
+    return kind === "wsl" ? "WSL" : kind === "container" ? (zhRef.current ? "容器" : "Container") : "SSH";
+  };
   const [inventoryError, setInventoryError] = useState("");
   const [directoryRequest, setDirectoryRequest] = useState(0);
   const [passwordProfile, setPasswordProfile] = useState<RemoteConnectionProfile>();
@@ -308,7 +327,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   const syncRevision = id === null ? 0 : transports.current.get(id)?.syncRevision ?? 0;
   const syncError = id === null ? "" : transports.current.get(id)?.error ?? "";
   const kind: RemoteTargetKind | "local" = id === null ? "local" : profile?.kind ?? "ssh";
-  const value = useMemo(() => ({ kind, wsl: discover ? wslInventory : undefined, refreshWsl, localClient: client, id, name: id === null ? (zh ? "此计算机" : "This computer") : profile?.name ?? "SSH", inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, openDirectory: () => setDirectoryRequest(value => value + 1), directoryRequest, memory }), [client, id, kind, discover, wslInventory, refreshWsl, profile?.name, inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, directoryRequest, memory, zh]);
+  const value = useMemo(() => ({ kind, wsl: discover ? wslInventory : undefined, refreshWsl, containers: discoverContainers ? containerInventory : undefined, refreshContainers, localClient: client, id, name: id === null ? (zh ? "此计算机" : "This computer") : profile?.name ?? "SSH", inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, openDirectory: () => setDirectoryRequest(value => value + 1), directoryRequest, memory }), [client, id, kind, discover, wslInventory, refreshWsl, discoverContainers, containerInventory, refreshContainers, profile?.name, inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, directoryRequest, memory, zh]);
   const preparing = rawInventory.statuses.find(status => ["connecting", "awaiting-approval", "synchronizing"].includes(status.state) && connectionLock.current?.id === status.id);
   const preparingProfile = preparing && rawInventory.profiles.find(profile => profile.id === preparing.id);
   const activeClient = id === null ? client : clientFor(id);

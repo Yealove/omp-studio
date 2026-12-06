@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import type { RemotePlatform, SshConnection } from "./platform.js";
 import { SshRemoteTransport } from "./transport.js";
 import type { SshAuthentication } from "./authentication.js";
-import { RemoteConnectionError, connectionCancelled, sshFailure, wslFailure } from "./errors.js";
+import { RemoteConnectionError, connectionCancelled, containerFailure, sshFailure, wslFailure } from "./errors.js";
 import type { RemoteAttachment } from "./wire.js";
 import { remoteSpawn } from "./channel.js";
 import { targetNoun } from "./shared.js";
@@ -21,8 +21,8 @@ export interface RemoteInstallation { entry: string; state: string; bundleVersio
 export async function runSsh(connection: SshConnection, command: string, input?: Buffer | Readable, timeoutMs = 30_000, signal?: AbortSignal, authentication?: SshAuthentication): Promise<string> {
   signal?.throwIfAborted();
   const launch = remoteSpawn(connection, command, authentication);
-  const wsl = connection.kind === "wsl";
-  const failure = wsl ? wslFailure : sshFailure;
+  const wsl = connection.kind === "wsl" || (connection.kind === "container" && Boolean(connection.dockerDistro));
+  const failure = connection.kind === "container" ? containerFailure : wsl ? wslFailure : sshFailure;
   return new Promise<string>((resolve, reject) => {
     const child = spawn(launch.file, launch.args, { stdio: "pipe", windowsHide: true, env: launch.env });
     let stdout = "";
