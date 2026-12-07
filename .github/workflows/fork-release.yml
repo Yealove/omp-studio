@@ -165,9 +165,14 @@ jobs:
           rm -rf runtime-download
           mkdir -p runtime-download
           if ! gh release download "v${VERSION}" --repo "$UPSTREAM_REPO" --pattern "$asset" --dir runtime-download; then
-            echo "No matching signed Runtime ${asset} in ${UPSTREAM_REPO} v${VERSION}." >&2
-            echo "This workflow only packages desktop-only forks; Runtime changes need the official release pipeline." >&2
-            exit 1
+            echo "No Runtime ${asset} in ${UPSTREAM_REPO} v${VERSION}; trying its latest release." >&2
+            rm -rf runtime-download
+            mkdir -p runtime-download
+            if ! gh release download --repo "$UPSTREAM_REPO" --pattern "$asset" --dir runtime-download; then
+              echo "No matching signed Runtime ${asset} in ${UPSTREAM_REPO}." >&2
+              echo "This workflow only packages desktop-only forks; Runtime changes need the official release pipeline." >&2
+              exit 1
+            fi
           fi
       - name: Extract signed Runtime (Windows)
         if: runner.os == 'Windows'
