@@ -16,9 +16,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { unzipSync } from "fflate";
 
 import { repositoryRoot, run } from "./omp-tooling.mjs";
 import { resolveTargetArch, installerHostArch, assertPeArchitecture } from "./windows-architecture.mjs";
@@ -76,9 +76,23 @@ export async function downloadWebView2Sdk(version = WEBVIEW2_VERSION) {
 function extractNupkg(nupkg, dest) {
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
-  const tar = spawnSync("tar", ["-xf", nupkg, "-C", dest], { encoding: "utf8" });
-  if (tar.status !== 0) {
-    throw new Error(`Failed to extract WebView2 nupkg: ${tar.stderr || tar.stdout}`);
+  const root = resolve(dest);
+  try {
+    for (const [name, content] of Object.entries(unzipSync(readFileSync(nupkg)))) {
+      const target = resolve(root, name);
+      const relativePath = relative(root, target);
+      if (relativePath.startsWith("..") || isAbsolute(relativePath)) {
+        throw new Error(`archive entry escapes the destination: ${name}`);
+      }
+      if (/[\\/]$/.test(name)) {
+        mkdirSync(target, { recursive: true });
+        continue;
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+  } catch (error) {
+    throw new Error(`Failed to extract WebView2 nupkg: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
