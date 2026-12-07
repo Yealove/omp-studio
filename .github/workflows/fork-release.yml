@@ -219,6 +219,7 @@ jobs:
           }
           NODE
           test -f "$RUNTIME_DEST/runtime-manifest.json"
+          if [ -f "$RUNTIME_DEST/omp" ]; then chmod +x "$RUNTIME_DEST/omp"; fi
       - name: Build desktop
         run: npm run build
       - name: Package desktop
