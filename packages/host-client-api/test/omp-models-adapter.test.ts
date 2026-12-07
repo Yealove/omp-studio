@@ -668,6 +668,66 @@ describe("testProvider", () => {
     assert.match(result.detail, /Base URL/);
     assert.equal(calls.length, 0);
   });
+
+  test("literal key containing underscores is sent as-is", async () => {
+    const key = "user_test_key_with_underscores";
+    const { service, calls } = await serviceWith(async () => new Response(null, { status: 200 }));
+    const result = await service.testProvider({
+      endpointUrl: "https://example.com/v1",
+      api: "openai-completions",
+      apiKey: key,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.headers.Authorization, `Bearer ${key}`);
+  });
+
+  test("saved provider with a literal underscore key probes with that key", async () => {
+    await writeFile(
+      join(dir, "models.yml"),
+      "providers:\n  commandcode:\n    api: openai-completions\n    baseUrl: https://example.com/v1\n    apiKey: user_test_key_with_underscores\n",
+      "utf8",
+    );
+    const { service, calls } = await serviceWith(async () => new Response(null, { status: 200 }));
+    const result = await service.testProvider({ providerId: "commandcode" });
+    assert.equal(result.ok, true);
+    assert.equal(calls[0]?.headers.Authorization, "Bearer user_test_key_with_underscores");
+  });
+
+  test("explicit env auth reports a missing variable", async () => {
+    const name = "OMP_STUDIO_TEST_MISSING_TOKEN";
+    delete process.env[name];
+    const { service, calls } = await serviceWith(async () => new Response(null, { status: 200 }));
+    const result = await service.testProvider({
+      endpointUrl: "https://example.com/v1",
+      api: "openai-completions",
+      apiKey: name,
+      envName: name,
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.detail, /not found in the environment/);
+    assert.equal(calls.length, 0);
+  });
+
+  test("explicit env auth uses the variable value", async () => {
+    const name = "OMP_STUDIO_TEST_ENV_TOKEN";
+    const previous = process.env[name];
+    try {
+      process.env[name] = "sk-from-env";
+      const { service, calls } = await serviceWith(async () => new Response(null, { status: 200 }));
+      const result = await service.testProvider({
+        endpointUrl: "https://example.com/v1",
+        api: "openai-completions",
+        apiKey: name,
+        envName: name,
+      });
+      assert.equal(result.ok, true);
+      assert.equal(calls[0]?.headers.Authorization, "Bearer sk-from-env");
+    } finally {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    }
+  });
 });
 
 describe("authProbeUrl", () => {
@@ -1059,6 +1119,10 @@ describe("envNameForProvider", () => {
     assert.equal(isEnvConfigName("ACME_TOKEN"), true);
     assert.equal(isEnvConfigName("sk-proj-abc"), false);
     assert.equal(isEnvConfigName("!op read op://vault/key"), false);
+    // Command Code keys carry an underscore but are mixed-case literals; OMP
+    // only reads an env var when that exact variable exists.
+    assert.equal(isEnvConfigName("user_476dD4KzSw86vREb"), false);
+    assert.equal(isEnvConfigName("foo_bar"), false);
   });
 });
 

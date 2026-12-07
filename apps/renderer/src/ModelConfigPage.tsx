@@ -1022,7 +1022,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
 
   const EDITOR_PENDING_KEY = "__editor__";
 
-  const onTest = async (source: "list" | "editor", providerId?: string, api?: string, endpointUrl?: string, apiKey?: string) => {
+  const onTest = async (source: "list" | "editor", providerId?: string, api?: string, endpointUrl?: string, apiKey?: string, envName?: string) => {
     if (preview) {
       // 演示：本地模拟结果，不调 Host、不写 reducer。
       setTestResult({
@@ -1051,6 +1051,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
         ...(api ? { api } : {}),
         ...(endpointUrl ? { endpointUrl } : {}),
         ...(apiKey ? { apiKey } : {}),
+        ...(envName ? { envName } : {}),
       });
       if (epoch !== testEpochRef.current || testSeqRef.current.get(key) !== seq) return;
       if (source === "editor" && editorIdRef.current !== targetEditorId) return;
@@ -1084,7 +1085,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     detail: marks ? t("modelConfig.detailDemoProbeSuccess", { providerId }) : t("modelConfig.probeSuccess"),
   });
 
-  const onProbe = async (providerId: string, endpointUrl?: string, apiKey?: string, discoveryType?: string, timeoutMs?: number) => {
+  const onProbe = async (providerId: string, endpointUrl?: string, apiKey?: string, discoveryType?: string, timeoutMs?: number, envName?: string) => {
     if (preview) {
       setProbeResult(previewProbeResult(providerId));
       if (marks) toast(t("modelConfig.toastDemoDiscoveryNoHost"));
@@ -1107,6 +1108,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
         ...(editorState ? { api: editorState.api, transport: editorState.transport || "direct" } : {}),
         ...(endpointUrl !== undefined ? { endpointUrl } : {}),
         ...(apiKey ? { apiKey } : {}),
+        ...(envName ? { envName } : {}),
         ...(discoveryType ? { discoveryType } : {}),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
@@ -1949,7 +1951,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                     <div className="kv-row">
                       <span className="k">{t("modelConfig.probeScan")}</span>
                       <span className="v" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        <button type="button" className="btn small outline" disabled={busy || probing.has(editor.id || EDITOR_PENDING_KEY)} onClick={() => void onProbe(editor.id, editor.endpointUrl || undefined, editorTestSecret(editor), editor.discoveryType || undefined, editor.discoveryTimeoutMs)}>
+                        <button type="button" className="btn small outline" disabled={busy || probing.has(editor.id || EDITOR_PENDING_KEY)} onClick={() => void onProbe(editor.id, editor.endpointUrl || undefined, editorTestSecret(editor), editor.discoveryType || undefined, editor.discoveryTimeoutMs, editor.authType === "env" ? editor.envName.trim() || undefined : undefined)}>
                           {probing.has(editor.id || EDITOR_PENDING_KEY) ? t("modelConfig.probing") : t("modelConfig.probe")}
                         </button>
                         <button type="button" className="btn small outline" disabled={busy} onClick={() => void refreshDiscovery()}>{t("modelConfig.rescan")}</button>
@@ -2093,7 +2095,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                       </div>
                     </span>
                   ) : null}
-                  <button type="button" className="btn outline" disabled={busy || testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY)} onClick={() => void onTest("editor", editExisting ? editor.id : undefined, editor.api, editor.endpointUrl, editorTestSecret(editor))}>{testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY) ? t("modelConfig.testingConnection") : t("modelConfig.testConnection")}</button>
+                  <button type="button" className="btn outline" disabled={busy || testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY)} onClick={() => void onTest("editor", editExisting ? editor.id : undefined, editor.api, editor.endpointUrl, editorTestSecret(editor), editor.authType === "env" ? editor.envName.trim() || undefined : undefined)}>{testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY) ? t("modelConfig.testingConnection") : t("modelConfig.testConnection")}</button>
                   <button type="submit" className="btn primary" disabled={busy || editorIssues.length > 0} data-tip={editorIssues[0]}><Icon name="check" extra="sm" />{editExisting ? t("modelConfig.saveChanges") : t("modelConfig.addProvider")}</button>
                 </span>
               </div>

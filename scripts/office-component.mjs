@@ -74,7 +74,7 @@ export async function buildOfficeComponent(options) {
     const file = `office-preview-${platform}-${version}.zip`, archive = join(output, file);
     if (platform.startsWith("win32-")) await execute(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-a", "-cf", archive, "-C", stage, definition.folder], { windowsHide: true, timeout: 300_000 });
     else await execute("/usr/bin/ditto", ["-c", "-k", "--keepParent", join(stage, definition.folder), archive], { timeout: 300_000 });
-    const manifest = { schema: 1, component: "office-preview", version, engineVersion, platform, entrypoint: definition.entrypoint, archive: { url: `https://github.com/the-snowpear/omp-studio/releases/download/office-preview/${file}`, sha256: await digest(archive), bytes: (await stat(archive)).size }, sourceUrl: prepared.url, license: "MPL-2.0 and bundled third-party licenses; license files are retained in the unmodified distribution" };
+    const manifest = { schema: 1, component: "office-preview", version, engineVersion, platform, entrypoint: definition.entrypoint, archive: { url: `https://github.com/${process.env.GITHUB_REPOSITORY ?? "Yealove/omp-studio"}/releases/download/office-preview/${file}`, sha256: await digest(archive), bytes: (await stat(archive)).size }, sourceUrl: prepared.url, license: "MPL-2.0 and bundled third-party licenses; license files are retained in the unmodified distribution" };
     await writeFile(join(output, `office-preview-${platform}.json`), JSON.stringify(signOfficeManifest(manifest, key, keyId), null, 2) + "\n");
     console.log(`Built ${file} (${Math.round(manifest.archive.bytes / 1024 / 1024)} MiB)`);
     return manifest;

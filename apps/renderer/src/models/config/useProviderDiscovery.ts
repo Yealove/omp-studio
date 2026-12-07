@@ -80,6 +80,7 @@ export function useProviderDiscovery({ client, editorState, catalogVersion, setE
         transport: draft.transport || "direct",
         advertisedReasoning: draft.advertisedReasoning !== false,
         ...(secret ? { apiKey: secret } : {}),
+        ...(draft.authType === "env" && draft.envName.trim() ? { envName: draft.envName.trim() } : {}),
         ...(Object.keys(headers).length > 0 ? { headers } : {}),
         ...(draft.discoveryTimeoutMs === undefined ? {} : { timeoutMs: draft.discoveryTimeoutMs }),
       });

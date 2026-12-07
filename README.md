@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-snowpear/omp-studio/releases"><img src="https://img.shields.io/github/v/release/the-snowpear/omp-studio?include_prereleases&style=flat-square&label=release&color=7c4dff" alt="Release"></a>
-  <a href="https://github.com/the-snowpear/omp-studio/releases"><img src="https://img.shields.io/github/downloads/the-snowpear/omp-studio/total?style=flat-square&color=d946ef" alt="Downloads"></a>
-  <a href="https://github.com/the-snowpear/omp-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/the-snowpear/omp-studio/ci.yml?style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/Yealove/omp-studio/releases"><img src="https://img.shields.io/github/v/release/Yealove/omp-studio?include_prereleases&style=flat-square&label=release&color=7c4dff" alt="Release"></a>
+  <a href="https://github.com/Yealove/omp-studio/releases"><img src="https://img.shields.io/github/downloads/Yealove/omp-studio/total?style=flat-square&color=d946ef" alt="Downloads"></a>
+  <a href="https://github.com/Yealove/omp-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Yealove/omp-studio/ci.yml?style=flat-square&label=CI" alt="CI"></a>
   <a href="#下载安装"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square" alt="Node 22+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT"></a>
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://the-snowpear.github.io/omp-studio/">官方网站</a></b>
+  <b><a href="https://github.com/Yealove/omp-studio/releases">GitHub Releases</a></b>
   &nbsp;·&nbsp; <a href="#窗口化工作台">窗口化工作台</a>
   &nbsp;·&nbsp; <a href="#能力全景">能力全景</a>
   &nbsp;·&nbsp; <a href="#下载安装">下载安装</a>
@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.14** 按用途配置模型，更新诊断与维护界面并适配窄窗口；优化桌面启动，修复 Worktree 启动选择与画布拖动。内置 Runtime 为 `19.2.1-studio.17`。 [GitHub Release](https://github.com/the-snowpear/omp-studio/releases/tag/v0.2.14) · [发布说明](docs/releases/v0.2.14.md)
+> **0.2.15** 新增「容器」工作位置，修复含下划线 API Key 的连接测试；桌面安装包、Runtime 更新、远端运行环境与模型目录改由 Fork 发布。内置 Runtime 为 `19.2.1-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.15)
 
 <table>
 <tr>
@@ -283,7 +283,7 @@ Anthropic、OpenAI、OpenRouter、本地 LM Studio 等供应商在同一页管�
 | **macOS Apple Silicon** | `OMP-Studio-<版本>-macos-arm64.dmg` | macOS 13+；ad hoc 签名，尚未公证 |
 | **Linux x64** | `OMP-Studio-<版本>-linux-x64.deb` / `.AppImage` | Ubuntu 24.04 / glibc 2.39+；[安装与沙箱说明](docs/linux.md) |
 
-前往 **[官方网站下载页](https://the-snowpear.github.io/omp-studio/#download)** 或 **[GitHub Releases](https://github.com/the-snowpear/omp-studio/releases)** 下载。具体文件名以 Release 页为准。Runtime 与更新目录使用 Ed25519 签名；Windows 安装包没有 Authenticode 签名。
+前往 **[GitHub Releases](https://github.com/Yealove/omp-studio/releases)** 下载。具体文件名以 Release 页为准。Runtime 与更新目录使用 Ed25519 签名；Windows 安装包没有 Authenticode 签名。
 
 <details>
 <summary><b>macOS 首次打开被拦截？</b></summary>
@@ -317,7 +317,7 @@ xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"
 
 ### 1 · 下载并启动
 
-从 **[GitHub Releases](https://github.com/the-snowpear/omp-studio/releases/latest)** 下载匹配系统与架构的 `omp-studio-remote-<版本>-<平台>` 运行环境包并解压。Windows、macOS、Linux 均提供 x64 / ARM64 包，内含 Node、Runtime、Web 页面与终端模块。
+从 **[GitHub Releases](https://github.com/Yealove/omp-studio/releases/latest)** 下载匹配系统与架构的 `omp-studio-remote-<版本>-<平台>` 运行环境包并解压。Windows、macOS、Linux 均提供 x64 / ARM64 包，内含 Node、Runtime、Web 页面与终端模块。
 
 在解压目录打开终端，执行对应命令。
 
@@ -386,7 +386,7 @@ xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"
 需要 **Node.js 22+**、Git 和 [Bun](https://bun.sh)。
 
 ```bash
-git clone --recurse-submodules https://github.com/the-snowpear/omp-studio.git
+git clone --recurse-submodules https://github.com/Yealove/omp-studio.git
 cd omp-studio
 npm install
 npm run omp:overlay:apply
@@ -504,7 +504,7 @@ OMP Studio 是 omp 的桌面外壳。模型、登录、Skills 和会话都沿用
 <details>
 <summary><b>出问题了去哪看日志？</b></summary>
 
-Host 诊断日志在 `%APPDATA%\omp-studio\logs\host-YYYY-MM-DD.log`，macOS 在 `~/Library/Application Support/omp-studio/logs/`。应用内的「诊断中心」也可以查看。反馈问题请提交 [Issue](https://github.com/the-snowpear/omp-studio/issues)。
+Host 诊断日志在 `%APPDATA%\omp-studio\logs\host-YYYY-MM-DD.log`，macOS 在 `~/Library/Application Support/omp-studio/logs/`。应用内的「诊断中心」也可以查看。反馈问题请提交 [Issue](https://github.com/Yealove/omp-studio/issues)。
 
 </details>
 

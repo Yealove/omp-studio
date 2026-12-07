@@ -68,6 +68,6 @@ export async function verifyUpdateAssets(directory, keys, repo, platform) {
 }
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const root = resolve("."), platform = resolveReleasePlatform();
-  await verifyUpdateAssets(process.argv[2] ?? releaseOutputDirectory(root, platform), await releaseKeys(root), process.env.GITHUB_REPOSITORY ?? "the-snowpear/omp-studio", platform);
+  await verifyUpdateAssets(process.argv[2] ?? releaseOutputDirectory(root, platform), await releaseKeys(root), process.env.GITHUB_REPOSITORY ?? "Yealove/omp-studio", platform);
   console.log("Signed release assets verified");
 }

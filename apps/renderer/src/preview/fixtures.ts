@@ -783,8 +783,8 @@ export function getPreviewAppUpdate(zh = isZh()): PreviewAppUpdate {
 - **Full bilingual UI support**: Complete Chinese and English update guidance across dialogs and badges.
 - **Performance & reliability**: Improved Runtime Bridge handshake and IPC responsiveness.`,
     publishedAt: "2026-08-20T00:00:00Z",
-    htmlUrl: `https://github.com/the-snowpear/omp-studio/releases/tag/v${version}`,
-    downloadUrl: `https://github.com/the-snowpear/omp-studio/releases/download/v${version}/${assetName}`,
+    htmlUrl: `https://github.com/Yealove/omp-studio/releases/tag/v${version}`,
+    downloadUrl: `https://github.com/Yealove/omp-studio/releases/download/v${version}/${assetName}`,
     assetName,
     assetSize: 89452000,
     ...(PLATFORM === "linux" ? { requiresSystemAuthorization: true } : {}),

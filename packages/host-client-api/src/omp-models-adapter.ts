@@ -48,7 +48,7 @@ import type {
   ModelWebSearchCredentialRemoveInput,
   WebSearchConfigReadModel,
 } from "@omp-studio/client-contract";
-import { BUILTIN_MODEL_ROLES, parseModelKind, isModelEnvConfigName, parseCacheThinkingEfforts, parseModelThinkingEfforts, parseModelPricing } from "@omp-studio/client-contract";
+import { BUILTIN_MODEL_ROLES, parseModelKind, isModelEnvConfigName, isModelEnvReference, parseCacheThinkingEfforts, parseModelThinkingEfforts, parseModelPricing } from "@omp-studio/client-contract";
 
 import { parse as parseYaml, stringify as stringifyYaml, parseDocument } from "yaml";
 import { parseModelsYml, redactModelsYmlText, restoreRedactedApiKeys, serializeModelsYml, type YamlValue } from "./models-yml.js";
@@ -348,31 +348,39 @@ export function envHasSecret(id: string): boolean {
   return envHasValue(envNameForProvider(id));
 }
 
-/** True when a models.yml `apiKey` should be treated as an env var name. */
+/** True when a models.yml `apiKey` is displayed as an env var reference. */
 export function isEnvConfigName(value: string): boolean {
-  return isModelEnvConfigName(value) || envHasValue(value);
+  return envHasValue(value) || isModelEnvReference(value);
+}
+
+function envConfigValue(name: string): string | undefined {
+  return envHasValue(name) ? process.env[name] : undefined;
 }
 
 /** Resolve a stored `apiKey` (literal, env name, or `!command`) to a secret. */
 export function materializeApiKey(key: string | undefined): string | undefined {
   if (typeof key !== "string" || key.length === 0) return undefined;
   if (key.startsWith("!")) return undefined;
-  if (isEnvConfigName(key)) return envHasValue(key) ? process.env[key] : undefined;
-  return key;
+  return envConfigValue(key) ?? key;
 }
 
 function resolveRequestApiKey(
   key: string | undefined,
   fallbackProviderId?: string,
+  envName?: string,
 ): { command: true } | { missingEnv: string } | { value?: string } {
-  if (typeof key === "string" && key.startsWith("!")) return { command: true };
-  if (typeof key === "string" && isEnvConfigName(key)) {
-    const value = materializeApiKey(key);
-    return value ? { value } : { missingEnv: key };
+  // An explicit env-auth form value is an env name even when the variable is
+  // absent; report that instead of probing with the name as a literal key.
+  if (envName) {
+    const value = envConfigValue(envName);
+    return value ? { value } : { missingEnv: envName };
   }
-  if (typeof key === "string" && key.length > 0) return { value: key };
+  if (typeof key === "string" && key.startsWith("!")) return { command: true };
+  // OMP resolves `apiKey` through the environment only when that exact
+  // variable exists; otherwise the string is a literal credential.
+  if (typeof key === "string" && key.length > 0) return { value: envConfigValue(key) ?? key };
   if (fallbackProviderId) {
-    const value = materializeApiKey(envNameForProvider(fallbackProviderId));
+    const value = envConfigValue(envNameForProvider(fallbackProviderId));
     if (value) return { value };
   }
   return {};
@@ -1331,7 +1339,7 @@ export function toYamlProvider(input: ModelProviderUpsertInput, previous: Record
     delete next.auth;
   } else if (input.auth.type === "env") {
     const name = input.auth.envName?.trim();
-    next.apiKey = name && isEnvConfigName(name) ? name : envNameForProvider(input.id);
+    next.apiKey = name && isModelEnvConfigName(name) ? name : envNameForProvider(input.id);
     delete next.auth;
   }
   if (input.headers !== undefined) {
@@ -2475,8 +2483,8 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       let apiKey = input.apiKey;
       let api = input.api;
 
-      if (apiKey !== undefined) {
-        const resolved = resolveRequestApiKey(apiKey);
+      if (input.envName || apiKey !== undefined) {
+        const resolved = resolveRequestApiKey(apiKey, undefined, input.envName);
         if ("command" in resolved) {
           return { ok: false, latencyMs: Date.now() - started, detail: hostText("该供应商使用外部命令取凭据，无法在此自动测试，请在终端验证。", "This provider uses an external command for credentials and cannot be tested automatically here; verify in a terminal.") };
         }
@@ -2647,8 +2655,8 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       let transport = input.transport;
       let advertisedReasoning = input.advertisedReasoning !== false;
       let timeoutMs = input.timeoutMs ?? TEST_TIMEOUT_MS;
-      if (apiKey) {
-        const resolved = resolveRequestApiKey(apiKey);
+      if (apiKey || input.envName) {
+        const resolved = resolveRequestApiKey(apiKey, undefined, input.envName);
         if ("command" in resolved) {
           return fail(hostText("该供应商使用外部命令取凭据，无法在此自动获取模型，请在终端验证。", "This provider uses an external command for credentials and cannot fetch models automatically here; verify in a terminal."));
         }

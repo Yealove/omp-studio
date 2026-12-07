@@ -358,7 +358,10 @@ export interface ModelProviderTestInput {
   readonly providerId?: string;
   readonly api?: ModelApiKind | string;
   readonly endpointUrl?: string;
+  /** Literal key, `!command`, or an env var name; the Host applies OMP's resolution. */
   readonly apiKey?: string;
+  /** Explicit env var name from the form's env auth mode; missing names report as such. */
+  readonly envName?: string;
 }
 
 /** Toggle a provider via `config.yml` `disabledProviders` only. */
@@ -381,6 +384,8 @@ export interface ModelProviderProbeInput {
   readonly providerId: string;
   readonly endpointUrl?: string;
   readonly apiKey?: string;
+  /** Explicit env var name from the form's env auth mode; missing names report as such. */
+  readonly envName?: string;
   readonly discoveryType?: string;
   readonly timeoutMs?: number;
   /** Wire API used to pick the model-list URL and auth header when `discoveryType` is absent. */

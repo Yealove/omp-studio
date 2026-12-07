@@ -10,7 +10,7 @@ import {
   type AppUpdateInfo,
 } from "./chrome-app-update-shared.js";
 
-export const DEFAULT_GITHUB_REPO = "the-snowpear/omp-studio";
+export const DEFAULT_GITHUB_REPO = "Yealove/omp-studio";
 
 export interface SemverVersion {
   readonly major: number;

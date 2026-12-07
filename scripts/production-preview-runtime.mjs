@@ -35,7 +35,7 @@ import { assertPeArchitecture, assertRuntimeManifestTarget } from "./windows-arc
 
 const PREVIEW_DIRECTORY = join(repositoryRoot, "outputs", "production-preview");
 const RELEASE_KEYS_DIRECTORY = join(repositoryRoot, "packaging", "keys");
-const REPOSITORY = "the-snowpear/omp-studio";
+const REPOSITORY = "Yealove/omp-studio";
 
 /** Check the recorded source identity without rewriting an in-progress vendor tree. */
 export async function productionPreviewIdentity() {

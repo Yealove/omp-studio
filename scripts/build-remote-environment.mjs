@@ -33,7 +33,7 @@ export async function buildRemoteEnvironment(options = {}) {
   const platform = options.platform ?? resolveTargetPlatform();
   assertNativeTargetBuild(platform);
   const appVersion = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
-  const repo = options.repo ?? process.env.GITHUB_REPOSITORY ?? "the-snowpear/omp-studio";
+  const repo = options.repo ?? process.env.GITHUB_REPOSITORY ?? "Yealove/omp-studio";
   const runtime = options.runtime ?? process.env.OMP_ARTIFACT_DIR ?? defaultArtifactDirectory(platform, deriveRuntimeVersion(await readUpstreamVersion(), await readPatchSeries()));
   const table = JSON.parse(await readFile(join(root, "packaging/keys/trusted-keys.json"), "utf8"));
   const keys = Object.fromEntries(await Promise.all(Object.entries(table.keys).map(async ([id, name]) => [id, await readFile(join(root, "packaging/keys", name))])));

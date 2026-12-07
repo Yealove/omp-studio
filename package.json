@@ -1,17 +1,17 @@
 {
   "name": "omp-studio",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "private": true,
   "description": "Desktop GUI and arrangeable workbench for oh-my-pi (omp) AI coding agent — typed Studio Bridge and Electron app for Windows, macOS, and Linux",
   "license": "MIT",
   "author": "snowpear",
-  "homepage": "https://github.com/the-snowpear/omp-studio",
+  "homepage": "https://github.com/Yealove/omp-studio",
   "bugs": {
-    "url": "https://github.com/the-snowpear/omp-studio/issues"
+    "url": "https://github.com/Yealove/omp-studio/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/the-snowpear/omp-studio.git"
+    "url": "git+https://github.com/Yealove/omp-studio.git"
   },
   "keywords": [
     "omp",

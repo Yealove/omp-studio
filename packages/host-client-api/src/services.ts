@@ -507,7 +507,7 @@ export interface HostModelsService {
   }): ConfigWriteResult | Promise<ConfigWriteResult>;
   startLogin(input: { readonly providerId: string; readonly loginId?: string }): ConfigWriteResult | Promise<ConfigWriteResult>;
   logout(input: { readonly providerId: string }): ConfigWriteResult | Promise<ConfigWriteResult>;
-  testProvider(input: { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string }): ModelProviderTestResult | Promise<ModelProviderTestResult>;
+  testProvider(input: { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string; readonly envName?: string }): ModelProviderTestResult | Promise<ModelProviderTestResult>;
   probeProvider(input: ModelProviderProbeInput): ModelDiscoveryResult | Promise<ModelDiscoveryResult>;
   refreshDiscovery(): ConfigWriteResult | Promise<ConfigWriteResult>;
   setCycleOrder(input: { readonly order: ReadonlyArray<string> }): ConfigWriteResult | Promise<ConfigWriteResult>;

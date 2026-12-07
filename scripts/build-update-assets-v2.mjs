@@ -24,7 +24,7 @@ export async function buildUpdateAssetsV2(options = {}) {
   // Keep the historical explicit arch-only Windows API for callers and fixtures.
   const platform = options.platform ?? (options.arch === undefined ? resolveReleasePlatform() : `win32-${options.arch}`);
   const arch = platform.slice(platform.indexOf("-") + 1);
-  const repo = options.repo ?? process.env.GITHUB_REPOSITORY ?? "the-snowpear/omp-studio";
+  const repo = options.repo ?? process.env.GITHUB_REPOSITORY ?? "Yealove/omp-studio";
   const appVersion = options.appVersion ?? JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
   const runtimeOnly = options.runtimeOnly ?? (useEnvironment && process.env.OMP_RELEASE_KIND === "runtime");
   const out = options.out ?? releaseOutputDirectory(root, platform);

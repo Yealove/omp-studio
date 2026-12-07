@@ -144,7 +144,7 @@ export function previewActionsWatch(finished = false): JobActionsView {
   return {
     mode: "run",
     state: finished ? "completed" : "watching",
-    repo: "the-snowpear/omp-studio",
+    repo: "Yealove/omp-studio",
     runs: [{
       id: 24817,
       workflowName: "Renderer checks",

@@ -5,7 +5,7 @@ import { releaseKeys } from "./build-update-assets-v2.mjs";
 import { verifyUpdateManifest } from "@omp-studio/runtime-installer";
 import { legacyIndexName, resolveReleasePlatform } from "./release-assets.mjs";
 
-const root = resolve("."), repo = process.env.GITHUB_REPOSITORY ?? "the-snowpear/omp-studio";
+const root = resolve("."), repo = process.env.GITHUB_REPOSITORY ?? "Yealove/omp-studio";
 const platform = resolveReleasePlatform();
 const dest = join(process.env.RUNNER_TEMP ?? join(root, "outputs"), `update-history-${platform}`);
 await mkdir(dest, { recursive: true });

@@ -12,7 +12,7 @@ export async function runWrite<T extends Extract<CommandName, `models.${string}`
 
 export async function runTest(
   client: StudioClient,
-  input: { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string },
+  input: { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string; readonly envName?: string },
 ): Promise<ModelProviderTestResult> {
   const handle = await client.command("models.provider.test", input as never);
   return waitReceipt<ModelProviderTestResult>(client, handle.requestId);

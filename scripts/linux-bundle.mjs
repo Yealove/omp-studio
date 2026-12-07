@@ -30,7 +30,7 @@ export function deriveLinuxBuilderConfig(base, { outputDirectory }) {
     extraMetadata: {
       ...base.extraMetadata,
       desktopName: LINUX_DESKTOP_FILE,
-      homepage: "https://github.com/the-snowpear/omp-studio",
+      homepage: "https://github.com/Yealove/omp-studio",
     },
     files: [...base.files,
       "!**/node-pty/prebuilds/win32-*/**",

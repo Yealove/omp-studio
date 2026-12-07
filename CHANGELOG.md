@@ -5,12 +5,22 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.15] - 2026-12-07
 
 ### Added
 
 - 新增「容器」工作位置：附加到已运行的 Linux Dev Container，在容器内运行 Agent、Git、文件和终端；当前版本不读取 `devcontainer.json`，也不会启动或重建容器。[使用说明](docs/devcontainer-workspaces.md)
 - Add a Container execution target that attaches to an existing running Linux Dev Container and runs the Agent, Git, files and terminals inside it. This version does not read `devcontainer.json` or start/rebuild containers. [Guide](docs/devcontainer-workspaces.md)
+
+### Changed
+
+- 桌面安装包、Runtime 更新、远端运行环境与模型目录的下载地址改由 `Yealove/omp-studio` 发布；Fork 发布流程会重新签名更新目录与远端运行环境。
+- Desktop installers, Runtime updates, remote environments and the model catalog now download from `Yealove/omp-studio`; the fork release flow re-signs update catalogs and remote environments.
+
+### Fixed
+
+- 修复模型连接测试与模型扫描把含下划线的混合大小写 API Key 当作环境变量名、导致 `401 Invalid Authorization header` 的问题；显式环境变量认证缺少变量时会直接提示。
+- Fix connection tests and model discovery treating mixed-case API keys with underscores as environment variable names, which caused `401 Invalid Authorization header`; explicit env auth now reports a missing variable directly.
 
 ## [0.2.14] - 2026-12-04
 

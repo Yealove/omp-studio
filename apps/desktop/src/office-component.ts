@@ -14,6 +14,7 @@ import { desktopText } from "./desktop-language-shared.js";
 
 const execute = promisify(execFile);
 const SUPPORTED_PLATFORMS = new Set(["win32-x64", "win32-arm64", "darwin-arm64"]);
+const OFFICE_RELEASE_REPO = process.env.OMP_OFFICE_REPO?.trim() || "Yealove/omp-studio";
 export class OfficeComponent {
   private state: OfficeComponentState;
   private listeners = new Set<(state: OfficeComponentState) => void>();
@@ -59,7 +60,7 @@ export class OfficeComponent {
     if (!this.isSupported()) return this.unsupportedState();
     this.publish({ status: "checking", message: "" });
     try {
-      const url = this.options.manifestUrl ?? `https://github.com/the-snowpear/omp-studio/releases/download/office-preview/office-preview-${this.platform}.json`;
+      const url = this.options.manifestUrl ?? `https://github.com/${OFFICE_RELEASE_REPO}/releases/download/office-preview/office-preview-${this.platform}.json`;
       const response = await (this.options.fetcher ?? fetch)(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
       if (!response.ok) throw new Error(response.status === 404 ? desktopText("该平台的 Office 组件尚未发布，请稍后检查", "Office component has not been published for this platform yet; check back later") : desktopText(`组件清单下载失败 (${response.status})`, `Failed to download component manifest (${response.status})`));
       this.available = verifyOfficeComponent(await response.json(), this.keys, this.platform);

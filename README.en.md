@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-snowpear/omp-studio/releases"><img src="https://img.shields.io/github/v/release/the-snowpear/omp-studio?include_prereleases&style=flat-square&label=release&color=7c4dff" alt="Release"></a>
-  <a href="https://github.com/the-snowpear/omp-studio/releases"><img src="https://img.shields.io/github/downloads/the-snowpear/omp-studio/total?style=flat-square&color=d946ef" alt="Downloads"></a>
-  <a href="https://github.com/the-snowpear/omp-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/the-snowpear/omp-studio/ci.yml?style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/Yealove/omp-studio/releases"><img src="https://img.shields.io/github/v/release/Yealove/omp-studio?include_prereleases&style=flat-square&label=release&color=7c4dff" alt="Release"></a>
+  <a href="https://github.com/Yealove/omp-studio/releases"><img src="https://img.shields.io/github/downloads/Yealove/omp-studio/total?style=flat-square&color=d946ef" alt="Downloads"></a>
+  <a href="https://github.com/Yealove/omp-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Yealove/omp-studio/ci.yml?style=flat-square&label=CI" alt="CI"></a>
   <a href="#download--install"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square" alt="Node 22+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT"></a>
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://the-snowpear.github.io/omp-studio/en/">Website</a></b>
+  <b><a href="https://github.com/Yealove/omp-studio/releases">GitHub Releases</a></b>
   &nbsp;·&nbsp; <a href="#windowed-workbench">Windowed Workbench</a>
   &nbsp;·&nbsp; <a href="#capabilities">Capabilities</a>
   &nbsp;·&nbsp; <a href="#download--install">Download &amp; Install</a>
@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.14** adds purpose-aware model setup and refreshed diagnostics and maintenance with narrow-window layouts. It improves desktop startup and fixes Worktree startup choices and canvas dragging. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/the-snowpear/omp-studio/releases/tag/v0.2.14) · [Release notes](docs/releases/v0.2.14.md)
+> **0.2.15** adds a Container execution target and fixes connection tests for API keys containing underscores; desktop installers, Runtime updates, remote environments and the model catalog now come from the fork. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.15)
 
 <table>
 <tr>
@@ -283,7 +283,7 @@ Clearly categorized, searchable settings; Runtime config saves across global, pr
 | **macOS Apple Silicon** | `OMP-Studio-<version>-macos-arm64.dmg` | macOS 13+; ad hoc signed, not yet notarized |
 | **Linux x64** | `OMP-Studio-<version>-linux-x64.deb` / `.AppImage` | Ubuntu 24.04 / glibc 2.39+, in-app differential updates; [installation &amp; sandbox guide](docs/linux.md) |
 
-Download from the **[Official Website](https://the-snowpear.github.io/omp-studio/en/#download)** or **[GitHub Releases](https://github.com/the-snowpear/omp-studio/releases)**. Exact filenames follow the Release page. Runtime artifacts and update catalogs use Ed25519 signatures; Windows installers are not Authenticode-signed.
+Download from **[GitHub Releases](https://github.com/Yealove/omp-studio/releases)**. Exact filenames follow the Release page. Runtime artifacts and update catalogs use Ed25519 signatures; Windows installers are not Authenticode-signed.
 
 <details>
 <summary><b>macOS blocked on first launch?</b></summary>
@@ -317,7 +317,7 @@ Use the workbench in a browser without starting the desktop app. Web and desktop
 
 ### 1 · Download and start
 
-Download and extract the `omp-studio-remote-<version>-<platform>` environment matching your system and architecture from **[GitHub Releases](https://github.com/the-snowpear/omp-studio/releases/latest)**. Windows, macOS, and Linux each have x64 / ARM64 packages containing Node, the Runtime, Web assets, and the terminal module.
+Download and extract the `omp-studio-remote-<version>-<platform>` environment matching your system and architecture from **[GitHub Releases](https://github.com/Yealove/omp-studio/releases/latest)**. Windows, macOS, and Linux each have x64 / ARM64 packages containing Node, the Runtime, Web assets, and the terminal module.
 
 Open a terminal in the extracted directory and run the commands for your platform.
 
@@ -386,7 +386,7 @@ See the **[full Web workbench guide](docs/web-ui.md#english)** for running from 
 Requires **Node.js 22+**, Git, and [Bun](https://bun.sh).
 
 ```bash
-git clone --recurse-submodules https://github.com/the-snowpear/omp-studio.git
+git clone --recurse-submodules https://github.com/Yealove/omp-studio.git
 cd omp-studio
 npm install
 npm run omp:overlay:apply
@@ -504,7 +504,7 @@ No. Screenshots and animations in the README were recorded in preview mode using
 <details>
 <summary><b>Where can I find logs if something goes wrong?</b></summary>
 
-Host diagnostic logs live at `%APPDATA%\omp-studio\logs\host-YYYY-MM-DD.log` on Windows and `~/Library/Application Support/omp-studio/logs/` on macOS. You can also view them inside the in-app **Diagnostics** page. Please report issues via [Issues](https://github.com/the-snowpear/omp-studio/issues).
+Host diagnostic logs live at `%APPDATA%\omp-studio\logs\host-YYYY-MM-DD.log` on Windows and `~/Library/Application Support/omp-studio/logs/` on macOS. You can also view them inside the in-app **Diagnostics** page. Please report issues via [Issues](https://github.com/Yealove/omp-studio/issues).
 
 </details>
 

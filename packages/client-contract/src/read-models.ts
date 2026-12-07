@@ -424,14 +424,22 @@ export type ModelApiKind =
 export type ModelAuthType = "oauth" | "api-key" | "env" | "command" | "none";
 
 /**
- * OMP treats a models.yml `apiKey` as an environment variable name when it
- * looks like one (`FOO_BAR`, all-caps identifiers). Literal keys (`sk-…`)
- * and `!command` values are not env names.
+ * Syntax accepted for an environment variable name in the model form.
+ * OMP itself has no syntax rule: a models.yml `apiKey` is read from the
+ * environment only when that exact variable is set, and is literal otherwise.
  */
 export function isModelEnvConfigName(value: string): boolean {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return false;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+}
+
+/**
+ * Display heuristic for a models.yml `apiKey` that is meant as an env var
+ * reference: all-caps identifiers. Mixed-case keys with underscores (command
+ * provider tokens) stay literal.
+ */
+export function isModelEnvReference(value: string): boolean {
   if (/^sk/i.test(value)) return false;
-  return value.includes("_") || (value === value.toUpperCase() && value.length >= 4);
+  return isModelEnvConfigName(value) && value === value.toUpperCase() && (value.includes("_") || value.length >= 4);
 }
 
 export type ModelProviderSource = "builtin" | "custom" | "runtime" | "extension";

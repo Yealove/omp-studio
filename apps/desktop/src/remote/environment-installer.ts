@@ -40,20 +40,27 @@ export class RemoteEnvironmentInstaller {
     if (saved.trim()) {
       const markerValue = JSON.parse(saved) as RemoteInstallation & { envelope?: SignedRemoteEnvironment };
       const installed = markerValue;
+      let manifest: ReturnType<typeof verifyRemoteEnvironment>["manifest"] | undefined;
       if (markerValue.envelope) {
-        const { manifest } = verifyRemoteEnvironment(markerValue.envelope, this.options.keys, this.options.repo, platform, markerValue.envelope.manifest.appVersion);
-        if (manifest.appVersion === this.options.appVersion && manifest.protocolVersion === REMOTE_PROTOCOL_VERSION) {
-          progress("verify", desktopText("正在验证已安装的私有运行环境", "Verifying installed private runtime environment"));
-          environment.node = installed.node!;
-          const hashCommand = environment.platform === "darwin" ? "shasum -a 256" : "sha256sum";
-          const verifyInstalled = environment.platform === "win32"
-            ? powershellCommand(`$ErrorActionPreference='Stop';if((Get-FileHash -LiteralPath ${quotePs(installed.node!)} -Algorithm SHA256).Hash.ToLower() -ne '${manifest.nodeSha256}'){throw 'Installed Node checksum mismatch'};if((Get-FileHash -LiteralPath ${quotePs(installed.entry)} -Algorithm SHA256).Hash.ToLower() -ne '${manifest.hostSha256}'){throw 'Installed Host checksum mismatch'}`)
-            : `set -e; [ "$( ${hashCommand} ${quoteSh(installed.node!)} | cut -d ' ' -f1)" = '${manifest.nodeSha256}' ] && [ "$( ${hashCommand} ${quoteSh(installed.entry)} | cut -d ' ' -f1)" = '${manifest.hostSha256}' ]`;
-          await runSsh(profile, verifyInstalled, undefined, 30_000, signal, authentication);
-          await runSsh(profile, remoteNodeCommand(environment, `if(process.platform!==${JSON.stringify(environment.platform)}||process.arch!==${JSON.stringify(environment.arch)}||process.versions.node!==${JSON.stringify(manifest.nodeVersion)})throw Error('Private Node target or version mismatch');`), undefined, 30_000, signal, authentication);
-          await this.start(profile, environment, installed, authentication, signal);
-          return installed;
+        try {
+          ({ manifest } = verifyRemoteEnvironment(markerValue.envelope, this.options.keys, this.options.repo, platform, markerValue.envelope.manifest.appVersion));
+        } catch {
+          // A marker from another release repository or a damaged install is a
+          // cache miss; fall through and install the current bundle.
+          manifest = undefined;
         }
+      }
+      if (manifest && manifest.appVersion === this.options.appVersion && manifest.protocolVersion === REMOTE_PROTOCOL_VERSION) {
+        progress("verify", desktopText("正在验证已安装的私有运行环境", "Verifying installed private runtime environment"));
+        environment.node = installed.node!;
+        const hashCommand = environment.platform === "darwin" ? "shasum -a 256" : "sha256sum";
+        const verifyInstalled = environment.platform === "win32"
+          ? powershellCommand(`$ErrorActionPreference='Stop';if((Get-FileHash -LiteralPath ${quotePs(installed.node!)} -Algorithm SHA256).Hash.ToLower() -ne '${manifest.nodeSha256}'){throw 'Installed Node checksum mismatch'};if((Get-FileHash -LiteralPath ${quotePs(installed.entry)} -Algorithm SHA256).Hash.ToLower() -ne '${manifest.hostSha256}'){throw 'Installed Host checksum mismatch'}`)
+          : `set -e; [ "$( ${hashCommand} ${quoteSh(installed.node!)} | cut -d ' ' -f1)" = '${manifest.nodeSha256}' ] && [ "$( ${hashCommand} ${quoteSh(installed.entry)} | cut -d ' ' -f1)" = '${manifest.hostSha256}' ]`;
+        await runSsh(profile, verifyInstalled, undefined, 30_000, signal, authentication);
+        await runSsh(profile, remoteNodeCommand(environment, `if(process.platform!==${JSON.stringify(environment.platform)}||process.arch!==${JSON.stringify(environment.arch)}||process.versions.node!==${JSON.stringify(manifest.nodeVersion)})throw Error('Private Node target or version mismatch');`), undefined, 30_000, signal, authentication);
+        await this.start(profile, environment, installed, authentication, signal);
+        return installed;
       }
     }
     progress("download", desktopText("正在获取匹配远端系统的签名运行包", "Fetching signed runtime bundle matching the remote OS"));

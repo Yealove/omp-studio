@@ -10,7 +10,7 @@ import {
 import { BUILTIN_MODEL_CATALOG } from "./model-catalog.generated.js";
 import { hostText } from "./locale.js";
 
-export const MODEL_CATALOG_URL = "https://raw.githubusercontent.com/the-snowpear/omp-studio/main/catalog/model-catalog-v1.json";
+export const MODEL_CATALOG_URL = "https://raw.githubusercontent.com/Yealove/omp-studio/main/catalog/model-catalog-v1.json";
 
 export function normalizeModelName(name: string): string {
   return name.normalize("NFKC").toLowerCase().trim().replace(/[\s._]+/g, "-").replace(/-+/g, "-");

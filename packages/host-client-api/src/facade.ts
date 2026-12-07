@@ -3153,7 +3153,7 @@ export class StudioHostClientFacade implements ClientTransport {
         case "models.login.logout":
           return service.logout(request.input as { readonly providerId: string });
         case "models.provider.test":
-          return service.testProvider(request.input as { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string });
+          return service.testProvider(request.input as { readonly providerId?: string; readonly api?: string; readonly endpointUrl?: string; readonly apiKey?: string; readonly envName?: string });
         case "models.provider.probe":
           return service.probeProvider(request.input as never);
         case "models.catalog.refresh":

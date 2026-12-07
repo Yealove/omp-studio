@@ -27,7 +27,7 @@ import type {
   ModelOverridePatch,
   ModelProviderRemoteCompaction,
 } from "./read-models.js";
-import { isModelEnvConfigName } from "./read-models.js";
+import { isModelEnvConfigName, isModelEnvReference } from "./read-models.js";
 
 /** OMP's wire names for the same provider API. Mirrors the Host alias table. */
 const API_ALIASES: Record<string, string> = {
@@ -270,7 +270,7 @@ function apiKeyFromDraft(
   const priorIsEnv =
     prior !== undefined &&
     !prior.startsWith("!") &&
-    (isModelEnvConfigName(prior) || (redacted && storedAuth === "env"));
+    (storedAuth === "env" || isModelEnvReference(prior));
   switch (draft.authType) {
     case "none":
     case "oauth":
