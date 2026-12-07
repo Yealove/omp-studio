@@ -47,6 +47,10 @@ concurrency:
 
 jobs:
   prepare:
+    # The official pipeline signs Runtime artifacts with repository secrets.
+    # Forks package desktop-only changes with the upstream signed Runtime via
+    # .github/workflows/fork-release.yml instead.
+    if: github.repository_owner == 'the-snowpear'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.config.outputs.release_matrix }}
