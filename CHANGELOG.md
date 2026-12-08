@@ -5,6 +5,20 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.16] - 2026-12-08
+
+### Changed
+
+- 远程工作区可直接使用本机麦克风：语音由本机 Runtime 识别，只把文字填入当前草稿，音频不经过 Bridge、远端无需安装语音模型；内存恢复仍归属原远端会话。
+- Use the local microphone in remote workspaces: the local Runtime transcribes, only text enters the current draft, audio never crosses the bridge, and the remote host needs no speech model. In-memory recovery still belongs to the original remote conversation.
+
+### Fixed
+
+- 修复工作区注册表里存过空名称（例如以 `/` 作为工作区）时整个注册表校验失败、远端 Host 无法启动，进而把启动错误误报为「容器内缺少 `/bin/sh`」的问题；启动失败现在会带上 `server.log` 的末尾原因。
+- Fix a remote Host that failed to start when the workspace registry contained an empty display name (for example a workspace at `/`), which used to be misreported as a missing container `/bin/sh`; startup failures now include the tail of `server.log`.
+- 容器与 SSH 连接失败时，错误信息会指出实际缺失的命令（如 `tar`）或容器用户、工作目录问题，原始诊断写入 Host 日志（诊断中心 → 打开日志目录），不再只提示「缺少 /bin/sh 或所需命令」。
+- Container and SSH failures now name the missing command (for example `tar`), user, or working directory, and write raw diagnostics to the Host log (Diagnostics → Open Logs Directory) instead of only reporting a missing `/bin/sh`.
+
 ## [0.2.15] - 2026-12-07
 
 ### Added
@@ -14,17 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 远程工作区可直接使用本机麦克风：语音由本机 Runtime 识别，只把文字填入当前草稿，音频不经过 Bridge、远端无需安装语音模型；内存恢复仍归属原远端会话。
-- Use the local microphone in remote workspaces: the local Runtime transcribes, only text enters the current draft, audio never crosses the bridge, and the remote host needs no speech model. In-memory recovery still belongs to the original remote conversation.
 - 桌面安装包、Runtime 更新、远端运行环境与模型目录的下载地址改由 `Yealove/omp-studio` 发布；Fork 发布流程会重新签名更新目录与远端运行环境。
 - Desktop installers, Runtime updates, remote environments and the model catalog now download from `Yealove/omp-studio`; the fork release flow re-signs update catalogs and remote environments.
 
 ### Fixed
 
-- 修复工作区注册表里存过空名称（例如以 `/` 作为工作区）时整个注册表校验失败、远端 Host 无法启动，进而把启动错误误报为「容器内缺少 `/bin/sh`」的问题；启动失败现在会带上 `server.log` 的末尾原因。
-- Fix a remote Host that failed to start when the workspace registry contained an empty display name (for example a workspace at `/`), which used to be misreported as a missing container `/bin/sh`; startup failures now include the tail of `server.log`.
-- 容器与 SSH 连接失败时，错误信息会指出实际缺失的命令（如 `tar`）或容器用户、工作目录问题，原始诊断写入 Host 日志（诊断中心 → 打开日志目录），不再只提示「缺少 /bin/sh 或所需命令」。
-- Container and SSH failures now name the missing command (for example `tar`), user, or working directory, and write raw diagnostics to the Host log (Diagnostics → Open Logs Directory) instead of only reporting a missing `/bin/sh`.
 - 修复模型连接测试与模型扫描把含下划线的混合大小写 API Key 当作环境变量名、导致 `401 Invalid Authorization header` 的问题；显式环境变量认证缺少变量时会直接提示。
 - Fix connection tests and model discovery treating mixed-case API keys with underscores as environment variable names, which caused `401 Invalid Authorization header`; explicit env auth now reports a missing variable directly.
 

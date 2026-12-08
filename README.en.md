@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.15** adds a Container execution target and fixes connection tests for API keys containing underscores; desktop installers, Runtime updates, remote environments and the model catalog now come from the fork. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.15)
+> **0.2.16** lets SSH, WSL and Container workspaces use the local microphone; connection failures now name the missing command and land in the Host log, and a workspace with an empty display name no longer stops the remote Host. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.16)
 
 <table>
 <tr>

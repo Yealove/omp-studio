@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.15** 新增「容器」工作位置，修复含下划线 API Key 的连接测试；桌面安装包、Runtime 更新、远端运行环境与模型目录改由 Fork 发布。内置 Runtime 为 `19.2.1-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.15)
+> **0.2.16** 远程工作区（SSH / WSL / 容器）可直接使用本机麦克风；容器与 SSH 连接失败现在会指出实际缺失的命令并写入 Host 日志，同时修复空名称工作区导致远端 Host 启动失败的问题。内置 Runtime 为 `19.2.1-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.16)
 
 <table>
 <tr>
