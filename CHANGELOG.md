@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 修复工作区注册表里存过空名称（例如以 `/` 作为工作区）时整个注册表校验失败、远端 Host 无法启动，进而把启动错误误报为「容器内缺少 `/bin/sh`」的问题；启动失败现在会带上 `server.log` 的末尾原因。
+- Fix a remote Host that failed to start when the workspace registry contained an empty display name (for example a workspace at `/`), which used to be misreported as a missing container `/bin/sh`; startup failures now include the tail of `server.log`.
+- 容器与 SSH 连接失败时，错误信息会指出实际缺失的命令（如 `tar`）或容器用户、工作目录问题，原始诊断写入 Host 日志（诊断中心 → 打开日志目录），不再只提示「缺少 /bin/sh 或所需命令」。
+- Container and SSH failures now name the missing command (for example `tar`), user, or working directory, and write raw diagnostics to the Host log (Diagnostics → Open Logs Directory) instead of only reporting a missing `/bin/sh`.
 - 修复模型连接测试与模型扫描把含下划线的混合大小写 API Key 当作环境变量名、导致 `401 Invalid Authorization header` 的问题；显式环境变量认证缺少变量时会直接提示。
 - Fix connection tests and model discovery treating mixed-case API keys with underscores as environment variable names, which caused `401 Invalid Authorization header`; explicit env auth now reports a missing variable directly.
 

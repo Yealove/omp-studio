@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promisify, parseArgs } from "node:util";
 import { open, readFile, writeFile, rename } from "node:fs/promises";
@@ -121,6 +121,15 @@ export async function runRemoteHost(argv: string[]): Promise<void> {
     await secureRemoteDirectory(state);
     const out = await open(join(state, "server.log"), "a", 0o600);
     let failed: Error | undefined;
+    let ready = false;
+    let child: ChildProcess | undefined;
+    // The child's own failure goes to server.log; repeat its tail so the desktop's
+    // diagnostics (and the Host log line) name the real cause instead of a timeout.
+    const failStart = async (error: Error): Promise<never> => {
+      const tail = await readFile(join(state, "server.log"), "utf8").catch(() => "");
+      if (tail.trim()) error.message = `${error.message}\n${tail.slice(-2_000).trim()}`;
+      throw error;
+    };
     try {
       const args = [entry, "serve", ...argv.slice(1)];
       if (process.platform === "win32") {
@@ -129,25 +138,34 @@ export async function runRemoteHost(argv: string[]): Promise<void> {
         const script = `$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=${quote(commandLine)};CurrentDirectory=${quote(state)}};if($r.ReturnValue -ne 0){throw 'Remote Host start failed'}`;
         await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { timeout: 15_000, windowsHide: true });
       } else {
-        const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", out.fd, out.fd] });
+        child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", out.fd, out.fd] });
         child.once("error", error => { failed = error; });
         child.unref();
       }
     } finally { await out.close(); }
     for (let attempt = 0; attempt < 240; attempt++) {
-      if (failed) throw failed;
+      // A child that dies during startup (bad state file, port conflict) must not
+      // leave the caller polling for the full minute. Poll `exitCode` as well as the
+      // error event: a detached child that has already exited never emits again.
+      if (!ready && child !== undefined && child.exitCode !== null) failed ??= new Error(`Remote Host exited during startup (code ${child.exitCode ?? "unknown"})`);
+      if (failed) return failStart(failed);
       await new Promise(resolve => setTimeout(resolve, 250));
       let peer: RemotePeer | undefined;
       try {
         peer = await connectRemoteEndpoint(state, true);
         const hello = await peer.request<RemoteHello>("hello");
         if (hello.bundleVersion !== bundleVersion) throw new Error("A different remote Host is still active");
+        ready = true;
         process.stdout.write('{"ready":true,"reused":false}\n');
         return;
-      } catch (error) { if (attempt === 239) throw error; }
+      } catch (error) {
+        // A failed child leaves its own reason in server.log; report that instead of
+        // the bare endpoint ENOENT the last poll happened to raise.
+        if (attempt === 239) return failStart(new Error(`Remote Host did not become ready (${error instanceof Error ? error.message : String(error)})`));
+      }
       finally { peer?.close(); }
     }
-    throw new Error("Remote Host did not become ready");
+    return failStart(new Error("Remote Host did not become ready"));
   }
   const agentDir = resolve(values["agent-dir"] ?? join(state, "agent"));
   process.env.OMP_AGENT_DIR = agentDir;

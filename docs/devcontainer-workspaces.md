@@ -26,6 +26,19 @@
 - 容器的可写层和匿名卷可能随容器重建丢失。需要保留的项目请放在挂载卷或 bind mount 中；Studio 自己的 Host 数据也随容器存在，不保证跨重建保留。
 - 同一容器只应有一个桌面客户端附加。重复连接沿用现有 Host 的权威租约。
 
+## 连接失败排查
+
+连接失败时界面只给结论，原始诊断写入 Host 日志：`%APPDATA%\omp-studio\logs\host-YYYY-MM-DD.log`（macOS 为 `~/Library/Application Support/omp-studio/logs/`），也可以在「诊断中心」用 **打开日志目录** / **导出日志**。搜索 `remote.connection_failed`，该行包含分类（`code=`）、结论和本机 Docker / shell 的最后一段错误输出。
+
+常见结论对应：
+
+| 提示 | 处理 |
+|---|---|
+| 无法准备运行环境：命令 X 不存在 | 容器镜像缺少 `/bin/sh -c` 需要的命令（常见 `tar`、`sha256sum`）；换用带核心工具的镜像或在 Dockerfile 中安装 |
+| 容器内没有用户 X | `containerUser` 来自镜像 `Config.User` 或 devcontainer `remoteUser`，该用户不在容器内；重新创建容器或改用存在用户 |
+| 容器配置的工作目录不存在 | 容器 `WorkingDir` 指向不存在的目录，修正后重建容器 |
+| 未能在容器中检测到 Linux | 容器没有可用 `/bin/sh`，或不是 Linux 容器 |
+
 ## 当前边界
 
 - 不读取 `.devcontainer/devcontainer.json`，不处理 features、compose、生命周期命令、端口转发或 `forwardPorts`。

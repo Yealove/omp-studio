@@ -42,6 +42,17 @@ test("upserting the same path twice yields the same workspace id", async () => {
   });
 });
 
+test("a persisted workspace made from the root keeps loading and gets a display name", async () => {
+  await withRegistry(async (registry, profile) => {
+    // Older builds wrote basename("/") === ""; loading must not fail the whole file.
+    await writeFile(registry.path, JSON.stringify({ workspaces: [{ workspaceId: "root", canonicalPath: "/", name: "", lastOpenedAt: T0 }] }));
+    const reloaded = new WorkspaceRegistry(registry.path);
+    await reloaded.load();
+    assert.equal(reloaded.list()[0]?.name, "/");
+    assert.equal(reloaded.list()[0]?.canonicalPath, "/");
+  });
+});
+
 test("a missing directory throws and registers nothing", async () => {
   await withRegistry(async (registry, profile) => {
     const missing = join(profile, "does-not-exist");

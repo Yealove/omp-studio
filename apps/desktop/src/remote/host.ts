@@ -42,15 +42,17 @@ export interface RemoteHost {
 /** Headless composition shares domain services, never imports the Electron factory. */
 export async function createRemoteHost(options: RemoteHostOptions): Promise<RemoteHost> {
   const platform = remotePlatform(process.platform);
+  const stateDirectory = resolve(options.stateDirectory);
+  await secureRemoteDirectory(stateDirectory);
+  const registry = new WorkspaceRegistry(join(stateDirectory, "workspaces.json"));
+  // Loaded before the proxy binds: a rejected state file must fail the Host without
+  // leaving a listening server that keeps this process alive after the error.
+  await registry.load();
   const network = new RemoteNetworkProxy();
   await network.start();
   // These belong only to this private Host and its children, never the user's shell configuration.
   for (const name of ["PI_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) process.env[name] = network.proxyUrl;
   process.env.NO_PROXY = "localhost,127.0.0.1,::1";
-  const stateDirectory = resolve(options.stateDirectory);
-  await secureRemoteDirectory(stateDirectory);
-  const registry = new WorkspaceRegistry(join(stateDirectory, "workspaces.json"));
-  await registry.load();
   const log = createHostFileLog({ directory: join(stateDirectory, "logs") });
   const memoryCredentials = new TransientMemoryCredentials();
   const runtimes = createDesktopRuntimeSessionPort({ log, memoryCredentials });

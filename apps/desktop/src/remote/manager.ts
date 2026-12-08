@@ -12,6 +12,7 @@ import type { ContainerInventory, RemoteConnectionProfile, RemoteConnectionStatu
 import type { SshRemoteTransport } from "./transport.js";
 import { createPasswordAuthentication, type SshAuthentication } from "./authentication.js";
 import { connectionCancelled, connectionFailure, RemoteConnectionError } from "./errors.js";
+import type { HostLog } from "../host-log.js";
 import { RemoteRequestTimeout, type RemoteAttachment } from "./wire.js";
 import type { PreparationProgress } from "./environment-installer.js";
 import { desktopText } from "../desktop-language-shared.js";
@@ -31,6 +32,8 @@ interface PreparedRemote extends RemoteInstallation { environment: RemoteEnviron
 export interface LiveRemote extends RemoteInstallation { transport: SshRemoteTransport; environment: RemoteEnvironment; generation: number; connectedAt: number; healthVersion: number; hostRestarted: boolean; }
 export interface RemoteManagerOptions {
   requireApproval?: boolean;
+  /** Host file log: every connection failure is written here with its raw diagnostics. */
+  log?: HostLog;
   prepare?: (profile: RemoteConnectionProfile, environment: RemoteEnvironment, authentication: SshAuthentication | undefined, signal: AbortSignal, progress: PreparationProgress) => Promise<RemoteInstallation>;
   connected?: (id: string, remote: LiveRemote, signal: AbortSignal, report: (patch: Partial<RemoteConnectionStatus>) => void) => Promise<() => void>;
 }
@@ -260,6 +263,7 @@ export class RemoteConnectionManager {
         this.#wanted.delete(id);
         await this.#clearAuthentication(id);
         const failure = exhausted ? new RemoteConnectionError("network", desktopText(`自动恢复已停止（最多 ${this.recovery.maxAttempts} 次 / ${Math.round(this.recovery.budgetMs / 1_000)} 秒）；请手动重连核对任务，未重发命令`, `Auto-recovery stopped (max ${this.recovery.maxAttempts} attempts / ${Math.round(this.recovery.budgetMs / 1_000)}s); please reconnect manually to verify tasks (commands were not resent)`)) : controller.signal.aborted ? connectionCancelled(targetNoun(profile)) : connectionFailure(error, this.#profiles.get(id)?.kind);
+        this.#logFailure(profile, failure);
         this.#setStatus({ id, state: failure.connectionCode === "cancelled" ? "disconnected" : "failed", message: failure.message });
         throw failure;
       }
@@ -320,6 +324,19 @@ export class RemoteConnectionManager {
     }
   }
 
+  /**
+   * Diagnostics stay in the Host log: the Bridge message is the redacted,
+   * short form. A cancelled attempt is not a failure worth a log line.
+   */
+  #logFailure(profile: RemoteConnectionProfile, failure: RemoteConnectionError): void {
+    if (failure.connectionCode === "cancelled") return;
+    const log = this.options.log;
+    if (!log) return;
+    // The Host log truncates details past 2000 characters from the start, and the
+    // last diagnostic lines are the ones naming the failing command.
+    const detail = failure.diagnostics?.replace(/[\r\n]+/gu, " ").slice(-1_500);
+    log.write("warn", "remote.connection_failed", `target=${profile.kind ?? "ssh"} code=${failure.connectionCode} message=${failure.message}${detail ? ` detail=${detail}` : ""}`);
+  }
   #connected(id: string, live: LiveRemote): void {
     const previous = this.#status.get(id);
     this.#setStatus({ id, state: "connected", generation: live.generation, platform: live.environment.platform, arch: live.environment.arch, installRoot: live.environment.root, ...(previous?.networkRoute ? { networkRoute: previous.networkRoute } : {}), ...(previous?.networkMessage ? { networkMessage: previous.networkMessage } : {}), hostRestarted: live.hostRestarted, ...(live.hostRestarted ? { message: desktopText("远端 Host 已更换实例；已重新读取状态，不能保证原任务仍在运行", "Remote Host restarted with a new instance; state was reloaded, and prior tasks cannot be guaranteed to still be running") } : {}) });
@@ -350,6 +367,8 @@ export class RemoteConnectionManager {
     }
     const failure = connectionFailure(error, this.#profiles.get(id)?.kind);
     if (failure.connectionCode !== "network") {
+      const profile = this.#profiles.get(id);
+      if (profile) this.#logFailure(profile, failure);
       this.#wanted.delete(id);
       void this.#clearAuthentication(id);
       this.#setStatus({ id, state: "failed", message: failure.message });

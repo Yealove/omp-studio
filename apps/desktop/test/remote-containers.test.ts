@@ -80,6 +80,29 @@ test("container failures distinguish Docker availability from missing containers
   assert.match(containerFailure("Error: No such container: abc", undefined, 1).message, /容器不存在|container does not exist/iu);
 });
 
+test("container failures name the missing command and keep raw stderr out of the UI message", () => {
+  const failure = containerFailure('oci runtime exec failed: exec failed: unable to start container process: exec: "tar": executable file not found in $PATH: unknown', undefined, 126);
+  assert.equal(failure.connectionCode, "environment");
+  assert.match(failure.message, /tar/u);
+  assert.match(failure.message, /Host log|Host 日志/u);
+  assert.match(failure.diagnostics ?? "", /exec: "tar"/u);
+  assert.doesNotMatch(failure.message, /oci runtime exec failed|\$PATH/u);
+
+  const shell = containerFailure("sh: 1: sha256sum: not found", undefined, 127);
+  assert.equal(shell.connectionCode, "environment");
+  assert.match(shell.message, /sha256sum/u);
+
+  const user = containerFailure("unable to find user vscode: no matching entries in passwd file", undefined, 126);
+  assert.equal(user.connectionCode, "environment");
+  assert.match(user.message, /vscode/u);
+
+  // A Node CLI ENOENT names the file it could not open; never report it as a missing shell.
+  const missingFile = containerFailure("ENOENT: no such file or directory, open '/root/.local/share/omp-studio/remote/state/remote-endpoint.json'", undefined, 1);
+  assert.equal(missingFile.connectionCode, "environment");
+  assert.match(missingFile.message, /remote-endpoint\.json/u);
+  assert.doesNotMatch(missingFile.message, /\/bin\/sh/u);
+});
+
 test("container probe requires Linux and rejects musl images", async () => {
   const posix = [
     "__OMP_PROBE__", "Linux", "x86_64", "/home/vscode", "", "/usr/bin/tar", "", "musl libc (x86_64)", "Version 1.2.5", "Filesystem 1024-blocks Used Available Capacity Mounted on",

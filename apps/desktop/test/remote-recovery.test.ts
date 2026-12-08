@@ -46,12 +46,13 @@ async function fixture(t: TestContext, overrides: Partial<RemoteRecoveryPolicy> 
     createPasswordAuthentication: async () => { calls.authentication++; return { request: () => ({ env: {}, dispose: () => {} }), close: async () => { calls.clearAuthentication++; } }; },
   };
   const policy = { maxAttempts: 3, budgetMs: 2_000, delaysMs: [2], stableMs: 60_000, random: () => 0.5, ...overrides };
-  const options: RemoteManagerOptions = wsl ? { prepare: services.deployRemote } : {};
+  const logs: Array<{ level: string; event: string; detail?: string }> = [];
+  const options: RemoteManagerOptions = { log: { write: (level, event, detail) => { logs.push({ level, event, ...(detail === undefined ? {} : { detail }) }); } }, ...(wsl ? { prepare: services.deployRemote } : {}) };
   if (connected) options.connected = connected;
   const manager = new RemoteConnectionManager(join(root, "profiles.json"), root, services, root, policy, options);
   const profile = await manager.save({ ...(wsl ? { kind: "wsl" as const, distro: "Ubuntu" } : {}), name: "Recovery test", host: "example.invalid", platform: "linux", ...(password ? { authMode: "password", user: "test" } : {}) });
   t.after(async () => { await manager.close(); for (const c of channels) c.server.close(); await rm(root, { recursive: true, force: true }); });
-  return { manager, profile, calls, channels, attachments, setAttach: (fn: typeof attach) => { attach = fn; }, setProbe: (fn: typeof probe) => { probe = fn; }, connect: () => manager.connect(profile.id, password ? { password: "test-only" } : undefined) };
+  return { manager, profile, calls, channels, attachments, logs, setAttach: (fn: typeof attach) => { attach = fn; }, setProbe: (fn: typeof probe) => { probe = fn; }, connect: () => manager.connect(profile.id, password ? { password: "test-only" } : undefined) };
 }
 function status(manager: RemoteConnectionManager, id: string, accept: (value: RemoteConnectionStatus) => boolean): Promise<RemoteConnectionStatus> {
   return new Promise((resolve, reject) => {
@@ -210,6 +211,19 @@ test("Runtime maintenance does not race with automatic recovery or discard its c
   assert.equal(f.calls.attach, 2); assert.equal(f.calls.deploy, 2);
   assert.equal(f.calls.authentication, 1); assert.equal(f.calls.clearAuthentication, 0);
   assert.equal((await f.manager.list()).statuses[0]!.operation, undefined);
+});
+
+test("connection failures write diagnostics to the Host log, not the status message", async t => {
+  const f = await fixture(t);
+  const stderr = 'docker: Error response from daemon: oci runtime exec failed: exec failed: unable to start container process: exec: "tar": executable file not found in $PATH: unknown.';
+  f.setProbe(async () => { throw new RemoteConnectionError("environment", "Cannot prepare the runtime environment: the tar command is missing", stderr); });
+  await assert.rejects(f.connect(), /tar/u);
+  const failed = await status(f.manager, f.profile.id, row => row.state === "failed");
+  assert.doesNotMatch(failed.message!, /exec failed|\$PATH/u);
+  const entry = f.logs.find(row => row.event === "remote.connection_failed");
+  assert.equal(entry?.level, "warn");
+  assert.match(entry?.detail ?? "", /code=environment/u);
+  assert.match(entry?.detail ?? "", /detail=.*exec: "tar"/u);
 });
 
 test("safe SSH errors identify the failure without returning arbitrary stderr", () => {

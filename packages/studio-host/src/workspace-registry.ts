@@ -42,11 +42,19 @@ function assertStoredWorkspace(value: unknown): asserts value is StoredWorkspace
   }
   const entry = value as Record<string, unknown>;
   if (entry.managed !== undefined && entry.managed !== "canvas") throw new TypeError("Invalid workspace owner");
-  for (const key of ["workspaceId", "canonicalPath", "name", "lastOpenedAt"]) {
+  for (const key of ["workspaceId", "canonicalPath", "lastOpenedAt"]) {
     if (typeof entry[key] !== "string" || (entry[key] as string).length === 0) {
       throw new TypeError(`Workspace registry ${key} is invalid`);
     }
   }
+  // `name` is display-only: an older file may carry an empty one (basename of
+  // "/" is ""), which used to reject the whole file and keep the Host down.
+  if (typeof entry.name !== "string") throw new TypeError("Workspace registry name is invalid");
+}
+
+/** Display name for a directory; `/` has no basename, so show the path itself. */
+function displayNameFor(canonicalPath: string): string {
+  return basename(canonicalPath) || canonicalPath;
 }
 
 export class WorkspaceRegistry {
@@ -76,7 +84,7 @@ export class WorkspaceRegistry {
     this.#activeWorkspaceId = undefined;
     for (const entry of file.workspaces) {
       assertStoredWorkspace(entry);
-      this.#workspaces.set(entry.workspaceId, structuredClone(entry));
+      this.#workspaces.set(entry.workspaceId, { ...structuredClone(entry), name: entry.name || displayNameFor(entry.canonicalPath) });
     }
     if (file.activeWorkspaceId !== undefined) {
       if (typeof file.activeWorkspaceId !== "string" || !this.#workspaces.has(file.activeWorkspaceId)) {
@@ -185,7 +193,7 @@ export class WorkspaceRegistry {
       const refreshed: StoredWorkspace = {
         ...existing,
         canonicalPath,
-        ...(displayName === undefined ? {} : { name: displayName }),
+        ...(displayName === undefined ? {} : { name: displayName || displayNameFor(canonicalPath) }),
         lastOpenedAt: nowIso,
       };
       this.#workspaces.set(refreshed.workspaceId, refreshed);
@@ -198,7 +206,7 @@ export class WorkspaceRegistry {
       workspaceId: randomBytes(16).toString("base64url"),
       canonicalPath,
       ...(managed ? { managed } : {}),
-      name: displayName ?? basename(canonicalPath),
+      name: displayName || displayNameFor(canonicalPath),
       lastOpenedAt: nowIso,
     };
     this.#workspaces.set(created.workspaceId, created);
