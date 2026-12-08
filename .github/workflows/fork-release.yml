@@ -147,15 +147,23 @@ jobs:
           asset="OMP-Studio-Runtime-${RUNTIME_VERSION}-${ASSET_PLATFORM}.zip"
           rm -rf runtime-download
           mkdir -p runtime-download
-          if ! gh release download "v${VERSION}" --repo "$UPSTREAM_REPO" --pattern "$asset" --dir runtime-download; then
-            echo "No Runtime ${asset} in ${UPSTREAM_REPO} v${VERSION}; trying its latest release." >&2
-            rm -rf runtime-download
-            mkdir -p runtime-download
-            if ! gh release download --repo "$UPSTREAM_REPO" --pattern "$asset" --dir runtime-download; then
-              echo "No matching signed Runtime ${asset} in ${UPSTREAM_REPO}." >&2
-              echo "This workflow only packages desktop-only forks; Runtime changes need the official release pipeline." >&2
-              exit 1
+          # The fork pins a Runtime build; upstream's latest release usually carries a
+          # newer one. Search recent upstream releases for the exact signed asset so a
+          # desktop-only fork release does not depend on upstream publishing the same
+          # app version.
+          found=""
+          for tag in "v${VERSION}" $(gh release list --repo "$UPSTREAM_REPO" --limit 30 --json tagName --jq '.[].tagName'); do
+            if gh release download "$tag" --repo "$UPSTREAM_REPO" --pattern "$asset" --dir runtime-download 2>/dev/null; then
+              echo "Using signed Runtime ${asset} from ${UPSTREAM_REPO} ${tag}" >&2
+              found="$tag"
+              break
             fi
+            rm -f runtime-download/*
+          done
+          if [ -z "$found" ]; then
+            echo "No matching signed Runtime ${asset} in ${UPSTREAM_REPO}." >&2
+            echo "This workflow only packages desktop-only forks; Runtime changes need the official release pipeline." >&2
+            exit 1
           fi
       - name: Extract signed Runtime (Windows)
         if: runner.os == 'Windows'
@@ -277,22 +285,33 @@ jobs:
         shell: bash
         env:
           UPSTREAM_REPO: the-snowpear/omp-studio
+          RUNTIME_VERSION: ${{ needs.prepare.outputs.runtime_version }}
         run: |
           set -euo pipefail
+          # The fork re-signs the Host and Web layers but keeps upstream's Node and
+          # Runtime bytes, so the source release must carry the same Runtime build this
+          # client pins. Upstream's newest release usually runs a newer Runtime.
           upstream_tag=""
-          for tag in $(gh release list --repo "$UPSTREAM_REPO" --limit 20 --json tagName --jq '.[].tagName'); do
-            if gh release view "$tag" --repo "$UPSTREAM_REPO" --json assets --jq '.assets[].name' | grep -qx 'remote-environment-linux-x64.json'; then
+          for tag in $(gh release list --repo "$UPSTREAM_REPO" --limit 30 --json tagName --jq '.[].tagName'); do
+            rm -rf upstream-probe
+            mkdir -p upstream-probe
+            if ! gh release download "$tag" --repo "$UPSTREAM_REPO" --pattern 'remote-environment-linux-x64.json' --dir upstream-probe 2>/dev/null; then
+              continue
+            fi
+            tag_runtime="$(node -e 'process.stdout.write(String(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).manifest.runtimeVersion))' upstream-probe/remote-environment-linux-x64.json)"
+            if [ "$tag_runtime" = "$RUNTIME_VERSION" ]; then
               upstream_tag="$tag"
               break
             fi
+            echo "Skipping ${UPSTREAM_REPO} ${tag}: remote Runtime ${tag_runtime} != ${RUNTIME_VERSION}" >&2
           done
           if [ -z "$upstream_tag" ]; then
-            echo "No upstream release with remote environments found" >&2
+            echo "No upstream release carries remote environments for Runtime ${RUNTIME_VERSION}" >&2
             exit 1
           fi
           echo "Re-signing remote environments from ${UPSTREAM_REPO} ${upstream_tag}" >&2
           echo "upstream_tag=${upstream_tag}" >> "$GITHUB_ENV"
-          rm -rf upstream-remote
+          rm -rf upstream-remote upstream-probe
           mkdir -p upstream-remote
           gh release download "$upstream_tag" --repo "$UPSTREAM_REPO" --pattern 'remote-environment-*.json' --pattern 'omp-studio-remote-*' --dir upstream-remote
       - name: Re-sign remote environments for the fork
