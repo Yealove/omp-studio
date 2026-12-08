@@ -14,7 +14,7 @@ test("dictation preload methods preserve Main faults, use fixed private channels
     removeListener(channel, listener) { listeners.get(channel)?.delete(listener); },
   };
   const api = createOmpStudioChromeApi(ipc);
-  const audioId = "audio", attach = { channel: { audioId }, owner: { sessionId: "session", draftId: "draft" } } as DictationAudioAttach;
+  const audioId = "audio", attach = { channel: { audioId }, owner: { sessionId: "session", draftId: "draft" }, controlSessionId: "session" } as DictationAudioAttach;
   const control = { audioId, input: { kind: "cancel" as const } };
   const chunk = { audioId, sequence: 0, bytes: new Float32Array([1]).buffer };
   assert.equal(await api.attachDictationAudio(attach), result);

@@ -15,10 +15,11 @@ const sessions: DictationSession[] = [];
 afterEach(() => { sessions.splice(0).forEach(session => session.disconnect()); vi.restoreAllMocks(); });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 async function until(check: () => boolean) { for (let i = 0; i < 50; i++) { if (check()) return; await Promise.resolve(); } throw new Error("State did not settle"); }
-function setup(options: { ready?: boolean; blocked?: boolean; permission?: Promise<void>; final?: DictationCaptureState } = {}) {
+function setup(options: { ready?: boolean; blocked?: boolean; permission?: Promise<void>; final?: DictationCaptureState; controlSessionId?: string; ownerSessionId?: string } = {}) {
+  const ownerSessionId = options.ownerSessionId ?? "one";
   const events = new Set<(event: DictationDesktopEvent) => void>();
   const order: string[] = [];
-  const owner: DictationOwner = { sessionId: "one", draftId: "composer", label: "Composer" };
+  const owner: DictationOwner = { sessionId: ownerSessionId, draftId: "composer", label: "Composer" };
   let recovery: DictationRecovery | null = null;
   let audioId = "audio-1", captures = 0;
   let currentState = state("prepared");
@@ -27,17 +28,23 @@ function setup(options: { ready?: boolean; blocked?: boolean; permission?: Promi
   const submitted = vi.fn();
   const commands: string[] = [];
   const receipts: Record<string, unknown> = {};
-  const client = {
-    command: vi.fn(async (kind: string) => {
-      commands.push(kind); const requestId = `r${commands.length}`;
-      const config = { ...configuration, ...(options.blocked ? { enabled: false, blockedReason: "disabled" } : {}) };
-      const result = kind === "dictation.inspect" ? config : kind === "dictation.open" ? { protocolVersion: 2, audioId: `audio-${++captures}`, sessionId: "one", expiresAt: Date.now() + 30000, configuration: config } : { text: "", phase: "off" };
-      receipts[requestId] = { requestId, status: "completed", result: { result } };
-      return { requestId };
-    }),
-    getState: () => ({ commands: receipts }),
-    subscribe: () => () => {},
-  } as unknown as StudioClient;
+  const config = () => ({ ...configuration, ...(options.blocked ? { enabled: false, blockedReason: "disabled" } : {}) });
+  const commandClient = (log: string[], sessionId: string) => {
+    const localReceipts: Record<string, unknown> = {};
+    return {
+      command: vi.fn(async (kind: string) => {
+        log.push(kind); const requestId = `r${log.length}`;
+        const result = kind === "dictation.inspect" ? config() : kind === "dictation.open" ? { protocolVersion: 2, audioId: `audio-${++captures}`, sessionId, expiresAt: Date.now() + 30000, configuration: config() } : { text: "", phase: "off" };
+        localReceipts[requestId] = { requestId, status: "completed", result: { result } };
+        return { requestId };
+      }),
+      getState: () => ({ commands: localReceipts }),
+      subscribe: () => () => {},
+    } as unknown as StudioClient;
+  };
+  const client = commandClient(commands, options.controlSessionId ?? ownerSessionId);
+  const controlCommands: string[] = [];
+  const controlClient = options.controlSessionId ? commandClient(controlCommands, options.controlSessionId) : undefined;
   const api: DictationAudioApi = {
     attachDictationAudio: vi.fn(async input => { audioId = input.channel.audioId; currentState = state("prepared"); order.push("attach"); return { ok: true }; }),
     controlDictationAudio: vi.fn(async ({ input }: { audioId: string; input: DictationInput }) => {
@@ -65,9 +72,9 @@ function setup(options: { ready?: boolean; blocked?: boolean; permission?: Promi
     order.push("device"); captureOptions = input; await input.beforeCapture?.();
     return { stop: inputStop, finish: vi.fn(async () => { order.push("finish"); await input.onFrame(new Float32Array([.25]).buffer, 0); }) };
   });
-  const session = new DictationSession({ client, sessionId: "one", draftId: "composer", label: "Composer", available: true, visible: true, remote: false, zh: true, deviceId: "", editor: () => editor, onSubmit: submitted }, { api: () => api, openCapture, permission: () => options.permission });
+  const session = new DictationSession({ client, sessionId: ownerSessionId, draftId: "composer", label: "Composer", available: true, visible: true, ...(controlClient ? { control: { client: controlClient, sessionId: options.controlSessionId! } } : {}), zh: true, deviceId: "", editor: () => editor, onSubmit: submitted }, { api: () => api, openCapture, permission: () => options.permission });
   sessions.push(session); session.connect();
-  return { session, api, editor, submitted, commands, order, emit, openCapture, inputStop, capture: () => captureOptions!, retain: () => { for (const listener of events) if (recovery) listener({ kind: "retained", recovery }); } };
+  return { session, api, editor, submitted, commands, controlCommands, owner, order, emit, openCapture, inputStop, capture: () => captureOptions!, retain: () => { for (const listener of events) if (recovery) listener({ kind: "retained", recovery }); } };
 }
 
 describe("dictation input lifecycle", () => {
@@ -79,6 +86,74 @@ describe("dictation input lifecycle", () => {
     await s.session.cancel(); s.emit(state("ready")); await starting;
     expect(s.openCapture).not.toHaveBeenCalled();
     expect(s.editor.commitDictation).not.toHaveBeenCalled();
+  });
+  it("keeps a remote draft owner while the local control Runtime transcribes and inserts text", async () => {
+    const s = setup({ controlSessionId: "local-control", ownerSessionId: "remote-session" });
+    await s.session.start(); await s.session.stop();
+    expect(s.controlCommands).toEqual(["dictation.inspect", "dictation.open"]);
+    expect(s.commands).toEqual([]);
+    expect(s.api.attachDictationAudio).toHaveBeenCalledWith(expect.objectContaining({ controlSessionId: "local-control", owner: expect.objectContaining({ sessionId: "remote-session" }) }));
+    expect(s.editor.commitDictation).toHaveBeenCalledWith(expect.any(String), "检查 API 配置。");
+    expect(s.submitted).not.toHaveBeenCalled();
+  });
+  it("attributes a retained remote draft recording to the remote owner, not the local control session", async () => {
+    const s = setup({ controlSessionId: "local-control", ownerSessionId: "remote-session" });
+    await s.session.start("hold"); s.emit({ ...state("recording", "远端草稿"), partialText: "" });
+    await s.session.interrupt();
+    expect(s.session.getSnapshot()).toMatchObject({ phase: "retained", recovery: { owner: { sessionId: "remote-session" } } });
+    expect(s.session.ownsRecovery()).toBe(true);
+    expect(s.controlCommands).toEqual(["dictation.inspect", "dictation.open"]);
+  });
+  it("boots the local Runtime for the first remote dictation", async () => {
+    const s = setup({ ownerSessionId: "remote-session" });
+    let boots = 0;
+    const controlCommands: string[] = [];
+    const localReceipts: Record<string, unknown> = {};
+    const localClient = {
+      command: vi.fn(async (kind: string) => {
+        controlCommands.push(kind); const requestId = `c${controlCommands.length}`;
+        const result = kind === "dictation.inspect" ? configuration : { protocolVersion: 2, audioId: "audio-control", sessionId: "local-late", expiresAt: Date.now() + 30000, configuration };
+        localReceipts[requestId] = { requestId, status: "completed", result: { result } };
+        return { requestId };
+      }),
+      getState: () => ({ commands: localReceipts }),
+      subscribe: () => () => {},
+    } as unknown as StudioClient;
+    const ensureControl = vi.fn(async () => { boots++; return { client: localClient, sessionId: "local-late" }; });
+    const session = new DictationSession({ client: s.session.options.client!, sessionId: "remote-session", draftId: "composer", label: "Composer", available: true, visible: true, ensureControl, zh: true, deviceId: "", editor: () => s.editor }, { api: () => s.api, openCapture: s.openCapture, permission: () => undefined });
+    sessions.push(session); session.connect();
+    await session.start();
+    expect(boots).toBe(1);
+    expect(controlCommands).toEqual(["dictation.inspect", "dictation.open"]);
+    expect(s.api.attachDictationAudio).toHaveBeenCalledWith(expect.objectContaining({ controlSessionId: "local-late", owner: expect.objectContaining({ sessionId: "remote-session" }) }));
+  });
+  it("never inspects dictation on a remote draft owner while the local control is unresolved", async () => {
+    const s = setup({ ownerSessionId: "remote-session" });
+    const ensureControl = vi.fn(async () => undefined);
+    const session = new DictationSession({ client: s.session.options.client!, sessionId: "remote-session", draftId: "composer", label: "Composer", available: true, visible: true, ensureControl, zh: true, deviceId: "", editor: () => s.editor }, { api: () => s.api, openCapture: s.openCapture, permission: () => undefined });
+    sessions.push(session); session.connect();
+    await session.inspect();
+    expect(s.commands).toEqual([]);
+    expect(session.getSnapshot().configuration).toBeUndefined();
+  });
+  it("starts a session-less local draft through ensureSession and its own Runtime", async () => {
+    const s = setup({ ownerSessionId: "local-new" });
+    const ensureSession = vi.fn(async () => "local-new");
+    const session = new DictationSession({ client: s.session.options.client!, draftId: "composer", label: "Composer", available: true, visible: true, ensureSession, zh: true, deviceId: "", editor: () => s.editor }, { api: () => s.api, openCapture: s.openCapture, permission: () => undefined });
+    sessions.push(session); session.connect();
+    await session.start();
+    expect(ensureSession).toHaveBeenCalledOnce();
+    expect(s.commands).toContain("dictation.open");
+    expect(s.api.attachDictationAudio).toHaveBeenCalledWith(expect.objectContaining({ owner: expect.objectContaining({ sessionId: "local-new" }) }));
+  });
+  it("does not borrow a control runtime for a session-less local draft", async () => {
+    const s = setup();
+    const bare = new DictationSession({ draftId: "composer", label: "Composer", available: true, visible: true, zh: true, deviceId: "", editor: () => s.editor }, { api: () => s.api, openCapture: s.openCapture, permission: () => undefined });
+    sessions.push(bare); bare.connect();
+    await bare.inspect(); await bare.start();
+    expect(bare.getSnapshot().phase).toBe("review");
+    expect(s.api.attachDictationAudio).not.toHaveBeenCalled();
+    expect(s.commands).toEqual([]);
   });
   it("finishes the device and final frame before Runtime drain and stop, then commits exactly once", async () => {
     const s = setup(); await s.session.start(); await s.session.stop();

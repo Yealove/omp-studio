@@ -105,7 +105,10 @@ export class DesktopDictationAudio {
     const input = object(raw) as unknown as DictationAudioAttach;
     const channel = object(input.channel) as unknown as DictationChannel, id = audioId(channel.audioId);
     const owner = object(input.owner) as unknown as DictationOwner;
-    if (typeof owner.sessionId !== "string" || !owner.sessionId || owner.sessionId.length > 512 || typeof owner.draftId !== "string" || !owner.draftId || owner.draftId.length > 512 || channel.sessionId !== owner.sessionId) throw failure("owner-mismatch", "Dictation channel and draft must belong to the same session.");
+    const controlSessionId = input.controlSessionId;
+    if (typeof owner.sessionId !== "string" || !owner.sessionId || owner.sessionId.length > 512 || typeof owner.draftId !== "string" || !owner.draftId || owner.draftId.length > 512) throw failure("owner-mismatch", "Invalid dictation draft owner.");
+    // The private socket and descriptor belong to the local control Runtime, not to the (possibly remote) draft session.
+    if (typeof controlSessionId !== "string" || !controlSessionId || controlSessionId.length > 512 || channel.sessionId !== controlSessionId) throw failure("owner-mismatch", "Dictation channel must belong to the local control session.");
     if (channel.protocolVersion !== 2 || !channel.configuration || channel.configuration.protocolVersion !== 2 || typeof channel.configuration.configurationId !== "string" || typeof channel.expiresAt !== "number" || channel.expiresAt <= Date.now()) throw failure("channel-expired", "Dictation channel expired or requires a newer Runtime.");
     let capture = this.#capture;
     if (input.recoveryId !== undefined) {
@@ -132,7 +135,7 @@ export class DesktopDictationAudio {
       const expected = process.platform === "win32" ? `\\\\.\\pipe\\omp-studio-audio-${id}` : await this.#socketEndpoint(id);
       if (!this.#current(capture, generation)) throw failure("capture-ended", "Dictation capture was released or retained.");
       this.#visible(windowId);
-      if (descriptor.version !== 2 || descriptor.audioId !== id || descriptor.sessionId !== owner.sessionId || typeof descriptor.token !== "string" || !/^[a-f0-9]{64}$/u.test(descriptor.token) || typeof descriptor.expiresAt !== "number" || descriptor.expiresAt <= Date.now() || descriptor.expiresAt > Date.now() + 60000) throw failure("channel-expired", "Dictation attachment expired or belongs to another session.");
+      if (descriptor.version !== 2 || descriptor.audioId !== id || descriptor.sessionId !== controlSessionId || typeof descriptor.token !== "string" || !/^[a-f0-9]{64}$/u.test(descriptor.token) || typeof descriptor.expiresAt !== "number" || descriptor.expiresAt <= Date.now() || descriptor.expiresAt > Date.now() + 60000) throw failure("channel-expired", "Dictation attachment expired or belongs to another session.");
       if (descriptor.endpoint !== expected) throw failure("invalid-endpoint", "Invalid private dictation endpoint.");
       const socket = connect(expected);
       const connection: Connection = { socket, active: true, authenticated: false, sequence: -1, pending: Buffer.alloc(0), writes: Promise.resolve(), pendingBytes: 0, drains: new Map(), started: false, ready: false, recording: false, drained: false, replaying: false };

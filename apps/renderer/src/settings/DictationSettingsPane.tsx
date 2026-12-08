@@ -13,9 +13,10 @@ import { isValidDictationShortcut } from "../composer/dictationKeyboard";
 import { getPreviewDictationConfiguration } from "../preview/dictationPreview";
 import { DictationDemo } from "../preview/DictationDemo";
 import { hostErrorMessage } from "../hostError";
+import { initializeConversationClient } from "../conversationWorkspace/client";
 import "../composer/dictation.css";
 
-export function DictationSettingsPane(props: FeatureSettingsProps & { onModels?(): void }) {
+export function DictationSettingsPane(props: FeatureSettingsProps & { onModels?(): void; localRecognition?: boolean }) {
   const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh", { preview, marks } = usePreviewMode();
   const t = (cn: string, en: string) => zh ? cn : en;
   const { settings, update } = useAppSettings();
@@ -26,6 +27,12 @@ export function DictationSettingsPane(props: FeatureSettingsProps & { onModels?(
   const [shortcut, setShortcut] = useState(preview ? "" : settings.dictationToggleShortcut);
   const [error, setError] = useState("");
   useEffect(() => { setShortcut(preview ? "" : settings.dictationToggleShortcut); }, [settings.dictationToggleShortcut, preview]);
+  // Voice settings follow the local Runtime; start it when the tab opens and
+  // the local conversation has not been bootstrapped yet (remote-only startup).
+  useEffect(() => {
+    if (preview || !props.visible || !props.client || props.context?.sessionId) return;
+    void initializeConversationClient(props.client).catch(() => {});
+  }, [preview, props.visible, props.client, props.context?.sessionId]);
   useEffect(() => {
     let current = true;
     setError("");
@@ -36,6 +43,7 @@ export function DictationSettingsPane(props: FeatureSettingsProps & { onModels?(
     return () => { current = false; };
   }, [preview, props.visible, props.client, props.context?.sessionId, supports, revision, zh]);
   return <section aria-label={t("语音输入设置", "Voice input settings")}>
+    {props.localRecognition ? <p className="tiny muted">{t("当前对话位于远程工作区：语音在本机 Runtime 识别，只把文字填入草稿，音频不会发送到远端，远端也不需要安装语音模型。", "This conversation runs on a remote workspace: speech is recognized by the local Runtime and only text goes into the draft. Audio is never sent to the remote host, and the remote host needs no speech model.")}</p> : null}
     <FeatureSettingsPane {...props} group="dictation" onSaved={saved} />
     <div className="dictation-settings-extras">
       {configuration ? <DictationDetails configuration={configuration} /> : null}

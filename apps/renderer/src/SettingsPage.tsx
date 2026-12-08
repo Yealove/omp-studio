@@ -111,6 +111,8 @@ function SettingsPageContent({
   onForgetApprovals,
   runtimeSettings,
   nativeContext,
+  dictationClient,
+  dictationContext,
   onOpenWorktree,
   predictionSessionId,
   predictionAvailable = false,
@@ -127,6 +129,9 @@ function SettingsPageContent({
   /** Optional Runtime settings read/write surface; omitted on older Runtime versions. */
   runtimeSettings?: RuntimeSettingsApi;
   nativeContext?: NativePreferencesContext | undefined;
+  /** Local Runtime seam for voice input when the open conversation lives on a remote workspace. */
+  dictationClient?: import("@omp-studio/client-contract").StudioClient | undefined;
+  dictationContext?: NativePreferencesContext | undefined;
   onOpenWorktree?: ((workspaceId: string) => Promise<void>) | undefined;
   predictionSessionId?: string | undefined;
   predictionAvailable?: boolean;
@@ -356,7 +361,10 @@ function SettingsPageContent({
         <FeatureSettingsPane group="interaction" client={client} context={nativeContext} visible={visible} />
         <NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["titles"]} />
       </>;
-      case "voice": return <><DictationSettingsPane client={client} context={nativeContext} visible={visible} {...(onDictationModels ? { onModels: onDictationModels } : {})} /><FeatureSettingsPane group="voice" client={client} context={nativeContext} visible={visible} /></>;
+      case "voice": {
+        const voiceClient = dictationClient ?? client, voiceContext = dictationContext ?? nativeContext;
+        return <><DictationSettingsPane client={voiceClient} context={voiceContext} localRecognition={dictationContext !== undefined} visible={visible} {...(onDictationModels ? { onModels: onDictationModels } : {})} /><FeatureSettingsPane group="voice" client={voiceClient} context={voiceContext} visible={visible} /></>;
+      }
       case "context": return <><ContextTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.context} inspectBackend={inspectBackend} title={zh ? "压缩与记忆" : "Compaction and memory"} /><MemoryCredentialPane runtime={runtime} targetId={memoryTargetId} client={client} inspect={inspectBackend === "hindsight"} /><p className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型专属压缩阈值" : "Manage per-model compaction thresholds"}</button></p><FeatureSettingsPane group="context" excludeKeys={["retry.fallbackOn"]} client={client} context={nativeContext} visible={visible} /></>;
       case "files": return <><FileViewerSettings /><FilesTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.files} title={zh ? "编辑、诊断与 Shell" : "Editing, diagnostics and shell"} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["tools"]} /><TodoBackendSettings client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="files" client={client} context={nativeContext} visible={visible} /></>;
       case "tasks": return <><TasksTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.tasks} title={zh ? "子任务与代理" : "Subagents and tasks"} /><SessionBudgetPane client={client} sessionId={nativeContext?.sessionId} available={nativeContext?.available === true} visible={visible} capabilities={nativeContext?.capabilities} /><FeatureSettingsPane group="tasks" excludeKeys={["bash.gitGuard"]} client={client} context={nativeContext} visible={visible} /><SessionWorktreesPane client={client} context={nativeContext} visible={visible} onOpenWorkspace={onOpenWorktree} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["advisor"]} /><AdvisorConfigPane client={client} context={nativeContext} visible={visible} /></>;

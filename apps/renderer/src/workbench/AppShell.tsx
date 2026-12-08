@@ -189,6 +189,9 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
   const previewMode = usePreviewMode();
   const modelClient = (executionTarget.localClient ?? client) as ClientStateSource;
   const modelConnection = useModelConnection(modelClient);
+  // Voice settings follow the Runtime that transcribes: the local one, even while a remote conversation is open.
+  const localVoice = executionTarget.id !== null && executionTarget.localClient !== undefined;
+  const localVoiceCapabilities = modelClient.getState?.()?.connection?.capabilityManifest ?? undefined;
   const appUpdate = useAppUpdate();
   const { profile } = useOperatorProfile();
   const effectiveUpdate = previewMode.preview ? getPreviewAppUpdate(zh) : (appUpdate.state.updateInfo?.available ? appUpdate.state.updateInfo : null);
@@ -3221,6 +3224,7 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
               onOpenModels={(tab) => { setModelConfigIntent({ tab }); go("model-config"); }}
               onOpenWorktree={openManagedWorktree}
               nativeContext={{ sessionId: snapshot?.sessionId, available: hubRuntimeConnected, capabilities }}
+              {...(localVoice ? { dictationClient: modelClient, dictationContext: { ...(modelConnection.sessionId === undefined ? {} : { sessionId: modelConnection.sessionId }), available: modelConnection.runtimeStatus === "connected", ...(localVoiceCapabilities ? { capabilities: localVoiceCapabilities } : {}) } } : {})}
               memoryTargetId={executionTarget.id}
               client={client}
               predictionSessionId={snapshot?.sessionId}

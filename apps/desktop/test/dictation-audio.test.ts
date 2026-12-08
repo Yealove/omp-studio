@@ -38,7 +38,8 @@ async function fixture(t: TestContext) {
   const cleanups: Array<() => Promise<void>> = [];
   t.after(async () => { manager.dispose(); for (const cleanup of cleanups) await cleanup(); await rm(directory, { recursive: true, force: true }); if (socketDirectory !== directory) await rm(socketDirectory, { recursive: true, force: true }); });
 
-  async function channel(options: { autoReady?: boolean; autoDrain?: boolean; rejectAuth?: boolean; completeOnStop?: boolean; collectPcm?: boolean } = {}) {
+  async function channel(options: { autoReady?: boolean; autoDrain?: boolean; rejectAuth?: boolean; completeOnStop?: boolean; collectPcm?: boolean; sessionId?: string } = {}) {
+    const sessionId = options.sessionId ?? owner.sessionId;
     const audioId = randomUUID(), token = randomBytes(32).toString("hex");
     const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\omp-studio-audio-${audioId}` : join(socketDirectory, liveAudioSocketName(audioId));
     const peers: Socket[] = [];
@@ -79,11 +80,11 @@ async function fixture(t: TestContext) {
     });
     await new Promise<void>(resolve => server.listen(endpoint, resolve));
     const expiresAt = Date.now() + 30000;
-    const descriptor = { version: 2, audioId, endpoint, token, sessionId: owner.sessionId, expiresAt };
+    const descriptor = { version: 2, audioId, endpoint, token, sessionId, expiresAt };
     const path = join(directory, "audio", audioId + ".json");
     await writeFile(path, JSON.stringify(descriptor));
     cleanups.push(async () => { peers.forEach(peer => peer.destroy()); await new Promise<void>(resolve => server.close(() => resolve())); });
-    const publicChannel: DictationChannel = { protocolVersion: 2, audioId, sessionId: owner.sessionId, expiresAt, configuration };
+    const publicChannel: DictationChannel = { protocolVersion: 2, audioId, sessionId, expiresAt, configuration };
     return { channel: publicChannel, peers, controls, pcm, publish, publishState,
       get authenticated() { return authenticated; }, get frames() { return frames; }, get pcmBytes() { return pcmBytes; },
       rewriteDescriptor: async (patch: object) => writeFile(path, JSON.stringify({ ...descriptor, ...patch })),
@@ -91,7 +92,7 @@ async function fixture(t: TestContext) {
     };
   }
   async function start(runtime: Awaited<ReturnType<typeof channel>>) {
-    await manager.attach(7, { channel: runtime.channel, owner });
+    await manager.attach(7, { channel: runtime.channel, owner, controlSessionId: runtime.channel.sessionId });
     await manager.control(7, { audioId: runtime.channel.audioId, input: { kind: "start", mode: "click", configurationId: configuration.configurationId } });
     await until(() => manager.recovery(7)?.state.phase === "ready");
     await manager.control(7, { audioId: runtime.channel.audioId, input: { kind: "recording" } });
@@ -99,10 +100,30 @@ async function fixture(t: TestContext) {
   return { manager, events, channel, start };
 }
 
+test("a remote draft owner keeps its identity while a local control session transcribes", async t => {
+  const f = await fixture(t), control = await f.channel();
+  const remoteOwner = { sessionId: "remote-session", draftId: "main-draft" };
+  await f.manager.attach(7, { channel: control.channel, owner: remoteOwner, controlSessionId: control.channel.sessionId });
+  assert.ok(control.authenticated, "descriptor is checked against the local control session");
+  assert.equal(f.manager.recovery(7)?.owner.sessionId, "remote-session");
+  assert.equal(f.manager.recovery(7)?.owner.draftId, "main-draft");
+  await f.manager.control(7, { audioId: control.channel.audioId, input: { kind: "start", mode: "click", configurationId: configuration.configurationId } });
+  await until(() => f.manager.recovery(7)?.state.phase === "ready");
+  await f.manager.control(7, { audioId: control.channel.audioId, input: { kind: "recording" } });
+  await f.manager.append(7, { audioId: control.channel.audioId, sequence: 0, bytes: new Float32Array([0.5]).buffer });
+  assert.equal(f.manager.recovery(7)?.bytes, 2);
+  f.manager.release(7, { audioId: control.channel.audioId });
+  assert.equal(f.manager.recovery(7), null);
+  const foreign = await f.channel({ sessionId: "another-session" });
+  await assert.rejects(f.manager.attach(7, { channel: foreign.channel, owner: remoteOwner, controlSessionId: control.channel.sessionId }), code("owner-mismatch"));
+  await control.rewriteDescriptor({ sessionId: "remote-session" });
+  await assert.rejects(f.manager.attach(7, { channel: control.channel, owner: remoteOwner, controlSessionId: control.channel.sessionId }), code("channel-expired"));
+});
+
 test("authenticated socket waits ready, delivers first/final PCM, and stops only after consumed drain ACK", async t => {
   const f = await fixture(t), runtime = await f.channel({ autoReady: false, autoDrain: false, completeOnStop: true });
   const audioId = runtime.channel.audioId;
-  await f.manager.attach(7, { channel: runtime.channel, owner });
+  await f.manager.attach(7, { channel: runtime.channel, owner, controlSessionId: runtime.channel.sessionId });
   assert.ok(runtime.authenticated);
   await assert.rejects(f.manager.append(7, { audioId, sequence: 0, bytes: new Float32Array([0.5]).buffer }), code("not-ready"));
   await f.manager.control(7, { audioId, input: { kind: "start", mode: "click", configurationId: configuration.configurationId } });
@@ -132,9 +153,9 @@ test("disconnect retains text and audio; retry preserves prior text until ready 
   assert.equal(f.manager.recovery(7)?.bytes, 6); assert.equal(f.manager.recovery(7)?.state.partialText, "尾词");
   assert.equal(f.manager.recovery(7)?.state.error?.code, "runtime-disconnected");
   assert.equal(f.manager.recovery(8), null);
-  await assert.rejects(f.manager.attach(7, { channel: (await f.channel()).channel, owner }), code("recovery-pending"));
+  await assert.rejects(f.manager.attach(7, { channel: (await f.channel()).channel, owner, controlSessionId: owner.sessionId }), code("recovery-pending"));
   const retry = await f.channel({ autoReady: false, completeOnStop: true });
-  await f.manager.attach(7, { channel: retry.channel, owner, recoveryId: original.channel.audioId });
+  await f.manager.attach(7, { channel: retry.channel, owner, controlSessionId: retry.channel.sessionId, recoveryId: original.channel.audioId });
   assert.equal(f.manager.recovery(7)?.state.committedText, "已经识别");
   await f.manager.control(7, { audioId: retry.channel.audioId, input: { kind: "start", mode: "retry", configurationId: configuration.configurationId } });
   retry.publishState(state("preparing"));
@@ -160,7 +181,7 @@ test("failed retry leaves the original recognized text and the same audio availa
   await until(() => f.manager.recovery(7)?.state.committedText === "已有文字");
   f.manager.retain(7, { audioId });
   const retry = await f.channel({ autoReady: false });
-  await f.manager.attach(7, { channel: retry.channel, owner, recoveryId: audioId });
+  await f.manager.attach(7, { channel: retry.channel, owner, controlSessionId: retry.channel.sessionId, recoveryId: audioId });
   await f.manager.control(7, { audioId: retry.channel.audioId, input: { kind: "start", mode: "retry", configurationId: configuration.configurationId } });
   retry.publishState({ ...state("error"), error: { code: "credentials-missing", message: "Configure credentials." } });
   await until(() => f.manager.recovery(7)?.retained === true);
@@ -183,10 +204,10 @@ test("hiding retains immediately, accepts only bounded prior tail, and fences la
   await f.manager.drain(7, { audioId });
   assert.equal(f.manager.recovery(7)?.bytes, 6402);
   assert.equal(f.manager.recovery(7)?.state.committedText, "原草稿");
-  await assert.rejects(f.manager.attach(7, { channel: (await f.channel()).channel, owner, recoveryId: audioId }), code("window-hidden"));
+  await assert.rejects(f.manager.attach(7, { channel: (await f.channel()).channel, owner, controlSessionId: owner.sessionId, recoveryId: audioId }), code("window-hidden"));
   f.manager.setVisible(7, true);
   const retry = await f.channel();
-  await f.manager.attach(7, { channel: retry.channel, owner, recoveryId: audioId });
+  await f.manager.attach(7, { channel: retry.channel, owner, controlSessionId: retry.channel.sessionId, recoveryId: audioId });
   old.publishState(state("complete", "旧捕获不能污染"));
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(f.manager.recovery(7)?.state.committedText, "原草稿");
@@ -200,21 +221,21 @@ test("owner/session fences refuse cross-window recovery and different-draft retr
   assert.throws(() => f.manager.release(8, { audioId }), code("owner-mismatch"));
   f.manager.retain(7, { audioId });
   const retry = await f.channel();
-  await assert.rejects(f.manager.attach(7, { channel: retry.channel, owner: { ...owner, draftId: "btw" }, recoveryId: audioId }), code("recovery-mismatch"));
-  await assert.rejects(f.manager.attach(8, { channel: retry.channel, owner, recoveryId: audioId }), code("owner-mismatch"));
+  await assert.rejects(f.manager.attach(7, { channel: retry.channel, owner: { ...owner, draftId: "btw" }, controlSessionId: retry.channel.sessionId, recoveryId: audioId }), code("recovery-mismatch"));
+  await assert.rejects(f.manager.attach(8, { channel: retry.channel, owner, controlSessionId: retry.channel.sessionId, recoveryId: audioId }), code("owner-mismatch"));
   f.manager.release(7, { audioId });
   await runtime.rewriteDescriptor({ sessionId: "foreign" });
-  await assert.rejects(f.manager.attach(7, { channel: runtime.channel, owner }), code("channel-expired"));
+  await assert.rejects(f.manager.attach(7, { channel: runtime.channel, owner, controlSessionId: runtime.channel.sessionId }), code("channel-expired"));
   assert.equal(f.manager.recovery(7)?.owner.draftId, owner.draftId);
 });
 
 test("real authentication refusal and descriptor endpoint substitution return distinct faults", async t => {
   const f = await fixture(t), refused = await f.channel({ rejectAuth: true });
-  await assert.rejects(f.manager.attach(7, { channel: refused.channel, owner }), code("authentication-failed"));
+  await assert.rejects(f.manager.attach(7, { channel: refused.channel, owner, controlSessionId: refused.channel.sessionId }), code("authentication-failed"));
   assert.equal(f.manager.recovery(7)?.state.error?.code, "authentication-failed");
   f.manager.release(7, { audioId: refused.channel.audioId });
   const substituted = await f.channel(); await substituted.rewriteDescriptor({ endpoint: "foreign-private-socket" });
-  await assert.rejects(f.manager.attach(7, { channel: substituted.channel, owner }), code("invalid-endpoint"));
+  await assert.rejects(f.manager.attach(7, { channel: substituted.channel, owner, controlSessionId: substituted.channel.sessionId }), code("invalid-endpoint"));
   assert.equal(substituted.peers.length, 0);
 });
 
@@ -271,7 +292,7 @@ test("fixed IPC preserves on navigation/hidden and clears on window destruction;
   t.after(() => registration.dispose());
   const invoke = (sender: Sender, channel: string, input?: unknown) => handlers.get(channel)!({ sender }, input) as Promise<DictationAudioResult>;
   const runtime = await f.channel();
-  assert.equal((await invoke(a, DICTATION_AUDIO_CHANNELS.attach, { channel: runtime.channel, owner })).ok, true);
+  assert.equal((await invoke(a, DICTATION_AUDIO_CHANNELS.attach, { channel: runtime.channel, owner, controlSessionId: runtime.channel.sessionId })).ok, true);
   await f.manager.control(7, { audioId: runtime.channel.audioId, input: { kind: "start", mode: "click", configurationId: configuration.configurationId } });
   await until(() => f.manager.recovery(7)?.state.phase === "ready");
   await f.manager.control(7, { audioId: runtime.channel.audioId, input: { kind: "recording" } });
@@ -283,7 +304,7 @@ test("fixed IPC preserves on navigation/hidden and clears on window destruction;
   assert.ok((await invoke(a, DICTATION_AUDIO_CHANNELS.recovery)).recovery);
   f.manager.release(7, { audioId: runtime.channel.audioId });
   const next = await f.channel();
-  assert.equal((await invoke(a, DICTATION_AUDIO_CHANNELS.attach, { channel: next.channel, owner })).ok, true);
+  assert.equal((await invoke(a, DICTATION_AUDIO_CHANNELS.attach, { channel: next.channel, owner, controlSessionId: next.channel.sessionId })).ok, true);
   a.emit("did-navigate");
   assert.equal(f.manager.recovery(7)?.retained, true, "navigation retention remains armed after renderer remount");
   a.destroyed = true; a.emit("destroyed"); assert.equal(f.manager.recovery(7), null);

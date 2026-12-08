@@ -45,6 +45,8 @@ export type DictationDesktopEvent =
 export interface DictationAudioAttach {
   channel: DictationChannel;
   owner: DictationOwner;
+  /** Local Runtime session that created this private channel; it transcribes the audio even when the draft owner is a remote session. */
+  controlSessionId: string;
   recoveryId?: string;
 }
 export interface DictationAudioApi {

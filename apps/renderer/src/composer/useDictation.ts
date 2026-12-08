@@ -9,7 +9,7 @@ export function useDictation(options: DictationSessionOptions) {
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   useLayoutEffect(() => { session.setOptions(options); });
   useEffect(() => { api.current = window.ompStudioChrome; session.connect(); return () => session.disconnect(); }, [session, window]);
-  useEffect(() => { void session.inspect(); }, [session, options.client, options.sessionId, options.available, options.remote]);
+  useEffect(() => { void session.inspect(); }, [session, options.client, options.sessionId, options.available, options.control?.client, options.control?.sessionId]);
   useEffect(() => {
     const hide = () => { if (document.hidden) void session.interrupt(); else void session.refreshRecovery(); };
     const blur = () => {

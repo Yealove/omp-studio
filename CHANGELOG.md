@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 远程工作区可直接使用本机麦克风：语音由本机 Runtime 识别，只把文字填入当前草稿，音频不经过 Bridge、远端无需安装语音模型；内存恢复仍归属原远端会话。
+- Use the local microphone in remote workspaces: the local Runtime transcribes, only text enters the current draft, audio never crosses the bridge, and the remote host needs no speech model. In-memory recovery still belongs to the original remote conversation.
 - 桌面安装包、Runtime 更新、远端运行环境与模型目录的下载地址改由 `Yealove/omp-studio` 发布；Fork 发布流程会重新签名更新目录与远端运行环境。
 - Desktop installers, Runtime updates, remote environments and the model catalog now download from `Yealove/omp-studio`; the fork release flow re-signs update catalogs and remote environments.
 

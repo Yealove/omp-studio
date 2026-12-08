@@ -26,7 +26,14 @@ export interface DictationSessionOptions {
   label: string;
   available: boolean;
   visible: boolean;
-  remote: boolean;
+  /**
+   * Runtime that transcribes this draft. Omitted for local drafts (the owner
+   * client transcribes); remote drafts point at the local Runtime so audio
+   * never has to leave this computer.
+   */
+  control?: { client: StudioClient; sessionId: string };
+  /** Boots the local Runtime and resolves its active conversation on first use. */
+  ensureControl?(signal: AbortSignal): Promise<{ client: StudioClient; sessionId: string } | undefined>;
   zh: boolean;
   deviceId: string;
   editor(): ComposerDictationHandle | null;
@@ -42,6 +49,7 @@ interface CaptureRun {
   state?: DictationCaptureState;
   completion?: Promise<void>;
   owner?: DictationOwner;
+  control?: { client: StudioClient; sessionId: string };
   audioId?: string;
   mode: DictationInputMode;
   abort: AbortController;
@@ -110,15 +118,23 @@ export class DictationSession {
     const previous = this.options;
     this.options = options;
     const run = this.#run;
-    if (run && (options.draftId !== run.draftId || options.client !== run.client || options.remote || !options.visible || !options.available || (previous.sessionId !== options.sessionId && (run.owner ? options.sessionId !== run.owner.sessionId : run.sourceSessionId !== undefined && options.sessionId !== run.sourceSessionId)))) void this.interrupt();
-    if (previous.sessionId !== options.sessionId || previous.draftId !== options.draftId || previous.client !== options.client) this.#inspection++;
+    if (run && (options.draftId !== run.draftId || options.client !== run.client || !options.visible || !options.available || (previous.sessionId !== options.sessionId && (run.owner ? options.sessionId !== run.owner.sessionId : run.sourceSessionId !== undefined && options.sessionId !== run.sourceSessionId)))) void this.interrupt();
+    if (previous.sessionId !== options.sessionId || previous.draftId !== options.draftId || previous.client !== options.client || previous.control?.client !== options.control?.client || previous.control?.sessionId !== options.control?.sessionId) this.#inspection++;
+  }
+  /** The local Runtime session that owns the private audio channel; remote drafts never transcribe on the remote host. */
+  #control(): { client: StudioClient; sessionId: string } | undefined {
+    if (this.options.control) return this.options.control.sessionId ? this.options.control : undefined;
+    // A remote draft's owner client must never receive the private dictation
+    // channel request; wait for the local control Runtime instead.
+    if (this.options.ensureControl) return undefined;
+    return this.options.client && this.options.sessionId ? { client: this.options.client, sessionId: this.options.sessionId } : undefined;
   }
   async inspect(): Promise<void> {
-    const { client, sessionId, available, remote } = this.options;
-    if (!client || !sessionId || !available || remote || this.active) return;
+    const control = this.#control();
+    if (!control || !this.options.available || this.active) return;
     const generation = ++this.#inspection;
     try {
-      const configuration = await dictationCommand(client, "dictation.inspect", { sessionId });
+      const configuration = await dictationCommand(control.client, "dictation.inspect", { sessionId: control.sessionId });
       if (this.#connected && generation === this.#inspection) this.#publish({ configuration });
     } catch (cause) {
       if (this.#connected && generation === this.#inspection) this.#publish({ message: hostErrorMessage(cause, this.#text("无法读取听写设置", "Could not inspect dictation")) });
@@ -159,8 +175,9 @@ export class DictationSession {
     return sessionId;
   }
   async #abandonPrepared(run: CaptureRun): Promise<void> {
-    if (!run.audioId || !run.owner) return;
-    try { await dictationCommand(run.client, "dictation.cancel", { sessionId: run.owner.sessionId, audioId: run.audioId }); } catch { /* Prepared channels also have a Runtime expiry. */ }
+    const control = run.control ?? (run.owner ? { client: run.client, sessionId: run.owner.sessionId } : undefined);
+    if (!run.audioId || !control) return;
+    try { await dictationCommand(control.client, "dictation.cancel", { sessionId: control.sessionId, audioId: run.audioId }); } catch { /* Prepared channels also have a Runtime expiry. */ }
   }
   async start(mode: DictationInputMode = "click", confirmed = false, retry = false): Promise<void> {
     if (this.active || this.#cleanup) return;
@@ -172,13 +189,8 @@ export class DictationSession {
     const reviewedConfigurationId = this.#view.configuration?.configurationId;
     const recovery = retry ? this.#view.recovery : undefined;
     if (!retry && this.#view.recovery) { this.#publish({ phase: "retained" }); return; }
-    if (!api || !this.options.client || this.options.remote || !this.options.available || !this.options.visible) {
-      this.#publish({
-        phase: "review",
-        message: this.options.remote
-          ? this.#text("远程工作区暂不转发本机麦克风。", "Local microphone is not forwarded to remote workspaces.")
-          : this.#text("需要已连接的本机 Runtime 和新版桌面音频通道。", "A local Runtime and the updated desktop audio channel are required."),
-      });
+    if (!api || !this.options.client || !this.options.available || !this.options.visible) {
+      this.#publish({ phase: "review", message: this.#text("需要已连接的本机 Runtime 和新版桌面音频通道。", "A local Runtime and the updated desktop audio channel are required.") });
       return;
     }
     if (retry && (!recovery || !this.ownsRecovery())) return;
@@ -194,8 +206,11 @@ export class DictationSession {
     this.#publish({ phase: "inspecting", message: "", level: 0, capture: { phase: "prepared", committedText: "", partialText: "", submit: false } });
     try {
       const sessionId = await this.#target(run);
-      const client = run.client;
-      const configuration = await dictationCommand(client, "dictation.inspect", { sessionId });
+      const control = this.options.control ?? (this.options.ensureControl ? await this.options.ensureControl(run.abort.signal) : { client: run.client, sessionId });
+      this.#assertCurrent(run);
+      if (!control) throw new Error(this.#text("本机 Runtime 尚未就绪，暂时无法使用本机麦克风。", "The local Runtime is not ready, so the local microphone is unavailable."));
+      run.control = control;
+      const configuration = await dictationCommand(control.client, "dictation.inspect", { sessionId: control.sessionId });
       this.#assertCurrent(run);
       this.#publish({ configuration });
       if (!configuration.enabled || configuration.blockedReason || (confirmed && reviewedConfigurationId !== configuration.configurationId) || (needsDictationConsent(configuration) && !confirmed)) {
@@ -215,10 +230,10 @@ export class DictationSession {
         return;
       }
       this.#publish({ phase: "preparing", pendingRetry: false, message: "" });
-      const channel = await dictationCommand(client, "dictation.open", { sessionId, configurationId: configuration.configurationId });
+      const channel = await dictationCommand(control.client, "dictation.open", { sessionId: control.sessionId, configurationId: configuration.configurationId });
       run.audioId = channel.audioId;
       if (!this.#current(run)) { await this.#abandonPrepared(run); return; }
-      checked(await api.attachDictationAudio({ channel, owner: run.owner!, ...(recovery ? { recoveryId: recovery.audioId } : {}) }));
+      checked(await api.attachDictationAudio({ channel, owner: run.owner!, controlSessionId: control.sessionId, ...(recovery ? { recoveryId: recovery.audioId } : {}) }));
       if (!this.#current(run)) {
         if (this.#cleanup) await this.#cleanup;
         const late = (await api.getDictationRecovery()).recovery;

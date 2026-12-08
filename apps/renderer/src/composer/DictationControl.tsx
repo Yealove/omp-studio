@@ -7,6 +7,9 @@ import type { StudioClient } from "@omp-studio/client-contract";
 import { useI18n } from "../i18n";
 import { useAppSettings } from "../settings/appSettings";
 import { useExecutionTarget } from "../workspaces/ExecutionTargets";
+import { useModelConnection } from "../models/useModelConnection";
+import { initializeConversationClient } from "../conversationWorkspace/client";
+import type { ClientStateSource } from "../workbench/types";
 import { Icon } from "../icons";
 import type { ChipComposerHandle } from "./ChipComposer";
 import { useDictation } from "./useDictation";
@@ -47,9 +50,32 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
   const t = (cn: string, en: string) => zh ? cn : en;
   const target = useExecutionTarget();
   const { settings } = useAppSettings();
+  const remote = !!target.id;
+  // Remote drafts keep their own session identity, but transcription stays on
+  // the local Runtime: audio never crosses the bridge and the remote host
+  // needs no microphone, model download or desktop audio channel.
+  const controlClient = (remote ? target.localClient : client) as ClientStateSource | undefined;
+  const controlConnection = useModelConnection(controlClient);
+  const controlManifest = controlClient?.getState?.()?.connection?.capabilityManifest;
+  const controlSupports = controlManifest == null || controlManifest.capabilities.some(item => item.id === "dictation.inspect" && item.grade !== "unavailable");
+  const controlReady = !!controlClient && !!controlConnection.sessionId && controlConnection.runtimeStatus === "connected";
+  const control = remote && controlClient && controlConnection.sessionId ? { client: controlClient, sessionId: controlConnection.sessionId } : undefined;
+  // The local Runtime may not be bootstrapped while only remote conversations
+  // are open; start it on first dictation instead of requiring a local visit.
+  const ensureControl = !remote || !controlClient ? undefined : async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const boot = await initializeConversationClient(controlClient);
+    signal.throwIfAborted();
+    const sessionId = controlClient.getState?.()?.entities?.snapshot?.sessionId ?? boot.selected?.sessionId;
+    return sessionId ? { client: controlClient, sessionId } : undefined;
+  };
+  const apiAvailable = !!dictationDesktopApi(window.ompStudioChrome);
+  // A pending local Runtime (no session yet) is started on first use, not treated as unavailable.
+  const inspectable = available && (!remote || !!controlClient);
+  const usable = inspectable && apiAvailable && !(remote && !controlSupports);
   const { session, view } = useDictation({
     ...(client ? { client } : {}), ...(sessionId ? { sessionId } : {}), draftId, label,
-    available, visible, remote: !!target.id, zh, deviceId: settings.dictationDeviceId,
+    available: inspectable, visible, ...(control ? { control } : {}), ...(ensureControl ? { ensureControl } : {}), zh, deviceId: settings.dictationDeviceId,
     editor: () => composerRef.current, ...(ensureSession ? { ensureSession } : {}), ...(onSubmit ? { onSubmit } : {}),
   });
   const { preview, marks } = usePreviewMode();
@@ -62,7 +88,6 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
   const [panelDismissed, setPanelDismissed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const apiAvailable = !!dictationDesktopApi(window.ompStudioChrome);
   const active = ["inspecting", "preparing", "opening", "recording", "transcribing"].includes(view.phase);
   const recovery = view.recovery;
   const ownRecovery = session.ownsRecovery();
@@ -72,7 +97,7 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
   useLayoutEffect(() => {
     const editor = composerRef.current;
     editor?.setDictationBinding({
-      enabled: available && visible && apiAvailable && !target.id && !!view.configuration?.enabled && !recovery,
+      enabled: usable && visible && !!view.configuration?.enabled && !recovery,
       active,
       toggleShortcut: settings.dictationToggleShortcut,
       holdKeys: view.configuration?.hotkeys?.pushToTalk ?? ["space"],
@@ -117,14 +142,15 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
     return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
   }, [open, view.phase]);
   const enable = async () => {
-    if (!client || saving) return;
+    const writer = remote ? controlClient : client;
+    if (!writer || saving) return;
     setSaving(true); setLocalError("");
     const controller = new AbortController();
     try {
-      const owner = ensureSession ? await ensureSession(controller.signal) : sessionId;
+      const owner = remote ? (await ensureControl?.(controller.signal))?.sessionId : ensureSession ? await ensureSession(controller.signal) : sessionId;
       if (!owner) throw new Error(t("请先打开一个会话。", "Open a conversation first."));
-      const handle = await client.command("preferences.features.set", { sessionId: owner, key: "stt.enabled", value: true, scope: "global" });
-      await waitReceipt(client, handle.requestId, 30000);
+      const handle = await writer.command("preferences.features.set", { sessionId: owner, key: "stt.enabled", value: true, scope: "global" });
+      await waitReceipt(writer, handle.requestId, 30000);
       await session.inspect();
     } catch (cause) { setLocalError(hostErrorMessage(cause, t("无法启用听写", "Could not enable dictation"))); }
     finally { setSaving(false); }
@@ -140,6 +166,7 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
   const openOptions = () => {
     setMenu(true);
     setPanelDismissed(false);
+    if (remote && !control && controlClient) void initializeConversationClient(controlClient).catch(() => {});
     void session.inspect();
   };
   const text = recovery ? recovery.state.committedText + recovery.state.partialText : "";
@@ -163,14 +190,16 @@ export function DictationControl({ client, sessionId, draftId, label = "Composer
         <p className="small">{t("录音已停止，仅保存在本次应用内存中。", "Recording is stopped and retained only in this app's memory.")} {clock(recovery.durationMs)}</p>
         {!ownRecovery ? <p className="dictation-warning">{t("这段内容属于另一个输入位置，请回到原会话或 BTW 后处理。", "This belongs to another input. Return to its conversation or BTW to recover it.")} {recovery.owner.label}</p> : null}
         {text ? <p className="dictation-recovery-text">{text}</p> : <p className="tiny muted">{t("尚无已识别文字，可重新转写录音。", "No text has been recognized yet. Retry transcription from the audio.")}</p>}
-        <div className="dictation-actions"><button type="button" className="btn small primary" disabled={view.inserted || !ownRecovery || !recovery.canReplay || !available} onClick={() => void session.start("retry", false, true)}>{t("重试转写", "Retry transcription")}</button><button type="button" className="btn small outline" disabled={view.inserted || !ownRecovery || !text} onPointerDown={event => event.preventDefault()} onClick={() => void session.keepText()}>{t("保留文字", "Keep text")}</button><button type="button" className="btn small ghost" disabled={!text} onClick={() => { void navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(cause => setLocalError(hostErrorMessage(cause, "Copy failed"))); }}>{copied ? t("已复制", "Copied") : t("复制", "Copy")}</button><button type="button" className="btn small ghost" onClick={() => void session.discardRecovery()}>{t("丢弃", "Discard")}</button></div>
+        <div className="dictation-actions"><button type="button" className="btn small primary" disabled={view.inserted || !ownRecovery || !recovery.canReplay || !usable} onClick={() => void session.start("retry", false, true)}>{t("重试转写", "Retry transcription")}</button><button type="button" className="btn small outline" disabled={view.inserted || !ownRecovery || !text} onPointerDown={event => event.preventDefault()} onClick={() => void session.keepText()}>{t("保留文字", "Keep text")}</button><button type="button" className="btn small ghost" disabled={!text} onClick={() => { void navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(cause => setLocalError(hostErrorMessage(cause, "Copy failed"))); }}>{copied ? t("已复制", "Copied") : t("复制", "Copy")}</button><button type="button" className="btn small ghost" onClick={() => void session.discardRecovery()}>{t("丢弃", "Discard")}</button></div>
         {recovery.configuration.cloud ? <p className="tiny muted">{t("重试会再次调用转写服务，可能重复计费。不会自动重试或切换服务。", "Retry calls the service again and may be billed again. Retries and provider changes are never automatic.")}</p> : null}
       </> : <>
-        {!apiAvailable || !available || target.id ? <p className="dictation-warning">{target.id ? t("远程工作区暂不转发本机麦克风，请切回本机工作区。", "Remote workspaces do not forward the local microphone. Select a local workspace.") : !apiAvailable ? t("此窗口没有新版桌面听写通道。请使用更新后的桌面应用。", "This window has no updated desktop dictation channel. Use the updated desktop app.") : t("请先连接支持听写的 Runtime。", "Connect a Runtime that supports dictation first.")}</p> : null}
+        {!usable ? <p className="dictation-warning">{!apiAvailable ? t("此窗口没有新版桌面听写通道。请使用更新后的桌面应用。", "This window has no updated desktop dictation channel. Use the updated desktop app.") : remote && !controlSupports ? t("本机 Runtime 不支持听写，请更新桌面应用与本机 Runtime。", "This local Runtime does not support dictation. Update the desktop app and local Runtime.") : t("请先连接支持听写的 Runtime。", "Connect a Runtime that supports dictation first.")}</p> : null}
+        {remote && usable && !controlReady ? <p className="tiny muted">{t("开始听写时会启动本机 Runtime；若本机还没有打开的工作区，请先在「此计算机」打开一个项目。", "Starting dictation launches the local Runtime. If it has no workspace yet, open a project under This computer first.")}</p> : null}
+        {remote && usable && controlReady ? <p className="tiny muted">{t("远程对话：语音在本机识别，只把文字填入此草稿；音频不会发送到远端。", "Remote conversation: speech is recognized on this computer and only text goes into this draft; audio is never sent to the remote host.")}</p> : null}
         {view.configuration ? <DictationDetails configuration={view.configuration} /> : <p className="small muted">{t("准备后会显示实际生效的模型与语言。", "The active model and language appear after preparation.")}</p>}
         {view.configuration && !view.configuration.enabled ? <button type="button" className="btn small primary" disabled={saving} onClick={() => void enable()}>{saving ? t("正在启用…", "Enabling…") : t("启用语音输入", "Enable voice input")}</button> : null}
         {menu ? <MicrophoneSetup visible={visible && menu} /> : null}
-        <div className="dictation-actions">{view.configuration?.enabled && !view.configuration.blockedReason && available && apiAvailable && !target.id ? <button type="button" className="btn small primary" onPointerDown={event => event.preventDefault()} onClick={() => { setMenu(false); void session.start(view.pendingRetry ? "retry" : "click", true, view.pendingRetry === true); }}>{view.configuration.downloadRequired ? t("下载模型并开始", "Download model and start") : view.configuration.cloud ? t("使用此服务并开始", "Use this service and start") : t("开始听写", "Start dictation")}</button> : null}{onModels ? <button type="button" className="btn small outline" onClick={onModels}>{t("选择转写模型", "Choose speech model")}</button> : null}{onSettings ? <button type="button" className="btn small ghost" onClick={onSettings}>{t("语音输入设置", "Voice input settings")}</button> : null}</div>
+        <div className="dictation-actions">{view.configuration?.enabled && !view.configuration.blockedReason && usable ? <button type="button" className="btn small primary" onPointerDown={event => event.preventDefault()} onClick={() => { setMenu(false); void session.start(view.pendingRetry ? "retry" : "click", true, view.pendingRetry === true); }}>{view.configuration.downloadRequired ? t("下载模型并开始", "Download model and start") : view.configuration.cloud ? t("使用此服务并开始", "Use this service and start") : t("开始听写", "Start dictation")}</button> : null}{onModels ? <button type="button" className="btn small outline" onClick={onModels}>{t("选择转写模型", "Choose speech model")}</button> : null}{onSettings ? <button type="button" className="btn small ghost" onClick={onSettings}>{t("语音输入设置", "Voice input settings")}</button> : null}</div>
         <p className="tiny muted">{t("点击麦克风开始或停止，识别结果填入草稿；自动发送默认关闭。", "Click the microphone to start or stop and fill the draft. Automatic submission is off by default.")}</p>
       </>}
       {view.message || localError ? <p className={view.phase === "complete" ? "small" : "dictation-warning"} role={view.phase === "complete" ? "status" : "alert"}>{localError || view.message}</p> : null}
