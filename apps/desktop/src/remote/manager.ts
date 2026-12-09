@@ -11,7 +11,7 @@ import { sshArguments } from "./platform.js";
 import type { ContainerInventory, RemoteConnectionProfile, RemoteConnectionStatus, RemoteCredentials, RemoteDirectoryList, RemoteInventory } from "./shared.js";
 import type { SshRemoteTransport } from "./transport.js";
 import { createPasswordAuthentication, type SshAuthentication } from "./authentication.js";
-import { connectionCancelled, connectionFailure, RemoteConnectionError } from "./errors.js";
+import { connectionCancelled, connectionFailure, preparationFailure, RemoteConnectionError } from "./errors.js";
 import type { HostLog } from "../host-log.js";
 import { RemoteRequestTimeout, type RemoteAttachment } from "./wire.js";
 import type { PreparationProgress } from "./environment-installer.js";
@@ -213,7 +213,7 @@ export class RemoteConnectionManager {
               catch (error) {
                 controller.signal.throwIfAborted();
                 if ((profile.kind !== "wsl" && profile.kind !== "container") || !(error instanceof RemoteConnectionError) || error.connectionCode !== "host-unavailable" || !this.options.prepare) throw error;
-                const installed = await this.options.prepare(profile, prepared.environment, undefined, controller.signal, (stage, message) => this.#setStatus({ ...this.#status.get(id)!, stage, message }));
+                const installed = await this.#prepare(profile, prepared.environment, undefined, controller.signal, (stage, message) => this.#setStatus({ ...this.#status.get(id)!, stage, message }));
                 Object.assign(prepared, installed);
                 if (installed.node) prepared.environment.node = installed.node;
                 await this.#attach(id, profile, prepared, controller.signal);
@@ -251,9 +251,7 @@ export class RemoteConnectionManager {
         await this.#flush();
         const progress: PreparationProgress = (stage, message, receivedBytes, totalBytes) => this.#setStatus({ id, state: "connecting", platform: environment.platform, arch: environment.arch, installRoot: environment.root, stage, message, ...(receivedBytes !== undefined ? { receivedBytes } : {}), ...(totalBytes !== undefined ? { totalBytes } : {}) });
         progress("install", desktopText("正在准备远端 Host", "Preparing remote Host"));
-        const installation = this.options.prepare
-          ? await this.options.prepare(profile, environment, authentication, controller.signal, progress)
-          : await this.services.deployRemote(profile, environment, this.bundleDirectory, controller.signal, authentication);
+        const installation = await this.#prepare(profile, environment, authentication, controller.signal, progress);
         if (installation.node) environment.node = installation.node;
         controller.signal.throwIfAborted();
         const next: PreparedRemote = { ...installation, environment, attachment: prepared?.attachment ?? { key: randomBytes(32).toString("base64url"), sequence: 0 }, ...(prepared?.instanceId ? { instanceId: prepared.instanceId } : {}) };
@@ -275,6 +273,17 @@ export class RemoteConnectionManager {
       clearTimeout(deadline);
       if (this.#connecting.get(id) === attempt) this.#connecting.delete(id);
       signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async #prepare(profile: RemoteConnectionProfile, environment: RemoteEnvironment, authentication: SshAuthentication | undefined, signal: AbortSignal, progress: PreparationProgress): Promise<RemoteInstallation> {
+    try {
+      return this.options.prepare
+        ? await this.options.prepare(profile, environment, authentication, signal, progress)
+        : await this.services.deployRemote(profile, environment, this.bundleDirectory, signal, authentication);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw preparationFailure(error);
     }
   }
 

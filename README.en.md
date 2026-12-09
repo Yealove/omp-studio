@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.20** adds "Time to first token" and "Decode speed" to the Token usage panel and plays an optional completion chime; bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.20)
+> **0.2.21** adds "Time to first token" and "Decode speed" to the Token usage panel and plays an optional completion chime, and fixes remote runtime preparation failures being misreported as container/Docker problems; bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.21)
 
 <table>
 <tr>

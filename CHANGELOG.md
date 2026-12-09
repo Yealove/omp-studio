@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-09
+
+### Fixed
+
+- 修复远端连接在准备运行环境失败时（例如当前版本对应的签名运行包尚未发布、请求返回 HTTP 404）被误报为「容器未运行或 Docker 权限不足」，且 Host 日志缺少具体原因的问题。现在归类为远端运行环境准备失败，原始错误写入 Host 日志（诊断中心 → 打开日志目录）。
+- Fix remote connections misreporting runtime environment preparation failures (for example, an HTTP 404 when the signed runtime package for the current version has not been published yet) as a stopped container or missing Docker permissions, while the Host log omitted the cause. The failure is now reported as remote runtime environment preparation and the raw error is written to the Host log (Diagnostics → Open Logs Directory).
+
 ## [0.2.20] - 2026-12-09
 
 ### Added

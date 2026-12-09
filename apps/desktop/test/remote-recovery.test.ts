@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { ClientBootstrap } from "@omp-studio/client-contract";
 import { RemoteConnectionManager, type RemoteManagerOptions, type RemoteRecoveryPolicy } from "../src/remote/manager.js";
-import { RemoteConnectionError, connectionCancelled, sshFailure } from "../src/remote/errors.js";
+import { RemoteConnectionError, connectionCancelled, connectionFailure, sshFailure } from "../src/remote/errors.js";
 import { RemotePeer, REMOTE_PROTOCOL_VERSION, type RemoteAttachment } from "../src/remote/wire.js";
 import { SshRemoteTransport } from "../src/remote/transport.js";
 import type { RemoteConnectionStatus } from "../src/remote/shared.js";
@@ -37,9 +37,10 @@ async function fixture(t: TestContext, overrides: Partial<RemoteRecoveryPolicy> 
   const calls = { probe: 0, deploy: 0, attach: 0, authentication: 0, clearAuthentication: 0 };
   let attach = async (_signal?: AbortSignal) => { const next = channel(); channels.push(next); return next.transport; };
   let probe = async () => ({ platform: "linux", arch: "x64", home: "/home/test", node: "/bin/node", version: "22", root: "/home/test/remote" }) as RemoteEnvironment;
+  let deploy = async () => ({ entry: "/home/test/remote/host.mjs", state: "/home/test/remote/state", bundleVersion: "bundle" });
   const services = {
     probeRemote: async () => { calls.probe++; return probe(); },
-    deployRemote: async () => { calls.deploy++; return { entry: "/home/test/remote/host.mjs", state: "/home/test/remote/state", bundleVersion: "bundle" }; },
+    deployRemote: async () => { calls.deploy++; return deploy(); },
     attachRemote: async (_profile: unknown, _environment: unknown, _installation: unknown, signal?: AbortSignal, _authentication?: unknown, attachment?: RemoteAttachment) => {
       calls.attach++; if (attachment) attachments.push(attachment); return attach(signal);
     },
@@ -52,7 +53,7 @@ async function fixture(t: TestContext, overrides: Partial<RemoteRecoveryPolicy> 
   const manager = new RemoteConnectionManager(join(root, "profiles.json"), root, services, root, policy, options);
   const profile = await manager.save({ ...(wsl ? { kind: "wsl" as const, distro: "Ubuntu" } : {}), name: "Recovery test", host: "example.invalid", platform: "linux", ...(password ? { authMode: "password", user: "test" } : {}) });
   t.after(async () => { await manager.close(); for (const c of channels) c.server.close(); await rm(root, { recursive: true, force: true }); });
-  return { manager, profile, calls, channels, attachments, logs, setAttach: (fn: typeof attach) => { attach = fn; }, setProbe: (fn: typeof probe) => { probe = fn; }, connect: () => manager.connect(profile.id, password ? { password: "test-only" } : undefined) };
+  return { manager, profile, calls, channels, attachments, logs, setAttach: (fn: typeof attach) => { attach = fn; }, setProbe: (fn: typeof probe) => { probe = fn; }, setDeploy: (fn: typeof deploy) => { deploy = fn; }, connect: () => manager.connect(profile.id, password ? { password: "test-only" } : undefined) };
 }
 function status(manager: RemoteConnectionManager, id: string, accept: (value: RemoteConnectionStatus) => boolean): Promise<RemoteConnectionStatus> {
   return new Promise((resolve, reject) => {
@@ -224,6 +225,25 @@ test("connection failures write diagnostics to the Host log, not the status mess
   assert.equal(entry?.level, "warn");
   assert.match(entry?.detail ?? "", /code=environment/u);
   assert.match(entry?.detail ?? "", /detail=.*exec: "tar"/u);
+});
+
+test("runtime preparation failures keep the raw cause in the Host log", async t => {
+  const f = await fixture(t);
+  f.setDeploy(async () => { throw new Error("Update request HTTP 404 (github.com)"); });
+  await assert.rejects(f.connect(), /远端运行环境准备失败|Preparing the remote runtime environment/u);
+  const failed = await status(f.manager, f.profile.id, row => row.state === "failed");
+  assert.equal(failed.message?.includes("404"), false);
+  assert.equal(failed.message?.includes("Docker"), false);
+  const entry = f.logs.find(row => row.event === "remote.connection_failed");
+  assert.match(entry?.detail ?? "", /code=environment/u);
+  assert.match(entry?.detail ?? "", /HTTP 404/u);
+});
+
+test("unclassified connection errors keep the raw cause for the Host log", () => {
+  const failure = connectionFailure(new Error("internal failure"), "container");
+  assert.equal(failure.connectionCode, "unknown");
+  assert.match(failure.diagnostics ?? "", /internal failure/u);
+  assert.doesNotMatch(failure.message, /internal failure/u);
 });
 
 test("safe SSH errors identify the failure without returning arbitrary stderr", () => {

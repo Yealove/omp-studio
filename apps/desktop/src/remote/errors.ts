@@ -99,9 +99,20 @@ export function containerFailure(diagnostics: string, fallback?: unknown, exitCo
   return fail("unknown", desktopText("容器连接失败，未自动重试；请检查容器是否运行以及 Docker 权限", "Container connection failed and was not retried; check that the container is running and Docker permissions") + logHint());
 }
 
+/**
+ * Failures from the installer are local errors (HTTP, checksum, filesystem), not
+ * diagnostics from `ssh`/`docker`; keep the raw message for the Host log without
+ * letting SSH/container heuristics reinterpret it.
+ */
+export function preparationFailure(error: unknown): RemoteConnectionError {
+  if (error instanceof RemoteConnectionError) return error;
+  const detail = diagnosticsOf(error instanceof Error ? error.message : typeof error === "string" ? error : "");
+  return new RemoteConnectionError("environment", desktopText("远端运行环境准备失败，未自动重试；请检查网络与更新源", "Preparing the remote runtime environment failed and was not retried; check the network and update source") + logHint(), detail);
+}
+
 export function connectionFailure(error: unknown, kind?: "wsl" | "ssh" | "container"): RemoteConnectionError {
   if (error instanceof RemoteConnectionError) return error;
-  if (kind === "wsl") return new RemoteConnectionError("environment", desktopText("WSL 工作区准备失败，请检查发行版和运行包", "WSL workspace preparation failed. Check the distribution and its runtime package."));
-  if (kind === "container") return containerFailure("");
-  return sshFailure("", error);
+  const noun = kind === "wsl" ? "WSL" : kind === "container" ? desktopText("容器", "Container") : "SSH";
+  const detail = diagnosticsOf(error instanceof Error ? error.message : typeof error === "string" ? error : "");
+  return new RemoteConnectionError("unknown", desktopText(`${noun} 连接失败，未自动重试；请查看 Host 日志中的详细错误`, `${noun} connection failed and was not retried; see the Host log for details`) + logHint(), detail);
 }
