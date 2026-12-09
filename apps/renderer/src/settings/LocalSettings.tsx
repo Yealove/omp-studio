@@ -79,8 +79,8 @@ export function LocalSettings({ ctl, section }: { ctl: SettingsCtl; section: "ge
       </SettingRow>
     </SettingSection>
     <SettingSection title={t("settings.general.sectionNotify")} desc={t("settings.general.notifyDesc")}>
-      {reset(["notifyTaskDone", "notifyErrors", "notifyConfirmations", "notifyLongTasks"], zh ? "恢复通知默认值" : "Reset notifications")}
-      {(["notifyTaskDone", "notifyErrors", "notifyConfirmations", "notifyLongTasks"] as const).map(key => <SettingRow key={key} label={t("settings.general." + key)} desc={t("settings.general." + key + "Desc")} source={source(key)}>
+      {reset(["notifyTaskDone", "notifyOnlyWhenUnfocused", "notifyTaskSound", "notifyErrors", "notifyConfirmations", "notifyLongTasks"], zh ? "恢复通知默认值" : "Reset notifications")}
+      {(["notifyTaskDone", "notifyOnlyWhenUnfocused", "notifyTaskSound", "notifyErrors", "notifyConfirmations", "notifyLongTasks"] as const).map(key => <SettingRow key={key} label={t("settings.general." + key)} desc={t("settings.general." + key + "Desc")} source={source(key)}>
         <Switch label={t("settings.general." + key)} checked={app[key]} onChange={value => updateApp({ [key]: value })} />
       </SettingRow>)}
     </SettingSection>

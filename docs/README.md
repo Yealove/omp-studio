@@ -70,6 +70,7 @@ Public documentation for OMP Studio.
 | [development.md](development.md) | Inner loop, tests, overlay |
 | [localization.md](localization.md) | 中英文完整性、实时语言切换、缓存与 Runtime / SSH 兼容、审查与验收 |
 | [performance.md](performance.md) | Streaming budgets, local counters, rollback and repeatable benchmarks |
+| [token-speed-and-turn-notifications.md](token-speed-and-turn-notifications.md) | 生成速度双口径与对话完成通知/声音的设计、改动面与验收 |
 | [reviews/security-memory-fixes-2026-11-12.md](reviews/security-memory-fixes-2026-11-12.md) | 安全、Git、Bridge 与资源修复；真实 Chromium/Electron 前后采样和验收边界 |
 | [performance-2026-10-29.md](performance-2026-10-29.md) | 启动、整壳性能与包体优化；开源方案对比、实测及覆盖限制 |
 | [performance-audit-2026-10-29.md](performance-audit-2026-10-29.md) | 启动/运行/GPU/低配独立审查、量化基线与 P0/P1/P2 路线 |

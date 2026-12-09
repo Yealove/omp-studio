@@ -36,6 +36,8 @@ function liveTokenUsage(telemetry: SessionTelemetrySnapshot, zh: boolean): Token
   const { tokens, lastCompletedTurn: turn } = telemetry;
   const cache = tokens.cacheRead + tokens.cacheWrite;
   const tps = telemetry.generationTps ?? turn?.tps;
+  const ttft = turn?.ttftMs;
+  const decodeTps = turn?.decodeTps;
   const completedAt = turn ? Date.parse(turn.completedAt) : NaN;
   const details: UsageRow[] = [
     { label: zh ? "推理 Token" : "Reasoning tokens", value: fmtTokens(tokens.reasoning) },
@@ -69,7 +71,9 @@ function liveTokenUsage(telemetry: SessionTelemetrySnapshot, zh: boolean): Token
     rows: [
       { label: zh ? "本轮输入 / 输出" : "Turn input / output", value: turn ? `${fmtTokens(turn.input)} / ${fmtTokens(turn.output)}` : "—" },
       { label: zh ? "本轮耗时" : "Turn duration", value: turn?.durationMs !== undefined ? formatDuration(turn.durationMs) : "—" },
+      { label: zh ? "首 Token 等待" : "Time to first token", value: ttft !== undefined ? formatDuration(ttft) : "—" },
       { label: zh ? "生成速度" : "Generation speed", value: tps !== undefined ? `${tps.toFixed(1)} tok/s` : "—" },
+      { label: zh ? "纯生成速度" : "Decode speed", value: decodeTps !== undefined ? `${decodeTps.toFixed(1)} tok/s` : "—" },
       { label: zh ? "上轮完成于" : "Last completed", value: Number.isFinite(completedAt) ? new Date(completedAt).toLocaleTimeString() : "—" },
     ],
     details,

@@ -407,8 +407,12 @@ export interface StudioSessionTelemetry {
 		completedAt: string;
 		/** Provider request wall time in milliseconds; absent when unmeasured. */
 		durationMs?: number;
+		/** Time to first token in milliseconds; absent when the provider did not stamp it. */
+		ttftMs?: number;
 		/** Output tokens per second over `durationMs`; absent when underivable. */
 		tps?: number;
+		/** Output tokens per second after the first token (`durationMs - ttftMs`); absent when underivable. */
+		decodeTps?: number;
 	};
 	context: {
 		contextWindow: number;

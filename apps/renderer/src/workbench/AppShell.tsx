@@ -67,6 +67,7 @@ import { LuxSpotlight } from "../lux/LuxSpotlight";
 import { applyTheme } from "../themeTransition";
 import { isEmbedMode, notifyInternalThemeIfChanged } from "../embed/websiteEmbed";
 import { desktopNotice } from "../settings/desktopNotice";
+import { playCompletionSound } from "../settings/completionSound";
 import { openOnboardingTour } from "../onboarding/onboardingState";
 import { AppUpdateDialog } from "../AppUpdateDialog";
 import { AppNavRail, type NavRailRoute } from "../NavRail";
@@ -1046,7 +1047,21 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
   const residentLongNotifiedRef = useRef<Set<string>>(new Set());
   const previousResidentsRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
-    const shouldNotify = !mdi || mdi.active;
+    const shouldNotify = !previewMode.preview && (!mdi || mdi.active);
+    const allowFocused = !appSettings.notifyOnlyWhenUnfocused;
+    const windowFocused = typeof document === "undefined" || document.hasFocus();
+    const canAnnounce = shouldNotify && (allowFocused || !windowFocused);
+    const clip = (text: string | undefined) => {
+      const value = text?.trim();
+      if (value === undefined || value.length === 0) return undefined;
+      return value.length > 200 ? value.slice(0, 200) : value;
+    };
+    const announce = (title: string, body: string | undefined, sound: boolean) => {
+      if (!canAnnounce) return;
+      const text = clip(body);
+      desktopNotice("task", title, text, { allowFocused });
+      if (sound && appSettings.notifyTaskSound) playCompletionSound();
+    };
     const runtimeDisconnected = runtime?.status === "disconnected" || runtime?.status === "unavailable";
     if (residentModel === undefined || residentModel === null) {
       const now = snapshot?.isStreaming === true && !runtimeDisconnected;
@@ -1054,7 +1069,11 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
       if (now && !previous.on) streamingSinceRef.current = { on: true, since: Date.now() };
       if (!now && previous.on) {
         streamingSinceRef.current = { on: false, since: 0 };
-        if (shouldNotify) desktopNotice("task", zhRef.current ? "任务结束" : "Task finished", zhRef.current ? "会话任务已结束或停止" : "Session task finished or stopped");
+        announce(
+          zhRef.current ? "任务结束" : "Task finished",
+          selectedOrProvisionalTitle ?? (zhRef.current ? "会话任务已结束或停止" : "Session task finished or stopped"),
+          true,
+        );
       }
       return;
     }
@@ -1072,8 +1091,15 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
         residentStartedAtRef.current.delete(id);
         residentLongNotifiedRef.current.delete(id);
       }
-      if (wasActive && resident.phase === "idle" && shouldNotify) {
-        desktopNotice("task", zhRef.current ? "任务结束" : "Task finished", zhRef.current ? "会话任务已结束" : "Session task finished");
+      if (wasActive && resident.phase === "idle") {
+        const workspaceName = state.model.workspaces?.workspaces.find(
+          (workspace) => String(workspace.workspaceId) === String(resident.workspaceId),
+        )?.name;
+        announce(
+          zhRef.current ? "任务结束" : "Task finished",
+          resident.title ?? workspaceName ?? (zhRef.current ? "会话任务已结束" : "Session task finished"),
+          true,
+        );
       }
     }
     for (const [id, phase] of previous) {
@@ -1081,11 +1107,15 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
       if (!current.has(id)) {
         residentStartedAtRef.current.delete(id);
         residentLongNotifiedRef.current.delete(id);
-        if (shouldNotify) desktopNotice("task", zhRef.current ? "任务停止" : "Task stopped", zhRef.current ? "会话已停止或断开" : "Session stopped or disconnected");
+        announce(
+          zhRef.current ? "任务停止" : "Task stopped",
+          zhRef.current ? "会话已停止或断开" : "Session stopped or disconnected",
+          false,
+        );
       }
     }
     previousResidentsRef.current = current;
-  }, [mdi?.active, residentModel, residentRows, runtime?.status, snapshot?.isStreaming]);
+  }, [appSettings.notifyOnlyWhenUnfocused, appSettings.notifyTaskSound, mdi?.active, previewMode.preview, residentModel, residentRows, runtime?.status, selectedOrProvisionalTitle, snapshot?.isStreaming, state.model.workspaces]);
   useEffect(() => {
     if (mdi && !mdi.active) return;
     const runtimeDisconnected = runtime?.status === "disconnected" || runtime?.status === "unavailable";

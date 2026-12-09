@@ -74,6 +74,8 @@ interface TelemetryUsageShape {
 	timestamp?: number | string;
 	/** Provider request wall time in milliseconds, measured by the client. */
 	duration?: number;
+	/** Time to first token in milliseconds, measured by the client. */
+	ttft?: number;
 	usage?: {
 		input?: number;
 		output?: number;
@@ -259,9 +261,24 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 				? assistant.duration
 				: undefined;
 		const outputTokens = usageValue(usage.output);
+		const rawTtft =
+			typeof assistant.ttft === "number" && Number.isFinite(assistant.ttft) && assistant.ttft >= 0
+				? assistant.ttft
+				: undefined;
+		const ttftMs = rawTtft === undefined ? undefined : Math.round(rawTtft);
 		const tps =
 			durationMs !== undefined && outputTokens > 0
 				? Number((outputTokens / (durationMs / 1000)).toFixed(1))
+				: undefined;
+		// Decode-only speed drops the first-token wait from the denominator. Use
+		// the same 100 ms floor as the live meter so a tiny decode tail cannot
+		// publish a four-digit rate. `output` deliberately includes reasoning to
+		// match the billed-token rate other clients show.
+		const decodeDurationMs =
+			durationMs !== undefined && rawTtft !== undefined ? durationMs - rawTtft : undefined;
+		const decodeTps =
+			decodeDurationMs !== undefined && decodeDurationMs >= 100 && outputTokens > 0
+				? Number((outputTokens / (decodeDurationMs / 1000)).toFixed(1))
 				: undefined;
 		telemetry.lastCompletedTurn = {
 			input: usageValue(usage.input),
@@ -273,7 +290,9 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 			cost: usageValue(usage.cost?.total),
 			completedAt,
 			...(durationMs === undefined ? {} : { durationMs: Math.round(durationMs) }),
+			...(ttftMs === undefined ? {} : { ttftMs }),
 			...(tps === undefined || !Number.isFinite(tps) ? {} : { tps }),
+			...(decodeTps === undefined || !Number.isFinite(decodeTps) ? {} : { decodeTps }),
 		};
 	}
 	const rate = session.tokenRate?.rate();

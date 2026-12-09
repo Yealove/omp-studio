@@ -54,7 +54,9 @@ function parseTurn(value: unknown, path: string): NonNullable<SessionTelemetrySn
   for (const field of TOKEN_FIELDS) finiteNonNegative(input[field], `${path}.${field}`);
   nonEmptyString(input.completedAt, `${path}.completedAt`);
   if (input.durationMs !== undefined) nonNegativeInteger(input.durationMs, `${path}.durationMs`);
+  if (input.ttftMs !== undefined) nonNegativeInteger(input.ttftMs, `${path}.ttftMs`);
   if (input.tps !== undefined) finiteNonNegative(input.tps, `${path}.tps`);
+  if (input.decodeTps !== undefined) finiteNonNegative(input.decodeTps, `${path}.decodeTps`);
   return input as NonNullable<SessionTelemetrySnapshot["lastCompletedTurn"]>;
 }
 

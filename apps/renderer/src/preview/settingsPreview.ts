@@ -48,6 +48,8 @@ export const PREVIEW_APP_SETTINGS: AppSettings = {
   rememberLayout: true,
   perProjectLayout: true,
   notifyTaskDone: true,
+  notifyOnlyWhenUnfocused: false,
+  notifyTaskSound: true,
   notifyErrors: true,
   notifyConfirmations: true,
   notifyLongTasks: true,

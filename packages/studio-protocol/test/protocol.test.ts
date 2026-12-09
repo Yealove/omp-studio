@@ -313,6 +313,20 @@ test("telemetry turns validate optional rate fields and reject deviations", () =
     },
   };
   assert.equal(parseSessionTelemetrySnapshot(withRates).lastCompletedTurn?.tps, 45);
+  const withDecode = {
+    ...withRates,
+    lastCompletedTurn: { ...withRates.lastCompletedTurn, ttftMs: 4000, decodeTps: 75 },
+  };
+  assert.equal(parseSessionTelemetrySnapshot(withDecode).lastCompletedTurn?.ttftMs, 4000);
+  assert.equal(parseSessionTelemetrySnapshot(withDecode).lastCompletedTurn?.decodeTps, 75);
+  assert.throws(
+    () => parseSessionTelemetrySnapshot({ ...withDecode, lastCompletedTurn: { ...withDecode.lastCompletedTurn, ttftMs: -1 } }),
+    ContractValidationError,
+  );
+  assert.throws(
+    () => parseSessionTelemetrySnapshot({ ...withDecode, lastCompletedTurn: { ...withDecode.lastCompletedTurn, decodeTps: Number.NaN } }),
+    ContractValidationError,
+  );
   assert.equal(parseSessionTelemetrySnapshot({ ...telemetry, lastCompletedTurn: undefined }).lastCompletedTurn, undefined);
   const turn = withRates.lastCompletedTurn;
   assert.throws(

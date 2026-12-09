@@ -5,7 +5,8 @@
  * `ompStudioChrome.notify` 走 Electron Main 的系统 Notification。
  * Web / Vite dev 环境没有该通道时静默跳过——不降级到页面内伪造。
  *
- * 任务完成 / 长时间任务提醒只在窗口失焦时打扰；错误与等待确认始终提醒。
+ * 任务完成通知默认在窗口有焦点时也提醒；`notifyOnlyWhenUnfocused` 开启后
+ * 才只在失焦时打扰。长时间任务提醒仍只在失焦时出现。错误与等待确认始终提醒。
  * 同一张确认卡（interactionId + leaseGeneration）只弹一次，避免 snapshot
  * 重放 `interaction.required` 把 Windows 通知刷成循环。
  */
@@ -28,14 +29,29 @@ function askNoticeKey(interactionId: string, leaseGeneration: number): string {
   return `${interactionId}:${leaseGeneration}`;
 }
 
-export function desktopNotice(kind: DesktopNoticeKind, title: string, body?: string): void {
-  if (!getAppSettings()[PREF_BY_KIND[kind]]) return;
-  if ((kind === "task" || kind === "longTask") && typeof document !== "undefined" && document.hasFocus()) return;
+export interface DesktopNoticeOptions {
+  /** `task` only: allow the notice while the window has focus. */
+  readonly allowFocused?: boolean;
+}
+
+export function desktopNotice(
+  kind: DesktopNoticeKind,
+  title: string,
+  body?: string,
+  options?: DesktopNoticeOptions,
+): boolean {
+  if (!getAppSettings()[PREF_BY_KIND[kind]]) return false;
+  const focusBlocked =
+    (kind === "longTask" || (kind === "task" && options?.allowFocused !== true)) &&
+    typeof document !== "undefined" &&
+    document.hasFocus();
+  if (focusBlocked) return false;
   try {
     void globalThis.ompStudioChrome?.notify?.({ title, ...(body === undefined ? {} : { body }) });
   } catch {
     /* 通道异常时静默；通知是尽力而为的附加提示。 */
   }
+  return true;
 }
 
 /** 等待确认：同一 lease 只打扰一次。 */

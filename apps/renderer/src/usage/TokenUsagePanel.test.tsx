@@ -37,6 +37,51 @@ it("shows real usage and preserves model details", () => {
   expect(screen.getByText("provider/served-model")).toBeTruthy();
   expect(screen.getByText("provider/requested-model")).toBeTruthy();
 });
+it("shows both whole-request and decode-only generation speed", () => {
+  mount({
+    ...telemetry,
+    lastCompletedTurn: {
+      input: 556,
+      output: 322,
+      reasoning: 0,
+      cacheRead: 320384,
+      cacheWrite: 0,
+      total: 320940,
+      cost: 0.01,
+      completedAt: "2026-12-09T11:21:45.957Z",
+      durationMs: 5157,
+      ttftMs: 4177,
+      tps: 62.4,
+      decodeTps: 328.6,
+    },
+  });
+  expect(screen.getByText("首 Token 等待")).toBeTruthy();
+  expect(screen.getByText("4.2s")).toBeTruthy();
+  expect(screen.getByText("62.4 tok/s")).toBeTruthy();
+  expect(screen.getByText("纯生成速度")).toBeTruthy();
+  expect(screen.getByText("328.6 tok/s")).toBeTruthy();
+});
+
+it("leaves TTFT and decode speed empty when the turn did not measure them", () => {
+  mount({
+    ...telemetry,
+    lastCompletedTurn: {
+      input: 10,
+      output: 20,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 30,
+      cost: 0,
+      completedAt: "2026-12-09T11:21:45.957Z",
+      durationMs: 1000,
+      tps: 20,
+    },
+  });
+  expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("20.0 tok/s")).toBeTruthy();
+});
+
 it("shows an honest empty state and keeps the separate counter available", () => {
   const { onOpenCounter } = mount();
   expect(screen.getByText("暂无用量记录")).toBeTruthy();

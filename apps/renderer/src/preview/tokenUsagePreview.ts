@@ -18,7 +18,9 @@ export function previewTokenUsage(zh: boolean): TokenUsageData {
     rows: [
       { label: zh ? "本轮输入 / 输出" : "Turn input / output", value: `${usage.turnIn} / ${usage.turnOut}` },
       { label: zh ? "本轮耗时" : "Turn duration", value: usage.turnTime },
+      { label: zh ? "首 Token 等待" : "Time to first token", value: usage.ttft },
       { label: zh ? "生成速度" : "Generation speed", value: `${usage.tps} tok/s` },
+      { label: zh ? "纯生成速度" : "Decode speed", value: `${usage.decodeTps} tok/s` },
       { label: zh ? "会话总耗时" : "Session duration", value: usage.sessionTime },
     ],
     details: [

@@ -58,6 +58,9 @@ export interface AppSettings {
   readonly rememberLayout: boolean;
   readonly perProjectLayout: boolean;
   readonly notifyTaskDone: boolean;
+  /** Only raise completion notices while the window is unfocused. Defaults off. */
+  readonly notifyOnlyWhenUnfocused: boolean;
+  readonly notifyTaskSound: boolean;
   readonly notifyErrors: boolean;
   readonly notifyConfirmations: boolean;
   readonly notifyLongTasks: boolean;
@@ -99,6 +102,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   rememberLayout: true,
   perProjectLayout: false,
   notifyTaskDone: true,
+  notifyOnlyWhenUnfocused: false,
+  notifyTaskSound: true,
   notifyErrors: true,
   notifyConfirmations: true,
   notifyLongTasks: false,
@@ -179,6 +184,8 @@ function parseStoredSettings(raw: string | null): AppSettings {
       rememberLayout: pickBoolean(value.rememberLayout) ?? DEFAULT_APP_SETTINGS.rememberLayout,
       perProjectLayout: pickBoolean(value.perProjectLayout) ?? DEFAULT_APP_SETTINGS.perProjectLayout,
       notifyTaskDone: pickBoolean(value.notifyTaskDone) ?? DEFAULT_APP_SETTINGS.notifyTaskDone,
+      notifyOnlyWhenUnfocused: pickBoolean(value.notifyOnlyWhenUnfocused) ?? DEFAULT_APP_SETTINGS.notifyOnlyWhenUnfocused,
+      notifyTaskSound: pickBoolean(value.notifyTaskSound) ?? DEFAULT_APP_SETTINGS.notifyTaskSound,
       notifyErrors: pickBoolean(value.notifyErrors) ?? DEFAULT_APP_SETTINGS.notifyErrors,
       notifyConfirmations: pickBoolean(value.notifyConfirmations) ?? DEFAULT_APP_SETTINGS.notifyConfirmations,
       notifyLongTasks: pickBoolean(value.notifyLongTasks) ?? DEFAULT_APP_SETTINGS.notifyLongTasks,

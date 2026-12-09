@@ -35,8 +35,12 @@ export interface SessionTelemetrySnapshot {
     readonly completedAt: string;
     /** Provider request wall time in milliseconds; absent when unmeasured. */
     readonly durationMs?: number;
+    /** Time to first token in milliseconds; absent when the provider did not stamp it. */
+    readonly ttftMs?: number;
     /** Output tokens per second over `durationMs`; absent when underivable. */
     readonly tps?: number;
+    /** Output tokens per second after the first token (`durationMs - ttftMs`); absent when underivable. */
+    readonly decodeTps?: number;
   };
   readonly context: {
     readonly contextWindow: number;

@@ -54,7 +54,7 @@ const item = (id: string, group: ActiveSettingsGroup, zhKey: string, enKey = zhK
 const localKeys: Array<[string, ActiveSettingsGroup, string, string?]> = [
   ["language", "general", "settings.general.language"], ["startup.project", "general", "settings.general.restoreLastProject"],
   ["startup.session", "general", "settings.general.restoreLastSession"], ["startup.page", "general", "settings.general.startupPage"],
-  ...(["notifyTaskDone", "notifyErrors", "notifyConfirmations", "notifyLongTasks"] as const).map(key => [key, "general", "settings.general." + key] as [string, ActiveSettingsGroup, string]),
+  ...(["notifyTaskDone", "notifyOnlyWhenUnfocused", "notifyTaskSound", "notifyErrors", "notifyConfirmations", "notifyLongTasks"] as const).map(key => [key, "general", "settings.general." + key] as [string, ActiveSettingsGroup, string]),
   ["theme", "appearance", "settings.general.theme"], ["density", "appearance", "settings.general.density"], ["palette", "appearance", "settings.general.fileTypePalette"],
   ["light", "appearance", "settings.general.light"],
   ["conversation.width", "appearance", "settings.conversationWidth.title", "conversation reading width 阅读宽度"],
