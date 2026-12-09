@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-09
+
+### Added
+
+- 左侧栏「项目与对话」按执行环境分组：除了当前环境，还能展开其他已保存的 SSH / WSL / 容器环境及其项目；未连接的环境可先连接，再打开项目、会话或新开对话。本地行始终显示「此计算机」。
+- The sidebar's Projects & Conversations list is grouped by execution environment: besides the current environment, saved SSH / WSL / container environments and their projects can be expanded; a disconnected environment connects first, then its projects, conversations, or a new chat open. The local row always reads "This computer".
+
+### Fixed
+
+- 原生浏览器画面改为双缓冲：新帧在隐藏层解码完成后再切换，不再短暂变白；后台标签返回的纯白或尺寸骤减截图不会再覆盖最后的真实画面，同一帧只确认一次。
+- Native browser frames are double-buffered: a new frame decodes on a hidden layer before the visible layer swaps, so the view no longer flashes white. All-white or collapsed screenshots from throttled background tabs no longer replace the last real frame, and each frame is acknowledged once.
+- 浏览器导航与页面检查失败时显示 Host 返回的错误原因，不再只显示原始异常文本。
+- Browser navigation and page-inspection failures now show the Host error reason instead of raw exception text.
+
 ## [0.2.21] - 2026-12-09
 
 ### Fixed

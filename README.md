@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.21** Token 用量面板新增「首 Token 等待」与不含首 token 的「纯生成速度」，对话完成时可按设置播放提示音；并修复远端运行环境准备失败被误报为容器/Docker 问题；内置 Runtime 为 `19.4.9-studio.6`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.21)
+> **0.2.22** 左侧栏按执行环境分组显示项目，原生浏览器画面不再闪白；同时包含 0.2.21 的远端运行环境诊断修复，以及 Token 用量双口径与完成提示音。内置 Runtime 为 `19.4.9-studio.6`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.22)
 
 <table>
 <tr>

@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.21** adds "Time to first token" and "Decode speed" to the Token usage panel and plays an optional completion chime, and fixes remote runtime preparation failures being misreported as container/Docker problems; bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.21)
+> **0.2.22** groups sidebar projects by execution environment and removes the white flash from native browser frames; it also carries the 0.2.21 remote runtime diagnostics fix plus the Token usage TTFT/decode-speed rows and completion chime. Bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.22)
 
 <table>
 <tr>
