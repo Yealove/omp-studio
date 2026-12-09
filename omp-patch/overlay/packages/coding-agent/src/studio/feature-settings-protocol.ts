@@ -26,7 +26,6 @@ export const FEATURE_SETTING_KEYS = [
 	"models.offline",
 	"find.verifyModel",
 	"find.hitThreshold",
-	"encourageEdits",
 	"commit.enabled",
 	"todo.midRunNudges",
 	"shellPath",

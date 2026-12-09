@@ -104,7 +104,6 @@ import {
 	cfgShellPath,
 } from "../../exec/settings";
 import { cfgNoJudge, cfgNoSpotlight, cfgOffline } from "../../config/auxiliary-model-policy";
-import { cfgEncourageEdits } from "../../session/settings";
 import {
 	cfgCommitEnabled,
 	cfgFindHitThreshold,
@@ -161,7 +160,6 @@ const HANDLES: Record<FeatureSettingKey, AnySetting> = {
 	"models.offline": cfgOffline,
 	"find.verifyModel": cfgFindVerifyModel,
 	"find.hitThreshold": cfgFindHitThreshold,
-	encourageEdits: cfgEncourageEdits,
 	"commit.enabled": cfgCommitEnabled,
 	"todo.midRunNudges": cfgTodoMidRunNudges,
 	shellPath: cfgShellPath,

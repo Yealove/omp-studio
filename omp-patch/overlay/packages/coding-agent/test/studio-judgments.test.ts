@@ -83,14 +83,12 @@ afterEach(() => {
 it("observes without draining, isolates sessions, and retries only failed inputs as a separate native job", async () => {
 	const attempted: string[] = [];
 	let fail = true;
-	vi.spyOn(ai, "completeSimple").mockImplementation(async (_model, context, options) => {
+	vi.spyOn(ai, "completeSimple").mockImplementation(async (_model, context, _options) => {
 		const prompt = JSON.stringify(context.messages);
 		const state = prompt.includes("FAIL") ? "FAIL" : "PASS";
 		attempted.push(state);
 		if (state === "FAIL" && fail) throw new Error("Mock provider unavailable");
-		const message = reply();
-		options?.onAttempt?.(message);
-		return message;
+		return reply();
 	});
 	const { service, native } = session();
 	const created = (await service.execute({ kind: "judgments.create", sessionId: "session", spec })) as {

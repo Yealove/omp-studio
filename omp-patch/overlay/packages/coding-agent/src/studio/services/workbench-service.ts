@@ -625,7 +625,7 @@ export class StudioWorkbenchService {
 			if (job.status === "running" && job.process) excluded.push(...job.process.pids());
 		}
 		const held = heldShellProcesses(sessionId);
-		const initial = listLeftoverProcesses(sessionId, held, excluded);
+		const initial = listLeftoverProcesses(sessionId, held, excluded, () => excluded);
 		if (initial.length === 0) return [];
 		if (cfgLaunchEnabled.get(this.session.settings)) {
 			const toolSession = this.session.studioToolSession;
@@ -647,7 +647,7 @@ export class StudioWorkbenchService {
 				);
 			}
 		}
-		return listLeftoverProcesses(sessionId, held, excluded);
+		return listLeftoverProcesses(sessionId, held, excluded, () => excluded);
 	}
 
 	#selectLeftovers(

@@ -5,13 +5,12 @@ import { getBrowserRelayInstallRegistryFile, isEnoent, isRecord, VERSION } from 
 import type { AgentSession } from "../../session/agent-session";
 import { resolveCliEntryCmd } from "../../subprocess/worker-client";
 import { probeCdpResponse } from "../../tools/browser/attach";
-import { discoverRelayEndpoints } from "../../tools/browser/relay/discovery";
+import { discoverRelayEndpoints, discoverRelayEndpointsSync } from "../../tools/browser/relay/discovery";
 import { embeddedRelayExtensionBuild } from "../../tools/browser/relay/embedded-extension";
 import {
 	defaultRelayExtensionDir,
 	extensionIdForPath,
 	installedRelayExtensionStamp,
-	installedRelayExtensionVersion,
 	loadRelayExtension,
 	unpackedExtensionId,
 } from "../../tools/browser/relay/extension-files";
@@ -31,7 +30,7 @@ import {
 	type RelayNativeHostOptions,
 	writeRelayNativeHost,
 } from "../../tools/browser/relay/native-host-manifest";
-import { relayCdpClientsOf, relayVersionOf, requestRelayRestart } from "../../tools/browser/relay/probe";
+import { relayCdpClientsOf, requestRelayRestart } from "../../tools/browser/relay/probe";
 import { DISCARDED_TABS_PROTOCOL_VERSION, isOlderOmpVersion, NATIVE_HOST } from "../../tools/browser/relay/protocol";
 import {
 	type ChromiumBrowser,
@@ -44,7 +43,7 @@ import {
 	startBrowser,
 	stopBrowser,
 } from "../../tools/browser/relay/chromium-profiles";
-import { installRelayInChrome } from "../../tools/browser/relay/chrome/install";
+import { installRelayInChromeProfiles } from "../../tools/browser/relay/chrome/install";
 import { unregisterUnpackedExtensions } from "../../tools/browser/relay/chrome/secure-store";
 import { runtimeText } from "../locale";
 import { cfgBrowserRelay, cfgBrowserRelayUrl } from "../../tools/browser/settings";
@@ -87,7 +86,11 @@ export interface ChromeRelayHostEnvironment {
 	runPlutil?: (filePath: string) => Promise<CommandOutput>;
 	linuxPolicyDirs?: ReadonlyArray<{ browser: string; dir: string }>;
 	macManagedPolicyDirs?: readonly string[];
-	installInChrome?: typeof installRelayInChrome;
+	installInChrome?: (options: {
+		dir: string;
+		browser?: string;
+		profile?: string;
+	}) => Promise<ChromeRelayProfileInstallReport[]>;
 	findInstalledBrowsers?: (locations?: ChromiumLocations) => Promise<ChromiumBrowser[]>;
 	stopBrowser?: typeof stopBrowser;
 	startBrowser?: typeof startBrowser;
@@ -291,7 +294,7 @@ export class StudioChromeRelayHostService {
 				? custom.relayUrl
 				: custom?.registryFile
 					? null
-					: (discoverRelayEndpoints()[0] ?? null);
+					: (discoverRelayEndpointsSync()[0] ?? null);
 		return { registryFile, defaultDir, relayUrl };
 	}
 
@@ -785,7 +788,7 @@ export class StudioChromeRelayHostService {
 		const configuredUrl = this.session.settings
 			? cfgBrowserRelayUrl.get(this.session.settings)?.trim() || undefined
 			: undefined;
-		const discoveredEndpoints = discoverRelayEndpoints();
+		const discoveredEndpoints = await discoverRelayEndpoints();
 		const candidates = new Map<string, boolean>();
 		if (configuredUrl) candidates.set(configuredUrl.replace(/\/+$/, ""), true);
 		for (const url of discoveredEndpoints) {
@@ -818,7 +821,7 @@ export class StudioChromeRelayHostService {
 			} catch {
 				parsed = undefined;
 			}
-			const relayVersion = parsed ? relayVersionOf(parsed) : "";
+			const relayVersion = parsed && typeof parsed.ompRelayVersion === "string" ? parsed.ompRelayVersion : "";
 			const relayInstance =
 				parsed && typeof parsed.ompRelayInstance === "string" ? parsed.ompRelayInstance : undefined;
 			const cdpClients = parsed ? relayCdpClientsOf(parsed) : null;
@@ -901,8 +904,8 @@ export class StudioChromeRelayHostService {
 				? await fs.realpath(candidateDir).catch(() => path.resolve(candidateDir))
 				: path.resolve(candidateDir);
 			const computedId = (await unpackedExtensionId(canonical)) ?? extensionIdForPath(canonical, platform);
-			const installedVersion = exists ? await installedRelayExtensionVersion(canonical) : "";
 			const stamp = exists ? await installedRelayExtensionStamp(canonical) : null;
+			const installedVersion = stamp?.ompVersion ?? "";
 			const key = platform === "win32" ? canonical.toLowerCase() : canonical;
 			const recordedVersion = recordedByKey.get(key) ?? null;
 			const upToDate =
@@ -1014,7 +1017,7 @@ export class StudioChromeRelayHostService {
 						row.loaded && (!options.browser || row.browser.toLowerCase().includes(options.browser.toLowerCase())),
 				);
 			if (!alreadyLoaded) {
-				const installChrome = this.#env.installInChrome ?? installRelayInChrome;
+				const installChrome = this.#env.installInChrome ?? installRelayInChromeProfiles;
 				try {
 					profileInstalls = await installChrome({
 						dir: canonicalDir,
@@ -1169,7 +1172,7 @@ export class StudioChromeRelayHostService {
 			const registry = await readRelayInstallRegistry(locations.registryFile).catch(() => ({ installs: [] }));
 			const targetDir = registry.installs[0]?.dir ?? locations.defaultDir;
 			if (await Bun.file(path.join(targetDir, "manifest.json")).exists()) {
-				const installChrome = this.#env.installInChrome ?? installRelayInChrome;
+				const installChrome = this.#env.installInChrome ?? installRelayInChromeProfiles;
 				try {
 					profileInstalls = await installChrome({
 						dir: targetDir,

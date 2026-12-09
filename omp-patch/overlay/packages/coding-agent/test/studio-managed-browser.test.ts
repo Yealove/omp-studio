@@ -84,7 +84,7 @@ test("managed Runtime workers borrow pages so cleanup cannot close Desktop state
 	expect(ownsPage(base)).toBe(true);
 });
 
-test("embedded download start/read/wait use Studio DownloadItems even when pageEvents is set", async () => {
+test("embedded download start/read/wait use Studio DownloadItems", async () => {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), "studio-download-chain-"));
 	const calls: string[] = [];
 	let rows = [
@@ -110,13 +110,23 @@ test("embedded download start/read/wait use Studio DownloadItems even when pageE
 	} as unknown as Browser;
 	const downloads = new DownloadManager(browser, {} as Page, "embedded-page", {
 		perTab: false,
-		pageEvents: true,
+		relay: false,
+		notice: () => true,
 		managed: true,
 	});
 	try {
 		await downloads.start(directory);
 		expect(await downloads.read()).toEqual([
-			{ path: "report.txt", suggestedFilename: "report.txt", url: "https://same-view.test/report", bytes: 5 },
+			{
+				path: "report.txt",
+				suggestedFilename: "report.txt",
+				filename: "report.txt",
+				url: "https://same-view.test/report",
+				finalUrl: "https://same-view.test/report",
+				mimeType: "",
+				bytes: 5,
+				state: "complete",
+			},
 		]);
 		expect(await downloads.wait()).toMatchObject({ path: "report.txt", bytes: 5 });
 		rows = [];

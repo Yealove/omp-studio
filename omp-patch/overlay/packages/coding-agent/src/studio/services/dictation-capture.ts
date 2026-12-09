@@ -229,6 +229,7 @@ export class StudioDictationCapture {
 								total: progress.total,
 							},
 						}),
+					clearStatus: () => this.#patch({ message: undefined }),
 					showStatus: message =>
 						this.#patch({
 							message: message.slice(0, 1024),

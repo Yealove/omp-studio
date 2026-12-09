@@ -217,6 +217,7 @@ test("profile unregister removes only unpacked relay records and leaves a restor
 		name: "Chrome",
 		dir: h.root,
 		executable: "chrome",
+		linuxExe: "google-chrome",
 		keychain: "Chrome Safe Storage",
 		resourceDirs: [],
 	} satisfies ChromiumBrowser;

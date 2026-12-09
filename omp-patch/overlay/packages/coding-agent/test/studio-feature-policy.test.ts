@@ -120,7 +120,6 @@ test("advanced settings preserve session precedence and native invalid threshold
 	await expect(f.set("find.hitThreshold", 2)).rejects.toThrow("find.hitThreshold");
 	expect(await f.clear("find.hitThreshold")).toMatchObject({ value: 0.7, source: "global" });
 	await f.set("find.verifyModel", "typesafe/jev-preview", "global");
-	await f.set("encourageEdits", false);
 	await f.set("commit.enabled", false);
 	await f.set("todo.midRunNudges", "backoff");
 	await f.set("shellPath", "/isolated/bin/bash");
