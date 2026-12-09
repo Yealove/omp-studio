@@ -18,6 +18,13 @@ import { desktopText } from "./desktop-language-shared.js";
 
 interface Journal {
   schema: 2; authorized: boolean;
+  /**
+   * Release repository this journal belongs to. Envelopes, cached artifacts
+   * and sequence watermarks from another repository are not interchangeable,
+   * so a build that changes its update feed must start from a clean journal.
+   * Absent in journals written before the field existed.
+   */
+  repo?: string;
   pending: Partial<Record<UpdateComponent, SignedUpdateManifest>>;
   previous: Partial<Record<UpdateComponent, SignedUpdateManifest>>;
   watermarks: Record<string, number>;
@@ -28,6 +35,15 @@ interface Journal {
   lastErrorStage?: UpdateErrorStage;
   /** A desktop file whose new version failed to start and was swapped back; never offered again. */
   failedApp?: { version: string; sha256: string };
+}
+
+/** Release repository recorded by the journal's envelopes; legacy journals predate the `repo` field. */
+function journalOwner(raw: Pick<Journal, "pending" | "previous" | "rollbackApp">): string | undefined {
+  for (const envelope of [...Object.values(raw.pending ?? {}), ...Object.values(raw.previous ?? {}), raw.rollbackApp]) {
+    const repo = (envelope as { manifest?: { repo?: unknown } } | undefined)?.manifest?.repo;
+    if (typeof repo === "string" && repo.length > 0) return repo;
+  }
+  return undefined;
 }
 
 /** What the platform installer reports about the last desktop install, read once at startup. */
@@ -94,6 +110,7 @@ export class UpdateCoordinator {
     this.cache = join(options.root, "cache");
     this.installer = new RuntimeInstaller(options.runtimeRoot, { trustedKeys: options.keys });
     this.snapshot = { schema: 2, checking: false, app: { component: "app", currentVersion: options.appVersion, phase: "idle" }, runtime: { component: "runtime", phase: "idle" } };
+    this.journal.repo = options.repo;
   }
   get state(): UnifiedUpdateSnapshot {
     const runtime = this.journal.pending.runtime?.manifest.runtime ?? this.found.runtime?.manifest.runtime;
@@ -194,23 +211,59 @@ export class UpdateCoordinator {
     if (this.initialized) return;
     this.initialized = true;
     await mkdir(this.cache, { recursive: true });
+    let raw: (Journal & { repo?: unknown }) | undefined;
     try {
-      const raw = JSON.parse(await readFile(join(this.options.root, "transaction-v2.json"), "utf8")) as Journal;
-      if (raw.schema !== 2 || typeof raw.authorized !== "boolean" || !raw.pending || !raw.previous || !raw.watermarks) throw new Error("Invalid update journal");
-      for (const collection of [raw.pending, raw.previous]) for (const kind of ["app", "runtime"] as const) if (collection[kind]) collection[kind] = this.verify(collection[kind], kind);
-      if (raw.rollbackApp) raw.rollbackApp = this.verify(raw.rollbackApp, "app");
-      if (raw.rollbackRequested !== undefined && typeof raw.rollbackRequested !== "boolean") throw new Error("Invalid rollback intent");
-      if (raw.runtimeTrial) {
-        assertSafeVersion(raw.runtimeTrial.version);
-        if (raw.runtimeTrial.previousVersion) assertSafeVersion(raw.runtimeTrial.previousVersion);
-        // Older builds persisted a trial `attempts` counter; it is no longer
-        // part of the schema but must not invalidate a still-valid journal.
-        delete (raw.runtimeTrial as Record<string, unknown>).attempts;
-      }
-      for (const sequence of Object.values(raw.watermarks)) if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error("Invalid update watermark");
-      this.journal = raw;
+      raw = JSON.parse(await readFile(join(this.options.root, "transaction-v2.json"), "utf8")) as Journal & { repo?: unknown };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") { this.journalInvalid = true; this.snapshot.error = desktopText("更新状态损坏；请从诊断恢复或重新安装，已停止自动更新", "Update state is corrupted; recover from Diagnostics or reinstall. Automatic updates have stopped."); this.snapshot.errorStage = "recovery"; this.emit(); return; }
+    }
+    if (raw !== undefined) {
+      if (raw === null || typeof raw !== "object") {
+        this.journalInvalid = true;
+        this.snapshot.error = desktopText("更新状态损坏；请从诊断恢复或重新安装，已停止自动更新", "Update state is corrupted; recover from Diagnostics or reinstall. Automatic updates have stopped.");
+        this.snapshot.errorStage = "recovery";
+        this.emit();
+        return;
+      }
+      // A journal from another release repository is not corruption: its
+      // envelopes and sequence watermarks belong to a different feed (the
+      // signed `repo` identity and watermark sequences are per-repository).
+      // Keep it would reject every envelope and, worse, a watermark from the
+      // previous feed would reject the new catalog as a rollback.
+      const owner = typeof raw.repo === "string" ? raw.repo : journalOwner(raw);
+      if (raw.repo !== undefined && typeof raw.repo !== "string") {
+        this.journalInvalid = true;
+        this.snapshot.error = desktopText("更新状态损坏；请从诊断恢复或重新安装，已停止自动更新", "Update state is corrupted; recover from Diagnostics or reinstall. Automatic updates have stopped.");
+        this.snapshot.errorStage = "recovery";
+        this.emit();
+        return;
+      }
+      if (owner !== undefined && owner !== this.options.repo) {
+        this.options.log?.write("info", "update.journal.release_repo_changed", `previous=${owner} current=${this.options.repo}`);
+        this.journal = { schema: 2, authorized: false, repo: this.options.repo, pending: {}, previous: {}, watermarks: {} };
+        await this.save();
+      } else {
+        try {
+          if (raw.schema !== 2 || typeof raw.authorized !== "boolean" || !raw.pending || !raw.previous || !raw.watermarks) throw new Error("Invalid update journal");
+          for (const collection of [raw.pending, raw.previous]) for (const kind of ["app", "runtime"] as const) if (collection[kind]) collection[kind] = this.verify(collection[kind], kind);
+          if (raw.rollbackApp) raw.rollbackApp = this.verify(raw.rollbackApp, "app");
+          if (raw.rollbackRequested !== undefined && typeof raw.rollbackRequested !== "boolean") throw new Error("Invalid rollback intent");
+          if (raw.runtimeTrial) {
+            assertSafeVersion(raw.runtimeTrial.version);
+            if (raw.runtimeTrial.previousVersion) assertSafeVersion(raw.runtimeTrial.previousVersion);
+            // Older builds persisted a trial `attempts` counter; it is no longer
+            // part of the schema but must not invalidate a still-valid journal.
+            delete (raw.runtimeTrial as Record<string, unknown>).attempts;
+          }
+          for (const sequence of Object.values(raw.watermarks)) if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error("Invalid update watermark");
+          this.journal = raw as Journal;
+          // Stamp journals written before the owner field so a later feed
+          // change is recognised without inspecting individual envelopes.
+          if (raw.repo === undefined) { this.journal.repo = this.options.repo; await this.save(); }
+        } catch {
+          this.journalInvalid = true; this.snapshot.error = desktopText("更新状态损坏；请从诊断恢复或重新安装，已停止自动更新", "Update state is corrupted; recover from Diagnostics or reinstall. Automatic updates have stopped."); this.snapshot.errorStage = "recovery"; this.emit(); return;
+        }
+      }
     }
     await this.applyDesktopInstallOutcome();
     await this.reconcileDesktopPending();

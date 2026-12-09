@@ -685,3 +685,46 @@ test("a failed update check reports its stage and preserves an already prepared 
   assert.equal(coordinator.state.app.phase, "ready");
   assert.equal((await coordinator.apply()).ok, true); assert.equal(installs, 1);
 });
+
+test("a journal recorded for another release repository is discarded, not reported as corruption", async () => {
+  // 0.2.14 and older updated from `the-snowpear/omp-studio`; the fork builds
+  // verify journal envelopes against `Yealove/omp-studio`. A journal carried
+  // across that switch must not permanently disable updates.
+  const root = await mkdtemp(join(tmpdir(), "omp-update-foreign-repo-"));
+  const staleEnvelope = {
+    manifest: { schema: 2, repo: "previous/omp-studio", platform: "win32-x64", generatedAt: "2026-12-01T00:00:00Z", releaseNotesUrl: "https://github.com/previous/omp-studio/releases/tag/v0.2.14", app: component("old.exe", "0.2.14") },
+    signature: { algorithm: "ed25519", keyId: "test", value: "AA" },
+  };
+  await writeFile(join(root, "transaction-v2.json"), JSON.stringify({
+    schema: 2, authorized: false, pending: { app: staleEnvelope }, previous: {}, watermarks: { "app:stable:win32-x64": 9 },
+  }));
+  const coordinator = new UpdateCoordinator({ root, runtimeRoot: join(root, "installed"), repo: "owner/repo", platform: "win32-x64", appVersion: "1.0.0", keys,
+    prefs: { read: async () => DEFAULT_UPDATE_PREFS }, snapshotChanged: () => {}, isBusy: () => false, beforeQuit: async () => {},
+    installDesktop: async () => {}, restart: () => {}, quit: () => {}, fetcher: fetcher([signed({ app: component() })]) });
+  await coordinator.initialize();
+  assert.equal(coordinator.state.error, undefined);
+  // The old feed's watermark must go too: the new catalog numbers sequences
+  // independently, so keeping 9 would reject this catalog as a rollback.
+  assert.equal((await coordinator.check()).error, undefined);
+  const journal = JSON.parse(await readFile(join(root, "transaction-v2.json"), "utf8"));
+  assert.equal(journal.repo, "owner/repo");
+  assert.equal(journal.pending.app, undefined);
+  assert.deepEqual(journal.watermarks, { "app:stable:win32-x64": 2 });
+});
+
+test("a corrupt journal under this repository's own identity still stops automatic updates", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omp-update-broken-journal-"));
+  await writeFile(join(root, "transaction-v2.json"), JSON.stringify({
+    schema: 2, authorized: false, repo: "owner/repo", pending: {}, previous: {}, watermarks: { "app:stable:win32-x64": -1 },
+  }));
+  const coordinator = new UpdateCoordinator({ root, runtimeRoot: join(root, "installed"), repo: "owner/repo", platform: "win32-x64", appVersion: "1.0.0", keys,
+    prefs: { read: async () => DEFAULT_UPDATE_PREFS }, snapshotChanged: () => {}, isBusy: () => false, beforeQuit: async () => {},
+    installDesktop: async () => {}, restart: () => {}, quit: () => {}, fetcher: fetcher([signed({ app: component() })]) });
+  await coordinator.initialize();
+  assert.equal(coordinator.state.errorStage, "recovery");
+  assert.ok(coordinator.state.error);
+  // Automatic updates stay off: a check returns the recovery error instead of
+  // dialling the catalog.
+  const result = await coordinator.check();
+  assert.equal(result.error, coordinator.state.error);
+});
