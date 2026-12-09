@@ -46,22 +46,13 @@ import { RealFileTree, type WorkspaceCreationKind } from "./WorkspaceTree";
 import { snapshotFrom } from "../workbench/shellState";
 import { AppMenu, ThreadActionMenuItems, ThreadRowMenu } from "../workbench/menus";
 import { CopySessionMenuItem } from "../composer/SessionReferences";
-import { useExecutionTarget } from "../workspaces/ExecutionTargets";
+import { useExecutionTarget, useOptionalExecutionTargets } from "../workspaces/ExecutionTargets";
+import { EnvironmentGroupHead, PeerEnvironmentProjects, useSidebarEnvironments, type SidebarEnvironment } from "./EnvironmentProjects";
 import { previewSessionId } from "../preview/fixtures";
 import { PROJECT_THREADS_INITIAL } from "../workbench/sessionSelection";
 import { fileManagerName } from "../platformCopy";
 import type { SelectedProject } from "../workbench/sessionSelection";
-
-function relativeTime(iso: string, zh: boolean): string {
-  const then = Date.parse(iso);
-  if (!Number.isFinite(then)) return "";
-  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-  if (seconds < 60) return zh ? "刚刚" : "just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  if (seconds < 86400 * 7) return `${Math.floor(seconds / 86400)}d`;
-  return new Date(then).toLocaleDateString();
-}
+import { relativeTime } from "./relativeTime";
 
 /** 左栏底部用户区（rail 收起时的回退位置）用的 Runtime 状态文案与语气。 */
 function runtimeStatusLabel(runtime: ClientBootstrap["runtime"] | undefined, t: (k: string) => string): { text: string; tone: "ok" | "warn" | "err" } {
@@ -221,6 +212,42 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
     () => sidebarProjectOrder(state.model.workspaces),
     [state.model.workspaces],
   );
+  /* 侧栏「项目与对话」先按已连接环境分组，再按项目分组。 */
+  const targetRegistry = useOptionalExecutionTargets();
+  const sidebarEnvironments = useSidebarEnvironments();
+  const groupedEnvironments = !preview && sidebarEnvironments.length > 1;
+  const activeEnvironmentConnected = executionTarget.id === null
+    || executionTarget.inventory.statuses.find(status => status.id === executionTarget.id)?.state === "connected";
+  const peerEnvironments = groupedEnvironments ? sidebarEnvironments.filter(env => env.id !== executionTarget.id) : [];
+  const [peerBusy, setPeerBusy] = useState<string | null>(null);
+  const [peerError, setPeerError] = useState("");
+  const runPeerAction = async (envId: string | null, action: () => Promise<void>) => {
+    setPeerBusy(envId ?? "local");
+    setPeerError("");
+    try {
+      await action();
+    } catch (cause) {
+      setPeerError(hostErrorMessage(cause, t("shell.switchEnvironmentFailed")));
+    } finally {
+      setPeerBusy(null);
+    }
+  };
+  const activateEnvironment = (env: SidebarEnvironment) => void runPeerAction(env.id, async () => {
+    if (!env.connected) {
+      if (env.id === null) return;
+      await executionTarget.connect(env.id);
+    }
+    if (mdi?.store.focusTarget(env.id)) return;
+    await executionTarget.select(env.id);
+  });
+  const openPeerDocument = (envId: string | null, workspaceId: string, ref: { sessionId?: string | undefined; threadId?: string | undefined; historyId?: string | undefined; draftId?: string | undefined }, title?: string) => void runPeerAction(envId, async () => {
+    if (!targetRegistry) throw new Error(t("shell.switchEnvironmentFailed"));
+    const peer = await targetRegistry.readyClient(envId);
+    const receipt = await peer.command("workspace.open", { workspaceId: workspaceId as WorkspaceId });
+    await waitReceipt(peer, receipt.requestId);
+    if (mdi) mdi.store.openFromDirectory({ targetId: envId, workspaceId, ...ref }, title);
+    else await executionTarget.select(envId);
+  });
   const liveSnapshot = snapshotFrom(state);
   const liveSnapshotTitle = liveSnapshot?.sessionTitle !== undefined
     && (liveSnapshot.sessionTitleSource === "user" || !isPlaceholderSessionTitle(liveSnapshot.sessionTitle))
@@ -570,10 +597,11 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
             </button>
           </div>
         </div>
-        <div className="sb-scroll" id="projectList" onScroll={event => {
+        <div className={`sb-scroll${groupedEnvironments ? " has-env-groups" : ""}`} id="projectList" onScroll={event => {
           if (openRowMenuId !== null) setOpenRowMenuId(null);
           if (mdi?.active) mdi.store.sidebarScrollTop = event.currentTarget.scrollTop;
         }}>
+          {groupedEnvironments ? <EnvironmentGroupHead env={{ id: executionTarget.id, kind: executionTarget.kind, name: executionTarget.name, connected: activeEnvironmentConnected }} active /> : null}
           {preview ? getPreviewProjects(zh).map((project) => {
             const open = chrome.previewProjectId === project.id && chrome.projectListExpanded;
             return (
@@ -974,6 +1002,20 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
               </div>
             </div>
           )}
+          {peerEnvironments.map(env => {
+            const key = env.id ?? "local";
+            return <div className="sb-env-group" key={key}>
+              <EnvironmentGroupHead env={env} busy={peerBusy === key} onActivate={() => activateEnvironment(env)} />
+              <PeerEnvironmentProjects
+                env={env}
+                store={mdi?.store}
+                busy={peerBusy === key}
+                onNewChat={workspaceId => openPeerDocument(env.id, workspaceId, { draftId: crypto.randomUUID() })}
+                onOpenThread={(workspaceId, entry) => openPeerDocument(env.id, workspaceId, { sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, sidebarThreadTitle(entry, undefined, t("conversation.untitledSession")))}
+              />
+            </div>;
+          })}
+          {groupedEnvironments && peerError ? <div className="sb-env-error" role="alert">{peerError}</div> : null}
         </div>
       </section>
       <div

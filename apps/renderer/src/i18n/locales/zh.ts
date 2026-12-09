@@ -695,6 +695,7 @@ const zhRaw = {
     "environments": "环境",
     "switchEnvironment": "切换环境",
     "switchEnvironmentFailed": "无法切换环境",
+    "environmentDisconnectedHint": "未连接，连接后可查看项目",
     "workspace": "EXPLORER",
     "addContext": "添加上下文",
     "fileOpen": "打开",

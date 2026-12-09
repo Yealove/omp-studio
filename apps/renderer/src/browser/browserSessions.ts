@@ -2,6 +2,8 @@ import { useSyncExternalStore } from "react";
 import type { StudioClient } from "@omp-studio/client-contract";
 import type { BrowserElementReference, ManagedBrowserApi, ManagedBrowserCommand, ManagedBrowserEvent, ManagedBrowserState } from "@omp-studio/studio-protocol";
 import { createPreviewBrowserBackend } from "../preview/managedBrowserPreview";
+import { hostErrorMessage } from "../hostError";
+import { pickLocale } from "../i18n";
 import { createNativeBrowserBackend } from "./browserNativeBackend";
 
 type WithoutSession<Command> = Command extends { sessionId: string } ? Omit<Command, "sessionId"> : never;
@@ -44,7 +46,8 @@ export interface BrowserSessionSnapshot {
 }
 
 const EMPTY: BrowserSessionSnapshot = { state: null, error: "", readFailed: false, controlPending: null, closing: [], busy: [], picking: null, references: [], pendingLink: null, shortcut: null, newTabSpaceId: "shared" };
-const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+/** Transport rejections are plain `{ code, message }` objects; never render them as `[object Object]`. */
+const message = (cause: unknown) => hostErrorMessage(cause, pickLocale("浏览器操作失败", "Browser action failed"));
 let shortcuts = 0;
 
 /** One chat's browser as every pane, tab and the dock sync see it; survives panes unmounting. */
@@ -83,7 +86,12 @@ export class BrowserSession {
       const state = await this.backend.read(this.id);
       // A state event that arrived meanwhile is newer than this read.
       if (version === this.#version) this.#set({ state, readFailed: false });
-    } catch (cause) { this.#set({ error: message(cause), readFailed: true }); }
+    } catch (cause) {
+      // Inventory refresh is a background poll: once pages are displayed, a failed
+      // refresh must not replace the pane with an error bar and hide the live page.
+      if (this.#snapshot.state) this.#set({ readFailed: true });
+      else this.#set({ error: message(cause), readFailed: true });
+    }
     finally { this.#reading = false; }
   }
   receive(event: ManagedBrowserEvent): void {

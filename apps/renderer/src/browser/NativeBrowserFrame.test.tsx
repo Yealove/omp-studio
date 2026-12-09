@@ -1,10 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NativeBrowserFrame, browserFramePoint } from "./NativeBrowserFrame";
 import { NativeBrowserFrames, type NativeBrowserFrame as Frame, type NativeBrowserState } from "./useNativeBrowserObservation";
 const copy = (zh: string) => zh;
 const state: NativeBrowserState = { kind: "state", observationId: "o", tabId: "tab", generation: "generation", documentEpoch: 0, title: "Same tab", url: "https://example.test", frozen: false, busy: false, control: "human", leaseId: "lease" };
 const frame = (sequence: number): Frame => ({ kind: "frame", observationId: "o", tabId: "tab", generation: "generation", documentEpoch: 0, sequence, data: btoa(`frame-${sequence}`), width: 1600, height: 800, cssWidth: 800, cssHeight: 400, timestamp: sequence });
+const data = (value: Frame) => `data:image/jpeg;base64,${value.data}`;
+const inactive = () => document.querySelector<HTMLImageElement>(".mb-native-layer:not(.is-active)");
+beforeEach(() => { vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("maps capture pixels through letterboxing without mistaking margins for CSS coordinates", () => {
@@ -24,6 +27,7 @@ it("keeps IME composition mounted across frame replacement and sends its committ
   fireEvent.keyDown(textbox, { key: "Process", code: "KeyA", isComposing: true });
   expect(input).not.toHaveBeenCalled();
   act(() => frames.publish(frame(2)));
+  act(() => { fireEvent.load(inactive()!); });
   expect(screen.getByRole("textbox", { name: /向原生页面输入/ })).toBe(textbox);
   expect((textbox as HTMLTextAreaElement).value).toBe("中文");
   fireEvent.compositionEnd(textbox, { data: "中文" });
@@ -33,17 +37,38 @@ it("keeps IME composition mounted across frame replacement and sends its committ
   expect(parentRenders).toBe(1);
 });
 
-it("does not acknowledge a late load from the replaced image", () => {
+it("keeps the previous decoded layer visible until the next one is ready", () => {
+  const frames = new NativeBrowserFrames();
+  const first = frame(1), second = frame(2);
+  render(<NativeBrowserFrame frames={frames} state={state} preview={false} connecting={false} paused={false} error="" copy={copy} resume={() => {}} acknowledge={async () => {}} input={async () => {}} onDecodeError={() => {}} onAddress={() => {}} />);
+  act(() => frames.publish(first));
+  const image = screen.getByAltText("当前原生浏览器画面") as HTMLImageElement;
+  Object.defineProperty(image, "currentSrc", { configurable: true, value: data(first) });
+  fireEvent.load(image);
+  act(() => frames.publish(second));
+  expect(screen.getByAltText("当前原生浏览器画面")).toBe(image);
+  expect(image.src).toBe(data(first));
+  expect(inactive()?.src).toBe(data(second));
+  act(() => { fireEvent.load(inactive()!); });
+  expect((screen.getByAltText("当前原生浏览器画面") as HTMLImageElement).src).toBe(data(second));
+});
+
+it("acknowledges the frame that is actually displayed, once", () => {
   const frames = new NativeBrowserFrames(), acknowledge = vi.fn(async () => {});
   const first = frame(1), second = frame(2);
   render(<NativeBrowserFrame frames={frames} state={state} preview={false} connecting={false} paused={false} error="" copy={copy} resume={() => {}} acknowledge={acknowledge} input={async () => {}} onDecodeError={() => {}} onAddress={() => {}} />);
   act(() => frames.publish(first));
-  const image = screen.getByAltText("当前原生浏览器画面");
-  Object.defineProperty(image, "currentSrc", { configurable: true, value: `data:image/jpeg;base64,${first.data}` });
-  act(() => frames.publish(second));
+  const image = screen.getByAltText("当前原生浏览器画面") as HTMLImageElement;
+  // A load event from a replaced source must not acknowledge the displayed frame.
+  Object.defineProperty(image, "currentSrc", { configurable: true, value: data(second) });
   fireEvent.load(image);
   expect(acknowledge).not.toHaveBeenCalled();
-  Object.defineProperty(image, "currentSrc", { configurable: true, value: `data:image/jpeg;base64,${second.data}` });
+  Object.defineProperty(image, "currentSrc", { configurable: true, value: data(first) });
   fireEvent.load(image);
+  fireEvent.load(image);
+  expect(acknowledge).toHaveBeenCalledTimes(1);
+  expect(acknowledge).toHaveBeenCalledWith(first);
+  act(() => frames.publish(second));
+  act(() => { fireEvent.load(inactive()!); });
   expect(acknowledge).toHaveBeenCalledWith(second);
 });

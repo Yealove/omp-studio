@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { ManagedBrowserApi, ManagedBrowserPresentation } from "@omp-studio/studio-protocol";
+import { hostErrorMessage } from "../hostError";
+import { pickLocale } from "../i18n";
 import { surfaceWindow } from "../dock/SurfaceContext";
 
 type Rectangle = ManagedBrowserPresentation["bounds"];
@@ -24,7 +26,7 @@ export function useBrowserPresentation(options: { api?: ManagedBrowserApi | unde
     let ancestors: Element[] = [];
     const send = (payload: ManagedBrowserPresentation) => {
       const generation = ++revision;
-      queue.current = queue.current.then(async () => { if (payload.visible && (disposed || generation !== revision)) return; await api.present(payload); }).catch(error => { if (!disposed) current.current.onError(error instanceof Error ? error.message : String(error)); });
+      queue.current = queue.current.then(async () => { if (payload.visible && (disposed || generation !== revision)) return; await api.present(payload); }).catch(error => { if (!disposed) current.current.onError(hostErrorMessage(error, pickLocale("浏览器画面呈现失败", "Browser presentation failed"))); });
     };
     const schedule = () => { if (!disposed && !frame) frame = view.requestAnimationFrame(measure); };
     const resize = new view.ResizeObserver(schedule);

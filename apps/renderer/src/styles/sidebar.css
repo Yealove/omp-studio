@@ -1094,6 +1094,72 @@
   line-height: 1.4;
 }
 
+/* ---------- 侧栏环境分组：先环境，后项目 ---------- */
+.sb-env-group { margin-top: var(--sp-6); }
+/* 环境头是一级，环境下的项目缩进一级，和项目内的会话行一起形成三层。 */
+.sb-scroll.has-env-groups .project {
+  margin-left: calc(var(--sp-6) + var(--sp-16));
+  margin-right: var(--sp-6);
+  position: relative;
+}
+.sb-scroll.has-env-groups .project::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--sp-8));
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  border-radius: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+.sb-scroll.has-env-groups .sb-env-group { margin-top: var(--sp-8); }
+.sb-env-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: calc(100% - var(--sp-12));
+  min-height: 26px;
+  margin: 0 var(--sp-6);
+  padding: 0 var(--sp-8);
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+}
+.sb-env-group-head.is-active { color: var(--text); }
+button.sb-env-group-head { cursor: pointer; }
+button.sb-env-group-head:hover { background: var(--surface-hover); color: var(--text); }
+button.sb-env-group-head:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.sb-env-group-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; }
+.sb-env-group-icon .dot { position: absolute; right: -2px; bottom: -2px; }
+.sb-env-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+}
+.sb-env-group-head .icon:last-child { color: var(--text-faint); flex: none; }
+.sb-env-group-tag {
+  flex: none;
+  font-size: calc(10px * var(--text-font-scale));
+  color: var(--text-faint);
+}
+.sb-peer-note {
+  margin: 0 var(--sp-6);
+  padding: 4px var(--sp-8) 4px calc(14px + var(--sp-10));
+  color: var(--text-faint);
+  font-size: var(--fs-11);
+  line-height: 1.4;
+}
+.sb-peer-note.error { color: var(--red); }
+.sb-peer-note.error .btn { margin-top: var(--sp-4); }
+
 /* 通用 ghost row：.action-row 整行可点 */
 .sb-actions .action-row {
   display: flex;

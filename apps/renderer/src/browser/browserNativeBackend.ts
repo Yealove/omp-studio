@@ -1,6 +1,7 @@
 import type { StudioClient } from "@omp-studio/client-contract";
 import type { BrowserObservationResultMap, ManagedBrowserApi, ManagedBrowserCommand, ManagedBrowserEvent, ManagedBrowserPage, ManagedBrowserState, StudioBrowserTab } from "@omp-studio/studio-protocol";
-import { waitReceipt } from "../hostError";
+import { hostErrorMessage, waitReceipt } from "../hostError";
+import { pickLocale } from "../i18n";
 import type { BrowserBackend, BrowserPageController } from "./browserSessions";
 
 export const browserAddress = (value: string): string => value === "about:blank" ? value : new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(value) ? value : `http://${value}`).href;
@@ -81,7 +82,7 @@ export function createNativeBrowserBackend(client: StudioClient, api?: ManagedBr
     const results = await Promise.allSettled(reads);
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failed.length) {
-      const message = failed.map(result => result.reason instanceof Error ? result.reason.message : String(result.reason)).join(" · ");
+      const message = failed.map(result => typeof result.reason === "string" ? result.reason : hostErrorMessage(result.reason, pickLocale("浏览器读取失败", "Browser read failed"))).join(" · ");
       if (failed.length === results.length) throw new Error(message);
       for (const listener of listeners) listener({ kind: "error", sessionId, message });
     }
@@ -140,7 +141,7 @@ export function createNativeBrowserBackend(client: StudioClient, api?: ManagedBr
         if (!current.count || current.reading) return;
         current.reading = true;
         try { await read(sessionId); if (current.count) emit(sessionId); }
-        catch (cause) { if (current.count) for (const listener of listeners) listener({ kind: "error", sessionId, message: cause instanceof Error ? cause.message : String(cause) }); }
+        catch (cause) { if (current.count) for (const listener of listeners) listener({ kind: "error", sessionId, message: hostErrorMessage(cause, pickLocale("浏览器读取失败", "Browser read failed")) }); }
         finally { current.reading = false; if (current.count) current.timer = clock.setTimeout(() => void poll(), 2000); }
       };
       if (current.count === 1) void poll();

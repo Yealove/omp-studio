@@ -61,13 +61,15 @@ export function EnvironmentSwitcher() {
 
   const demoId = demo ? PREVIEW_SSH_TARGETS.find(item => item.name === demo.name)?.id ?? null : null;
   const currentId = preview ? demoId : target.id;
+  /** 本地行永远是「此计算机」，不能取 target.name：切换远端后 target.name 是远端名。 */
+  const localName = t("environment.local");
   const rows: EnvironmentRow[] = preview
     ? [
-        { id: null, kind: "local", name: zh ? "此计算机" : "This computer" },
+        { id: null, kind: "local", name: localName },
         ...PREVIEW_SSH_TARGETS.map(item => ({ id: item.id, kind: "ssh" as const, name: item.name, status: { id: item.id, state: "connected" as const }, demo: true })),
       ]
     : [
-        { id: null, kind: "local", name: target.name },
+        { id: null, kind: "local", name: localName },
         ...target.inventory.profiles.map(profile => ({
           id: profile.id,
           kind: profile.kind ?? "ssh",

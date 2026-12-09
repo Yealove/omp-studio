@@ -695,6 +695,7 @@ export const en: LocaleDictionary = {
     "environments": "Environments",
     "switchEnvironment": "Switch environment",
     "switchEnvironmentFailed": "Unable to switch environment",
+    "environmentDisconnectedHint": "Not connected. Connect to browse projects.",
     "workspace": "EXPLORER",
     "addContext": "Add Context",
     "fileOpen": "Open",

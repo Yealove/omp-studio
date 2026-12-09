@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BrowserCapability, BrowserPageInspection, ManagedBrowserDownload, ManagedBrowserPage } from "@omp-studio/studio-protocol";
 import { useSurfaceChrome } from "../dock/SurfaceContext";
+import { hostErrorMessage } from "../hostError";
 import { useI18n } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { previewBrowserInspection } from "../preview/browserPreview";
@@ -43,7 +44,7 @@ export function BrowserViews({ view, session, snap, page, inspection, inspection
     let current = true;
     const request = { sessionId: session.id, pageId: page.id, ...(page.descriptor ? { generation: page.descriptor.generation } : {}), view, visible: true };
     setBusy(true);
-    void api.inspect(request).then(value => { if (current) setEmbedded(value); }, cause => { if (current) setError(cause instanceof Error ? cause.message : String(cause)); }).finally(() => { if (current) setBusy(false); });
+    void api.inspect(request).then(value => { if (current) setEmbedded(value); }, cause => { if (current) setError(hostErrorMessage(cause, copyRef.current("页面检查读取失败", "Page inspection failed"))); }).finally(() => { if (current) setBusy(false); });
     return () => { current = false; void api.inspect?.({ ...request, visible: false }).catch(() => undefined); };
   }, [api, page?.id, page?.descriptor?.generation, native, view, session, shown, preview, revision]);
   const title = view === "downloads" ? copy("下载", "Downloads") : view === "settings" ? copy("Embedded 浏览器设置", "Embedded browser settings") : view === "capabilities" ? copy("页面与能力", "Page and capabilities") : view === "console" ? "Console" : "Network";

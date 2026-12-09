@@ -45,6 +45,10 @@ export function useExecutionTargets() {
   if (!value) throw new Error("ExecutionTargets is required");
   return value;
 }
+/** For surfaces that also render outside a target scope (tests, standalone panels). */
+export function useOptionalExecutionTargets() {
+  return useContext(Registry);
+}
 export function ExecutionTargetScope({ id, memoryKey, onSelect, children }: { id: string | null; memoryKey: string; onSelect?: (id: string | null) => Promise<void>; children: ReactNode }) {
   const registry = useExecutionTargets();
   const value = registry.scope(id, memoryKey);
