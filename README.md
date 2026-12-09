@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.18** 左侧栏新增环境切换条，可直接在「此计算机」与已保存的 SSH / WSL / 容器之间切换，并回到该环境原来的对话与草稿；内置 Runtime 升级到 OMP 19.4.9（`19.4.9-studio.3`）。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.18)
+> **0.2.19** 左侧栏新增环境切换条，可直接在「此计算机」与已保存的 SSH / WSL / 容器之间切换，并回到该环境原来的对话与草稿；内置 Runtime 升级到 OMP 19.4.9（`19.4.9-studio.4`）。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.19)
 
 <table>
 <tr>
