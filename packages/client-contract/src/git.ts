@@ -65,6 +65,52 @@ export interface GitRepositoryReadModel {
 
 export type GitDiffTarget = "working" | "staged";
 
+/**
+ * One repository discovered under a project, for the multi-repository panel.
+ *
+ * A project directory often holds several Git repositories (nested packages,
+ * vendored sources, submodules). The Host walks the project tree to a bounded
+ * depth and reports each repository root by its project-relative directory;
+ * nothing here exposes an absolute path. Opening a nested repository reuses
+ * `workspace.openPath` from the project's display root.
+ */
+export interface GitProjectRepositoryRecord {
+  /** Opaque identity shared by linked worktrees of this repository. */
+  readonly repositoryId: GitRepositoryId;
+  /** Project-relative directory of the repository root. Empty at the project root. */
+  readonly projectPath: string;
+  /** Directory name of the repository root; the project name when empty. */
+  readonly name: string;
+  readonly branch?: string;
+  readonly headOid?: string;
+  readonly detached: boolean;
+  readonly unborn: boolean;
+  readonly upstream?: string;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly stashCount: number;
+  readonly operation?: "merge" | "rebase" | "cherry-pick" | "revert";
+  readonly changedFiles: number;
+  readonly conflictedFiles: number;
+  /** Local branch names, most recently committed first, capped by the Host scan. */
+  readonly localBranches: ReadonlyArray<string>;
+  /** The repository has more local branches than {@link localBranches} lists. */
+  readonly branchesTruncated: boolean;
+  /** The repository root is already a registered project. */
+  readonly registered: boolean;
+  readonly unavailableReason?: string;
+}
+
+export interface GitProjectListReadModel {
+  readonly workspaceId: WorkspaceId;
+  /** True only when the project directory itself is inside a repository. */
+  readonly isRepository: boolean;
+  readonly repositories: ReadonlyArray<GitProjectRepositoryRecord>;
+  /** Directories skipped by the depth or entry budget; reported, never guessed at. */
+  readonly truncated: boolean;
+  readonly sampledAt: string;
+}
+
 export interface GitDiffReadModel {
   readonly workspaceId: WorkspaceId;
   readonly path: string;

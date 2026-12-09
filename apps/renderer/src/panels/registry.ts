@@ -3,6 +3,7 @@ import type { PanelDefinition } from "../dock/types";
 const PANEL_ZH_LABELS: Record<string, { title?: string; menuTitle?: string }> = {
   "file-browser": { title: "文件浏览器", menuTitle: "文件浏览器 · File Browser" },
   "git-quick": { menuTitle: "Git 快捷卡" },
+  "git-projects": { title: "项目仓库", menuTitle: "项目仓库 · Repositories" },
   commit: { title: "提交", menuTitle: "选择性提交" },
   disassembler: { title: "反汇编器", menuTitle: "反汇编器" },
   "disassembler-quick": { title: "反汇编", menuTitle: "反汇编快捷卡" },
@@ -30,6 +31,7 @@ export const WORKBENCH_PANELS: readonly PanelDefinition[] = [
   { id: "changes", title: "Changes", icon: "diff", meter: true },
   { id: "git", title: "Git", icon: "branch", meter: true },
   { id: "git-quick", title: "Git", menuTitle: "Git Quick Card", icon: "branch", initialHeight: 320, meter: true },
+  { id: "git-projects", title: "Repositories", menuTitle: "Project Repositories", icon: "worktree", minHeight: 200, initialHeight: 380 },
   { id: "commit", title: "Commit", menuTitle: "Selective Commit", icon: "commit", minHeight: 280, initialHeight: 520 },
   { id: "browser", title: "Browser", icon: "globe", initialHeight: 320 },
   { id: "computer", title: "Computer", icon: "monitor", minHeight: 180, initialHeight: 440 },

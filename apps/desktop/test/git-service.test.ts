@@ -582,3 +582,58 @@ test("DesktopGitService lists a merge graph, commit files, and detaches checkout
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("DesktopGitService lists every repository under one project without exposing paths", async (context) => {
+  if (!(await hasGit())) { context.skip("system Git is unavailable"); return; }
+  const root = await mkdtemp(join(tmpdir(), "omp-git-projects-"));
+  const project = join(root, "project");
+  const nested = join(project, "packages", "inner");
+  const bundled = join(project, "vendor", "vendored");
+  const registry = new WorkspaceRegistry(join(root, "registry.json"));
+  let service: ReturnType<typeof createDesktopGitService> | undefined;
+  try {
+    await mkdir(nested, { recursive: true });
+    await mkdir(bundled, { recursive: true });
+    // A dependency directory must never be walked: it would make the scan
+    // report other people's repositories as part of this project.
+    await mkdir(join(project, "node_modules", "dep"), { recursive: true });
+    const stored = await registry.upsertByPath(project);
+    const workspaceId = stored.workspaceId as WorkspaceId;
+    service = createDesktopGitService({ registry, pickDirectory: async () => undefined, preferencesPath: join(root, "git-preferences.json") });
+    const request = (value: string) => value as CommandRequestId;
+    for (const directory of [project, nested, bundled, join(project, "node_modules", "dep")]) {
+      await execFileAsync("git", ["init", "--quiet", directory]);
+      await execFileAsync("git", ["config", "user.name", "OMP Test"], { cwd: directory });
+      await execFileAsync("git", ["config", "user.email", "omp@example.invalid"], { cwd: directory });
+    }
+    await service.execute({ workspaceId, operation: { kind: "init" } }, request("git-init"));
+    // A committed baseline so the nested repository has real branches; the
+    // untracked file below then shows up in its working-tree tally.
+    await writeFile(join(nested, "index.ts"), "export const value = 1;\n", "utf8");
+    await execFileAsync("git", ["add", "."], { cwd: nested });
+    await execFileAsync("git", ["commit", "--quiet", "-m", "inner baseline"], { cwd: nested });
+    await execFileAsync("git", ["switch", "-c", "inner-work"], { cwd: nested });
+    await writeFile(join(nested, "index.ts"), "export const value = 2;\n", "utf8");
+
+    const listed = await service.projects({ workspaceId });
+    const json = JSON.stringify(listed);
+    assert.equal(listed.isRepository, true);
+    assert.equal(listed.truncated, false);
+    assert.deepEqual(listed.repositories.map(row => row.projectPath).sort(), ["", "packages/inner", "vendor/vendored"]);
+    const inner = listed.repositories.find(row => row.projectPath === "packages/inner")!;
+    assert.equal(inner.name, "inner");
+    assert.equal(inner.branch, "inner-work");
+    assert.equal(inner.changedFiles, 1);
+    assert.equal(inner.conflictedFiles, 0);
+    assert.equal(inner.localBranches[0], "inner-work");
+    assert.equal(inner.localBranches.length, 2);
+    assert.equal(inner.registered, false);
+    assert.equal(listed.repositories.find(row => row.projectPath === "")?.registered, true);
+    // Display data only: no absolute path may leave the Host.
+    assert.ok(!json.includes(root));
+    assert.ok(!json.includes("node_modules"));
+  } finally {
+    service?.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});

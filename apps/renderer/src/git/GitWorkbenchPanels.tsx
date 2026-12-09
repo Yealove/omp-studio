@@ -2,6 +2,7 @@ import type { CapabilityManifest } from "@omp-studio/studio-protocol";
 import type { WorkspaceRecord } from "@omp-studio/client-contract";
 import type { GitOpenIntent } from "./GitWorkbench";
 import { GitQuickCard } from "./GitQuickCard";
+import { ProjectRepositoriesPane } from "./ProjectRepositories";
 import { GitDockMeter } from "./GitDockMeter";
 import { GitWorkspaceProvider } from "./GitWorkspaceContext";
 import { githubReferenceSnapshot } from "../composer/githubReference";
@@ -47,6 +48,7 @@ export function GitWorkbenchPanels({ gitScope, client, gitSharedWorkspaceId, com
             composerInputRef.current?.insertChip({ kind: "github", label: `${captured.kind === "pr" ? "PR" : "Issue"} #${captured.number} ${captured.title}`, reference: captured });
             composerInputRef.current?.focus();
           }} />,
+        "git-projects": () => <ProjectRepositoriesPane client={client} workspaceId={gitSharedWorkspaceId} workspaceName={activeWorkspace?.name} />,
         "git-quick": visibility => <GitQuickCard client={client} workspaceId={gitSharedWorkspaceId} workspaceName={activeWorkspace?.name} visible={visibility.visible}
           worktrees={<SessionWorktreesPane launcher launcherLabel="Worktree" onOpenWorkspace={onOpenWorktree} client={client} context={{ sessionId, available, capabilities }} visible={visibility.visible} />}
           onOpen={intent => { setGitIntent({ scope: gitScope, intent: { ...intent, key: ++gitIntentSequence.current } }); revealMainWindow(); onRoute("workbench"); onOpenGit(); }}

@@ -286,6 +286,7 @@ Git **不走 Runtime Bridge**。桌面主进程实现，Facade 转调。
 | 功能 | UI | 实现 |
 |---|---|---|
 | 状态 / 暂存 / 提交 | `apps/renderer/src/git/GitStatusPanel.tsx`、`git/useGitRepository.ts`、`git/GitDockMeter.tsx` | `apps/desktop/src/git-service.ts` → `git.execute`；仓库读按 client/workspace 共享订阅与在途请求，失效通知合并补读；`GitDockMeter` 复用同一份仓库状态，在面板正文之外发布 `git` / `git-quick` 折叠卡摘要 |
+| 项目多仓库面板 | `git/ProjectRepositories.tsx`、`git/projectRepositories.css`、`preview/projectRepositoriesPreview.ts`；验收入口 `git-quick-dock-harness.html` | `git.projects.list` → `apps/desktop/src/git-service.ts` `projects()`：在项目目录内按深度 4、4000 个目录、48 个仓库封顶扫描，跳过 `.git`/`node_modules` 等，只返回项目相对路径与分支/同步/改动数；Host 未提供该 query 时面板报错而不是假装空项目 |
 | 对话区 Git 快捷卡 | `git/GitQuickCard.tsx`、`git/useGitQuickReads.ts`、`git/GitWorkspaceContext.tsx` | 独立 `git-quick` 停靠工具；纯图标切换更改 / 历史 / Issues / PR，按工作区记忆；历史支持列表 / 历史树切换并记忆；按视图读取 5 条提交或 3 条协作条目；与完整 Git 共享工作区状态、提交草稿、远端和操作；Git 拖到对话工具列时使用快捷卡预览和落点；旧 rail Git 布局迁移在 `dock/model.ts` |
 | Composer 项目上下文条 | `workbench/WorkbenchCanvas.tsx` 项目上下文条、`workspaces/ExecutionTargetPicker.tsx` | 只在还没发送消息的新对话显示整条（项目 / 分支 / 执行位置 / Git 增删统计），贴在 Composer 上沿；已开始的对话整条隐藏，项目和分支看顶栏；点击统计展开右侧 Git 页签；预览 / 真实共用 `onOpenGit` |
 | 面板拆分 / 更多操作 | `git/GitPanelSplit.tsx`、`GitMoreActionsMenu.tsx` | 操作 kind 见 `client-contract/src/git.ts` `GitOperation` |

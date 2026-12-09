@@ -3055,6 +3055,16 @@ export const en: LocaleDictionary = {
     "advancedDetailsSummary": "Advanced Details · Capabilities and Raw Entries",
     "noCapabilities": "No capability manifest"
   },
+  "gitProjects": {
+    "title": "Project repositories",
+    "noProject": "Choose a project first",
+    "scanning": "Scanning Git repositories in this project…",
+    "refresh": "Rescan repositories",
+    "empty": "No Git repositories in this project",
+    "emptyDetail": "Neither this directory nor its subdirectories (outside dependency and cache folders) are inside a Git worktree.",
+    "summary": "{count} repositories · {changed} changed files · {conflicted} conflicted",
+    "truncated": "Too many directories; only part of the tree was scanned, so results may be incomplete."
+  },
   "git": {
     "title": "Git Version Control",
     "changes": "Changes",

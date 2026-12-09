@@ -1177,6 +1177,11 @@ export class StudioHostClientFacade implements ClientTransport {
         const service = this.#requireGit(request.queryName);
         return { ok: true, queryName: request.queryName, result: await service.repository(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
+      case "git.projects.list": {
+        const service = this.#requireGit(request.queryName);
+        if (!service.projects) throw unavailableError(hostText("此 Host 不支持多仓库扫描，请更新 Host", "This Host cannot scan for multiple repositories; please update the Host"));
+        return { ok: true, queryName: request.queryName, result: await service.projects(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
+      }
       case "git.repository.summary": {
         const service = this.#requireGit(request.queryName);
         if (!service.summary) throw unavailableError("Git summary is unavailable on this Host");

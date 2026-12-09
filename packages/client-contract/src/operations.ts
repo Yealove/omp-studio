@@ -63,6 +63,7 @@ import type {
   GitHubPullRequestDetailReadModel,
   GitHubPullRequestListReadModel,
   GitOperationResult,
+  GitProjectListReadModel,
   GitRemoteListReadModel,
   GitRepositoryReadModel,
   GitToolchainReadModel,
@@ -188,6 +189,7 @@ export interface QueryInputMap extends RuntimeViewQueryMap, ContextViewQueryMap,
     readonly refresh?: boolean;
   };
   "git.toolchain.get": EmptyInput;
+  "git.projects.list": { readonly workspaceId: WorkspaceId };
   "git.repository.get": { readonly workspaceId: WorkspaceId };
   "git.repository.summary": { readonly workspaceId: WorkspaceId };
   "git.diff.get": { readonly workspaceId: WorkspaceId; readonly path: string; readonly target: GitDiffTarget };
@@ -282,6 +284,7 @@ export interface QueryResultMap extends RuntimeViewResultMap, ContextViewResultM
   "session.telemetry.read": SessionTelemetryReadResult;
   "session.compaction.read": SessionCompactionRead;
   "git.toolchain.get": GitToolchainReadModel;
+  "git.projects.list": GitProjectListReadModel;
   "git.repository.get": GitRepositoryReadModel;
   "git.repository.summary": Pick<GitRepositoryReadModel, "workspaceId" | "isRepository" | "repositoryId" | "workspacePrefix" | "branch" | "headOid" | "detached" | "ahead" | "behind" | "unavailableReason"> & { readonly changedFiles: number; readonly sampledAt: string };
   "git.diff.get": GitDiffReadModel;

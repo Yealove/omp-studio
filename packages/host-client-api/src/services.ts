@@ -72,6 +72,7 @@ import type {
   TokenUsageReadModel,
   GitToolchainReadModel,
   GitRepositoryReadModel,
+  GitProjectListReadModel,
   GitDiffReadModel,
   GitBranchListReadModel,
   GitWorktreeListReadModel,
@@ -633,6 +634,12 @@ export interface HostSystemFileService {
 /** Host-owned system Git adapter. Repository paths and process details never cross this port. */
 export interface HostGitService {
   summary?(input: QueryInput<"git.repository.summary">): Promise<QueryResult<"git.repository.summary">>;
+  /**
+   * Optional: bounded scan of every repository under one project directory.
+   * Older Hosts omit it and the multi-repository panel reports the capability
+   * as unavailable instead of guessing a single repository.
+   */
+  projects?(input: QueryInput<"git.projects.list">): GitProjectListReadModel | Promise<GitProjectListReadModel>;
   toolchain(): GitToolchainReadModel | Promise<GitToolchainReadModel>;
   repository(input: { readonly workspaceId: WorkspaceId }): GitRepositoryReadModel | Promise<GitRepositoryReadModel>;
   diff(input: { readonly workspaceId: WorkspaceId; readonly path: string; readonly target: "working" | "staged" }): GitDiffReadModel | Promise<GitDiffReadModel>;

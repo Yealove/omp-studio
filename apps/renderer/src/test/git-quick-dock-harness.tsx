@@ -18,6 +18,7 @@ import { GitDockMeter } from "../git/GitDockMeter";
 import { ChangesDockMeter } from "../conversation/ChangesDockMeter";
 import { GitWorkbench, type GitOpenIntent } from "../git/GitWorkbench";
 import { GitWorkspaceProvider } from "../git/GitWorkspaceContext";
+import { ProjectRepositoriesPane } from "../git/ProjectRepositories";
 import { I18nProvider } from "../i18n";
 import { WORKBENCH_PANELS } from "../panels/registry";
 import { PreviewModeProvider } from "../preview/PreviewContext";
@@ -92,6 +93,7 @@ function Surface() {
     <div style={{ padding: 10, display: "flex", gap: 8 }}>
       {[280, 320, 480].map(width => <button key={width} className="btn small outline" onClick={() => dock.dispatch({ type: "resize", region: "rail", size: width })}>{width}px</button>)}
       <button className="btn small outline" onClick={() => dock.dispatch({ type: "region", region: "right", visible: false })}>关闭侧栏</button>
+      <button className="btn small outline" onClick={() => dock.dispatch({ type: "open", panel: "git-projects" })}>项目仓库</button>
     </div>
     <main className="adaptive-workbench" style={{ display: "flex", position: "relative", height: "calc(100vh - 60px)", "--dock-rail-w": `${layout.rail.width}px` } as CSSProperties}>
       <div className="convo-wrap" style={{ flex: 1, position: "relative", minWidth: 0, height: "100%" }}>
@@ -107,6 +109,7 @@ function Surface() {
       agents: visibility => <AgentRosterPanel agents={PREVIEW_DOCK_AGENTS} visible={visibility.visible} ready onMain={() => {}} onOpen={() => {}} />,
       context: () => <ContextCard context={PREVIEW_CONTEXT_CARD} onOpenDetails={() => {}} />,
       "git-quick": visibility => <GitQuickCard client={client} workspaceName="omp-web" visible={visibility.visible} worktrees={<SessionWorktreesPane client={client} visible launcher launcherLabel="Worktree" />} onReference={addReference} onCommitReference={reference => { composer.current?.insertChip({ kind: "git-commit", label: gitCommitReferenceLabel(reference), reference }); composer.current?.focus(); }} onOpen={next => { setIntent({ ...next, key: ++sequence.current }); dock.dispatch({ type: "open", panel: "git" }); }} />,
+      "git-projects": visibility => <ProjectRepositoriesPane client={client} workspaceName="omp-web" />,
       git: visibility => <GitWorkbench client={client} visible={visibility.visible} workspaceName="omp-studio" intent={intent} worktrees={<SessionWorktreesPane client={client} visible launcher launcherLabel="Worktree" />} onReference={addReference} />,
     }} />
   </GitWorkspaceProvider>;

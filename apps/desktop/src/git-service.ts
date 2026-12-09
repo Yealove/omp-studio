@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type {
@@ -17,6 +17,8 @@ import type {
   GitLogListReadModel,
   GitOperation,
   GitOperationResult,
+  GitProjectListReadModel,
+  GitProjectRepositoryRecord,
   GitRemoteListReadModel,
   GitRemoteRecord,
   GitRepositoryId,
@@ -26,10 +28,12 @@ import type {
   GitWorktreeListReadModel,
   GitWorktreeRecord,
   OperationProgress,
+  QueryResult,
   WorkspaceId,
 } from "@omp-studio/client-contract";
 import type { HostGitService } from "@omp-studio/host-client-api";
 import type { StoredWorkspace, WorkspaceRegistry } from "@omp-studio/studio-host";
+import { sameWorkspacePath } from "@omp-studio/studio-host";
 
 import { GitWriteQueue, HostProcessError, HostProcessRunner } from "./git-process.js";
 import { LOG_PRETTY_FORMAT, parseLogRecords, parseNameStatus, sanitizeLogText } from "./git-log.js";
@@ -52,6 +56,19 @@ const EXTERNAL_SUPPRESS_AFTER_COMMAND_MS = 2_000;
 // Renderer can offer a commit prompt instead of a raw stderr dump.
 const SWITCH_BLOCKED_HEADER = "Local changes would be overwritten by checkout";
 const SWITCH_BLOCKED_FILE_LIMIT = 500;
+// Multi-repository scan: a project may contain nested repositories (packages,
+// submodules, vendored sources). The walk is bounded on depth, directories and
+// reported repositories so a huge tree cannot stall the panel; skipping
+// dependency caches keeps the scan on the user's own sources.
+const PROJECT_SCAN_DEPTH = 4;
+const PROJECT_SCAN_DIRECTORY_LIMIT = 4_000;
+const PROJECT_SCAN_REPOSITORY_LIMIT = 48;
+const PROJECT_SCAN_CONCURRENCY = 8;
+const PROJECT_SCAN_BRANCH_LIMIT = 40;
+const PROJECT_SCAN_SKIPPED: Readonly<Record<string, true>> = {
+  ".git": true, ".hg": true, ".svn": true, node_modules: true, ".venv": true, venv: true,
+  __pycache__: true, ".cache": true, ".next": true, ".turbo": true, ".yarn": true,
+};
 
 interface RepositoryIdentity {
   readonly cwd: string;
@@ -402,7 +419,7 @@ class GitPreferencesStore {
 
 export class DesktopGitService implements HostGitService {
   readonly #repositoryReads = new Map<WorkspaceId, Promise<GitRepositoryReadModel>>();
-  readonly #summaryReads = new Map<WorkspaceId, Promise<import("@omp-studio/client-contract").QueryResult<"git.repository.summary">>>();
+  readonly #summaryReads = new Map<WorkspaceId, Promise<QueryResult<"git.repository.summary">>>();
   readonly #identities = new Map<WorkspaceId, { cwd: string; expires: number; read: Promise<RepositoryIdentity> }>();
   readonly #statuses = new Map<WorkspaceId, Promise<{ identity: RepositoryIdentity; stdout: string; parsed: ReturnType<typeof parseStatus> }>>();
   readonly #runner: HostProcessRunner;
@@ -535,7 +552,7 @@ export class DesktopGitService implements HostGitService {
       this.#identities.delete(workspaceId); this.#identities.set(workspaceId, cached);
       return cached.read;
     }
-    const entry = { cwd, expires: Date.now() + 120_000, read: this.#readIdentity(workspaceId) };
+    const entry = { cwd, expires: Date.now() + 120_000, read: this.#resolveIdentity(cwd) };
     entry.read = entry.read.then(identity => {
       // An evicted or disposed read may finish later; it no longer owns native watchers.
       if (this.#identities.get(workspaceId) === entry) this.#watchRepository(workspaceId, identity);
@@ -550,9 +567,8 @@ export class DesktopGitService implements HostGitService {
     return entry.read;
   }
 
-  async #readIdentity(workspaceId: WorkspaceId): Promise<RepositoryIdentity> {
-    const workspace = this.#workspace(workspaceId);
-    const cwd = workspace.canonicalPath;
+  /** Repository identity for any directory inside a worktree (a project or a nested repository). */
+  async #resolveIdentity(cwd: string): Promise<RepositoryIdentity> {
     const [top, common, gitDir] = await Promise.all([
       this.#git(cwd, ["rev-parse", "--show-toplevel"], { readOnly: true }),
       this.#git(cwd, ["rev-parse", "--git-common-dir"], { readOnly: true }),
@@ -585,14 +601,132 @@ export class DesktopGitService implements HostGitService {
     return read;
   }
 
-  async summary(input: { readonly workspaceId: WorkspaceId }): Promise<import("@omp-studio/client-contract").QueryResult<"git.repository.summary">> {
+  /**
+   * Every repository under one project directory, for the multi-repository
+   * panel. The walk is depth- and budget-bounded, never follows VCS or
+   * dependency directories, and reads each repository's status once.
+   */
+  async projects(input: { readonly workspaceId: WorkspaceId }): Promise<GitProjectListReadModel> {
+    const workspace = this.#workspace(input.workspaceId);
+    const root = await canonicalPath(workspace.canonicalPath);
+    const registered = this.options.registry.list().filter(entry => !entry.managed && !entry.unavailable);
+    const found: string[] = [];
+    let directories = 0;
+    let truncated = false;
+    const walk = async (directory: string, depth: number): Promise<void> => {
+      if (found.length >= PROJECT_SCAN_REPOSITORY_LIMIT || directories >= PROJECT_SCAN_DIRECTORY_LIMIT) { truncated = true; return; }
+      let entries;
+      try {
+        entries = await readdir(directory, { withFileTypes: true });
+      } catch {
+        // An unreadable directory is reported as a truncated scan, never as
+        // "no repositories here".
+        truncated = true;
+        return;
+      }
+      directories += 1;
+      const childDirectories = entries.filter(entry => entry.isDirectory());
+      // `.git` is a directory in a normal checkout and a file in a linked
+      // worktree or submodule; both mark a repository root.
+      if (entries.some(entry => entry.name === ".git")) found.push(directory);
+      if (depth >= PROJECT_SCAN_DEPTH) {
+        if (childDirectories.some(entry => !PROJECT_SCAN_SKIPPED[entry.name])) truncated = true;
+        return;
+      }
+      // A repository root is reported but still walked: nested packages and
+      // submodules are separate repositories the panel must list.
+      const children = childDirectories
+        .filter(entry => !PROJECT_SCAN_SKIPPED[entry.name])
+        .map(entry => join(directory, entry.name));
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(PROJECT_SCAN_CONCURRENCY, children.length) }, async () => {
+        while (cursor < children.length) {
+          const child = children[cursor++]!;
+          await walk(child, depth + 1);
+        }
+      }));
+    };
+    await walk(root, 0);
+    // A project directory that is a *subdirectory* of a repository has no
+    // `.git` of its own, yet it is versioned. Report that enclosing repository
+    // as the project row instead of claiming the project is untracked.
+    if (!found.includes(root)) {
+      try {
+        await this.#resolveIdentity(root);
+        found.unshift(root);
+      } catch {
+        // Not versioned at all: the empty-state message below is accurate.
+      }
+    }
+    const repositories = await Promise.all(found.map(async (directory): Promise<GitProjectRepositoryRecord> => {
+      const projectPath = relative(root, directory).replaceAll(sep, "/");
+      const name = projectPath ? basename(directory) : workspace.name;
+      try {
+        const identity = await this.#resolveIdentity(directory);
+        const { parsed } = await this.#statusAt(directory);
+        const operation = await this.#operation(identity);
+        // Newest commits first, so the branches a user is working on lead the list.
+        const localBranches = (await this.#git(identity.cwd, ["for-each-ref", "--format=%(refname:short)", "--sort=-committerdate", "refs/heads"], { readOnly: true }))
+          .stdout.split(/\r?\n/u).filter(Boolean);
+        return {
+          repositoryId: identity.repositoryId,
+          projectPath,
+          name,
+          ...(parsed.branch === undefined ? {} : { branch: parsed.branch }),
+          ...(parsed.headOid === undefined ? {} : { headOid: parsed.headOid }),
+          detached: parsed.detached,
+          unborn: parsed.unborn,
+          ...(parsed.upstream === undefined ? {} : { upstream: parsed.upstream }),
+          ahead: parsed.ahead,
+          behind: parsed.behind,
+          stashCount: parsed.stashCount,
+          ...(operation === undefined ? {} : { operation }),
+          changedFiles: parsed.changes.length,
+          conflictedFiles: parsed.changes.filter(change => change.conflicted).length,
+          localBranches: localBranches.slice(0, PROJECT_SCAN_BRANCH_LIMIT),
+          branchesTruncated: localBranches.length > PROJECT_SCAN_BRANCH_LIMIT,
+          // The project row itself is the registered project; a nested
+          // repository is "registered" only when it has its own workspace.
+          registered: directory === root || registered.some(entry => sameWorkspacePath(entry.canonicalPath, identity.topLevel)),
+        };
+      } catch (error) {
+        const mapped = displayError(error, directory);
+        return {
+          repositoryId: opaqueId("repo", directory) as GitRepositoryId,
+          projectPath,
+          name,
+          detached: false,
+          unborn: false,
+          ahead: 0,
+          behind: 0,
+          stashCount: 0,
+          changedFiles: 0,
+          conflictedFiles: 0,
+          localBranches: [],
+          branchesTruncated: false,
+          registered: registered.some(entry => sameWorkspacePath(entry.canonicalPath, directory)),
+          unavailableReason: mapped.message,
+        };
+      }
+    }));
+    repositories.sort((left, right) => left.projectPath.localeCompare(right.projectPath));
+    return {
+      workspaceId: input.workspaceId,
+      isRepository: repositories.some(entry => entry.projectPath === ""),
+      repositories,
+      truncated: truncated || found.length >= PROJECT_SCAN_REPOSITORY_LIMIT,
+      sampledAt: new Date().toISOString(),
+    };
+  }
+
+  async summary(input: { readonly workspaceId: WorkspaceId }): Promise<QueryResult<"git.repository.summary">> {
     const existing = this.#summaryReads.get(input.workspaceId);
     if (existing) return existing;
     const read = this.#readSummary(input).finally(() => { if (this.#summaryReads.get(input.workspaceId) === read) this.#summaryReads.delete(input.workspaceId); });
     this.#summaryReads.set(input.workspaceId, read); return read;
   }
 
-  async #readSummary(input: { readonly workspaceId: WorkspaceId }): Promise<import("@omp-studio/client-contract").QueryResult<"git.repository.summary">> {
+  async #readSummary(input: { readonly workspaceId: WorkspaceId }): Promise<QueryResult<"git.repository.summary">> {
     const workspace = this.#workspace(input.workspaceId);
     try {
       const { identity, parsed } = await this.#status(input.workspaceId, true);
@@ -607,12 +741,18 @@ export class DesktopGitService implements HostGitService {
     }
   }
 
+  /** Parsed `git status` for any worktree directory; the shared form for nested repository roots. */
+  async #statusAt(directory: string): Promise<{ stdout: string; parsed: ReturnType<typeof parseStatus> }> {
+    const result = await this.#git(directory, ["status", "--porcelain=v2", "--branch", "--show-stash", "--untracked-files=all", "-z"], { readOnly: true, timeoutMs: READ_TIMEOUT, outputLimit: 16 * 1024 * 1024 });
+    return { stdout: result.stdout, parsed: parseStatus(result.stdout) };
+  }
+
   #status(workspaceId: WorkspaceId, share: boolean) {
     const existing = share ? this.#statuses.get(workspaceId) : undefined;
     if (existing) return existing;
     const read = this.#identity(workspaceId).then(async identity => {
-      const result = await this.#git(identity.cwd, ["status", "--porcelain=v2", "--branch", "--show-stash", "--untracked-files=all", "-z"], { readOnly: true, timeoutMs: READ_TIMEOUT, outputLimit: 16 * 1024 * 1024 });
-      return { identity, stdout: result.stdout, parsed: parseStatus(result.stdout) };
+      const status = await this.#statusAt(identity.cwd);
+      return { identity, ...status };
     }).finally(() => { if (this.#statuses.get(workspaceId) === read) this.#statuses.delete(workspaceId); });
     if (share) this.#statuses.set(workspaceId, read);
     return read;

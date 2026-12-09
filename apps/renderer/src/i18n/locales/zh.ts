@@ -3055,6 +3055,16 @@ const zhRaw = {
     "advancedDetailsSummary": "高级细节 · Capability 与原始条目",
     "noCapabilities": "无 capability 清单"
   },
+  "gitProjects": {
+    "title": "项目仓库",
+    "noProject": "请先选择项目",
+    "scanning": "正在扫描项目内的 Git 仓库…",
+    "refresh": "重新扫描仓库",
+    "empty": "项目内没有 Git 仓库",
+    "emptyDetail": "该目录及其子目录（含依赖与缓存目录之外）都不在 Git 工作树中。",
+    "summary": "{count} 个仓库 · {changed} 个改动文件 · {conflicted} 个冲突",
+    "truncated": "目录过多，只扫描了部分子目录；结果可能不完整。"
+  },
   "git": {
     "title": "Git 版本控制",
     "changes": "变更",
