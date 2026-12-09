@@ -244,7 +244,7 @@ if (new URLSearchParams(window.location.search).get("host") === "installer") { d
     if (welcomeChip) welcomeChip.textContent = "v" + PACKAGE_VERSION + " · " + ARCH;
     if (finishChip) finishChip.textContent = "v" + PACKAGE_VERSION + " · " + ARCH;
     document.getElementById("tbVersion").textContent = "v" + PACKAGE_VERSION;
-    document.getElementById("finishLink").href = "https://github.com/the-snowpear/omp-studio/releases/tag/v" + PACKAGE_VERSION;
+    document.getElementById("finishLink").href = "https://github.com/Yealove/omp-studio/releases/tag/v" + PACKAGE_VERSION;
 
     var notice = document.getElementById("occupancyNotice");
     var occText = document.getElementById("occupancyText");

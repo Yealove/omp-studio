@@ -27,7 +27,7 @@ test("patch regeneration preserves clean-applied new files and staged/unstaged e
   const upstreamCommit = git("rev-parse", "HEAD");
   const added = [
     ["packages/coding-agent/src/ui/transcript/figures/svg-source.ts", "0003-studio-modes-and-pause.patch"],
-    ["packages/coding-agent/src/tools/html-form/model.ts", "0004-studio-extensibility.patch"],
+    ["packages/coding-agent/src/sdk.ts", "0004-studio-extensibility.patch"],
   ];
   const seedPatches = new Map();
   for (const [path, name] of added) {

@@ -37,7 +37,11 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@oh-my-pi/pi-tui/html-form/data", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/tools/html-form/data.ts", import.meta.url)) },
-      { find: "@oh-my-pi/pi-tui/html-form/model", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/tools/html-form/model.ts", import.meta.url)) },
+      { find: "@oh-my-pi/pi-tui/html-form/model", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/tools/html-form/parse.ts", import.meta.url)) },
+      { find: "@omp-vendor/svg-source", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/ui/transcript/figures/svg-source.ts", import.meta.url)) },
+      { find: "@omp-vendor/auto-graph/table-data", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/auto-graph/table-data.ts", import.meta.url)) },
+      { find: "@omp-vendor/auto-graph/chart-plan", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/auto-graph/chart-plan.ts", import.meta.url)) },
+      { find: "@omp-vendor/auto-graph/chart-svg", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/auto-graph/chart-svg.ts", import.meta.url)) },
     ],
   },
   server: { cors: { origin: ["null", /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/] } },

@@ -201,7 +201,7 @@ ipcMain.on("installer-shell:finish", (event) => {
 });
 
 ipcMain.on("installer-shell:openReleaseNotes", () => {
-  void shell.openExternal(`https://github.com/the-snowpear/omp-studio/releases/tag/v${productVersion()}`);
+  void shell.openExternal(`https://github.com/Yealove/omp-studio/releases/tag/v${productVersion()}`);
 });
 
 app.whenReady().then(() => {

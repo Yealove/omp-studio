@@ -55,8 +55,8 @@ with tempfile.TemporaryDirectory(prefix="omp-deb-integration-") as tmp:
         package = packages / asset
         run("dpkg-deb", "--build", "--root-owner-group", str(tree), str(package))
         contents = package.read_bytes()
-        file = {"asset": asset, "url": "https://github.com/the-snowpear/omp-studio/releases/download/v%s/%s" % (version, asset), "size": len(contents), "sha256": hashlib.sha256(contents).hexdigest(), "sha512": base64.b64encode(hashlib.sha512(contents).digest()).decode()}
-        manifest = {"schema": 2, "repo": "the-snowpear/omp-studio", "platform": "linux-x64", "generatedAt": "2026-11-17T00:00:00Z", "releaseNotesUrl": "https://github.com/the-snowpear/omp-studio/releases/tag/v%s" % version,
+        file = {"asset": asset, "url": "https://github.com/Yealove/omp-studio/releases/download/v%s/%s" % (version, asset), "size": len(contents), "sha256": hashlib.sha256(contents).hexdigest(), "sha512": base64.b64encode(hashlib.sha512(contents).digest()).decode()}
+        manifest = {"schema": 2, "repo": "Yealove/omp-studio", "platform": "linux-x64", "generatedAt": "2026-11-17T00:00:00Z", "releaseNotesUrl": "https://github.com/Yealove/omp-studio/releases/tag/v%s" % version,
                     "app": {"version": version, "sequence": int(version[0]), "channel": "stable", "minAppVersion": "0.0.0", "studioProtocol": {"min": 1, "max": 1}, "file": file, "blockmap": file}}
         signature = root / "signature"
         # Sign with Node's production canonicalizer; Python in the privileged

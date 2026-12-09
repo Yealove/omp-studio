@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 内置 Runtime 上游升级到 OMP 19.4.9（`67e3ac1`），Studio patchset 从 `19.2.1-studio.17` 切到 `19.4.9-studio.1`；同步新的模板引擎、并发工具调用、会话队列、MCP、Provider 和原生层接口。[迁移报告](docs/migrations/omp-19.4.9.md)
-- Upgrade the bundled Runtime upstream to OMP 19.4.9 (`67e3ac1`) and move the Studio patchset from `19.2.1-studio.17` to `19.4.9-studio.1`, following the new template engine, concurrent tool calls, session queues, MCP, provider and native interfaces. [Migration report](docs/migrations/omp-19.4.9.md)
+- 内置 Runtime 上游升级到 OMP 19.4.9（`67e3ac1`），Studio patchset 从 `19.2.1-studio.17` 切到 `19.4.9-studio.3`；同步新的模板引擎、并发工具调用、会话队列、MCP、Provider 和原生层接口。[迁移报告](docs/migrations/omp-19.4.9.md)
+- Upgrade the bundled Runtime upstream to OMP 19.4.9 (`67e3ac1`) and move the Studio patchset from `19.2.1-studio.17` to `19.4.9-studio.3`, following the new template engine, concurrent tool calls, session queues, MCP, provider and native interfaces. [Migration report](docs/migrations/omp-19.4.9.md)
 
 ## [0.2.17] - 2026-12-09
 

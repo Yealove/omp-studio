@@ -17,7 +17,7 @@ import tempfile
 
 RESOURCE_DIR = os.path.dirname(os.path.realpath(__file__))
 KEY_DIR = os.path.join(RESOURCE_DIR, "runtime-keys")
-REPO = "the-snowpear/omp-studio"
+REPO = "Yealove/omp-studio"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "DEBIAN_FRONTEND": "noninteractive"}
 
 

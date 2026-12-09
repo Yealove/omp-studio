@@ -134,6 +134,7 @@ export const SEAM_GROUPS = Object.freeze([
       "packages/coding-agent/src/auto-graph/table-data.ts",
       "packages/coding-agent/src/ui/transcript/figures/svg.ts",
       "packages/coding-agent/src/ui/transcript/figures/svg-source.ts",
+      "packages/coding-agent/src/tools/html-form/data.ts",
       "packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts",
       "packages/coding-agent/src/modes/controllers/command-controller.ts",
       "packages/coding-agent/src/modes/controllers/tan-command-controller.ts",

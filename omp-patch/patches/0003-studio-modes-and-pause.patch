@@ -2776,6 +2776,28 @@ index 5c1659d66a..f4a53394c9 100644
  		if (delta.brief) this.#brief = delta.brief;
  		for (const source of delta.sources ?? []) {
  			let mirror = this.#sources.get(source.id);
+diff --git a/packages/coding-agent/src/tools/html-form/data.ts b/packages/coding-agent/src/tools/html-form/data.ts
+index a96aea93f1..db622ec3af 100644
+--- a/packages/coding-agent/src/tools/html-form/data.ts
++++ b/packages/coding-agent/src/tools/html-form/data.ts
+@@ -1,5 +1,4 @@
+ import type { ImageContent } from "@oh-my-pi/pi-ai";
+-import { flattenLine } from "@oh-my-pi/pi-tui/text/sanitize";
+ import {
+ 	type ChoiceField,
+ 	type FormBlock,
+@@ -10,6 +9,11 @@ import {
+ 	type TextField,
+ } from "./parse";
+ 
++/** Collapse every whitespace run to one space and trim; the terminal sanitizer used to supply this. */
++function flattenLine(text: string): string {
++	return text.replace(/\s+/g, " ").trim();
++}
++
+ /**
+  * Submitted value of one control: text, a number for `number`/`range` inputs, a group's checked values, or a
+  * swiped card's verdict.
 diff --git a/packages/coding-agent/src/ui/overlays/panels/pause-screen.tsx b/packages/coding-agent/src/ui/overlays/panels/pause-screen.tsx
 index 9fb6773f1b..7370ab045a 100644
 --- a/packages/coding-agent/src/ui/overlays/panels/pause-screen.tsx

@@ -693,7 +693,7 @@ public class Bridge
   public void OpenReleaseNotes()
   {
     string version = Ini.Read(Path.Combine(form.Dir, "host.ini"), "Version", "");
-    Process.Start(new ProcessStartInfo("https://github.com/the-snowpear/omp-studio/releases/tag/v" + version) { UseShellExecute = true });
+    Process.Start(new ProcessStartInfo("https://github.com/Yealove/omp-studio/releases/tag/v" + version) { UseShellExecute = true });
   }
 
   static bool DirectoryIsEmpty(string path)

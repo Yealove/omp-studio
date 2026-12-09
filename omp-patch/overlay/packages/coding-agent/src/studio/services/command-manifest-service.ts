@@ -33,7 +33,7 @@ export interface StudioOperatorCommandManifest {
 	unclassifiedBuiltins: string[];
 }
 
-const UPSTREAM_COMMIT = "b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac";
+const UPSTREAM_COMMIT = "67e3ac158b31c811b126d7e0e201ce62c60001b7";
 const STUDIO_SESSION_TITLE_ENSURE_ID = "studio.session-title.ensure";
 const DESTRUCTIVE = new Set(["delete", "drop", "clear", "fork"]);
 const READ_ONLY = new Set(["help", "version", "stats", "models", "tree", "branch", "goal"]);

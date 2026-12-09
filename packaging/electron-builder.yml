@@ -126,4 +126,4 @@ nsis:
 # Seeds installer.exe in the updater cache. Discovery uses signed v2 catalogs.
 publish:
   provider: generic
-  url: https://github.com/the-snowpear/omp-studio/releases/latest/download
+  url: https://github.com/Yealove/omp-studio/releases/latest/download
