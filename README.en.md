@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.16** lets SSH, WSL and Container workspaces use the local microphone; connection failures now name the missing command and land in the Host log, and a workspace with an empty display name no longer stops the remote Host. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.16)
+> **0.2.17** adds a Project Repositories panel that scans every Git repository under a project along with its branch, upstream sync and changes, and fixes "update state is corrupted" after moving to the fork release feed. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.17)
 
 <table>
 <tr>

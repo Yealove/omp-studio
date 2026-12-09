@@ -5,6 +5,18 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.17] - 2026-12-09
+
+### Added
+
+- 新增「项目仓库」停靠面板：扫描当前项目目录下的所有 Git 仓库（含嵌套包与 vendored 子仓库），显示各自分支、上游同步、进行中的操作、改动/冲突文件数和本地分支；不再需要把每个仓库单独加进项目列表才能看到它们的状态。
+- Add a Project Repositories dock panel that scans every Git repository under the current project (nested packages and vendored checkouts included) and shows each one's branch, upstream sync, in-progress operation, changed/conflicted files and local branches, without registering every repository as its own project.
+
+### Fixed
+
+- 修复从上游仓库迁到 `Yealove/omp-studio` 后「检查更新」报「更新状态损坏」的问题：旧更新日志里的签名清单属于另一个发布仓库，验证必然失败；现在识别发布仓库不一致后清空旧日志与序号水位（fork 目录从 sequence 2 重新计数），自动更新恢复正常。
+- Fix "update state is corrupted" after moving to the `Yealove/omp-studio` release feed: the old journal's signed manifests belong to the previous repository and can never verify again; a journal from another release repository is now discarded together with its sequence watermarks (the fork catalog restarts at sequence 2), so automatic updates recover.
+
 ## [0.2.16] - 2026-12-08
 
 ### Changed
