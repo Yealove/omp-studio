@@ -38,6 +38,7 @@ export default defineConfig({
     alias: [
       { find: "@oh-my-pi/pi-tui/html-form/data", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/tools/html-form/data.ts", import.meta.url)) },
       { find: "@oh-my-pi/pi-tui/html-form/model", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/tools/html-form/parse.ts", import.meta.url)) },
+      { find: "@oh-my-pi/pi-utils/dom", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/utils/src/dom.ts", import.meta.url)) },
       { find: "@omp-vendor/svg-source", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/ui/transcript/figures/svg-source.ts", import.meta.url)) },
       { find: "@omp-vendor/auto-graph/table-data", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/auto-graph/table-data.ts", import.meta.url)) },
       { find: "@omp-vendor/auto-graph/chart-plan", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/auto-graph/chart-plan.ts", import.meta.url)) },
