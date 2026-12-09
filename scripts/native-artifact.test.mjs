@@ -43,5 +43,5 @@ test("patched native output survives TS-only commits and invalidates on Rust, ne
   await put("MODULE.bazel", "module(name = 'new-toolchain')\n");
   assert.notEqual(nativeSourceFingerprint(root), patched);
   assert.notEqual(nativeArtifactKey("win32-x64", root), nativeArtifactKey("win32-arm64", root));
-  assert.deepEqual(nativeTargets("linux-x64"), ["linux-x64-baseline", "linux-x64-modern"]);
+  assert.deepEqual(nativeTargets("linux-x64"), ["linux-x64"]);
 });

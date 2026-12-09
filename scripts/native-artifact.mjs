@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 import { findBun, ompSourceDirectory, repositoryRoot, run, toolingEnvironment } from "./omp-tooling.mjs";
 
 const targets = {
-  "win32-x64": ["win32-x64-baseline"],
+  "win32-x64": ["win32-x64"],
   "win32-arm64": ["win32-arm64"],
-  "linux-x64": ["linux-x64-baseline", "linux-x64-modern"],
+  "linux-x64": ["linux-x64"],
   "linux-arm64": ["linux-arm64"],
-  "darwin-x64": ["darwin-x64-baseline"],
+  "darwin-x64": ["darwin-x64"],
   "darwin-arm64": ["darwin-arm64"],
 };
 const nativeInputs = [
@@ -55,8 +55,8 @@ export function buildNativeArtifact(platform, directory) {
   // Capture inputs before Bazel updates derived lockfile metadata or outputs.
   const key = nativeArtifactKey(platform);
   const env = process.env;
-  // One addon per invocation bounds peak linker memory; Bazel shares actions
-  // between the baseline/modern pair on the persistent server.
+  // One addon per target; 19.4.9 ships a single ISA variant per platform, so
+  // each invocation only has to bound one linker's memory.
   for (const target of nativeTargets(platform)) {
     run("bazelisk", [...(env.OMP_BAZEL_RC ? [`--bazelrc=${env.OMP_BAZEL_RC}`] : []), "build", `//:natives-${target}`], { cwd: ompSourceDirectory, env });
     const folder = `natives-${target}`;
