@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.19** 左侧栏新增环境切换条，可直接在「此计算机」与已保存的 SSH / WSL / 容器之间切换，并回到该环境原来的对话与草稿；内置 Runtime 升级到 OMP 19.4.9（`19.4.9-studio.4`）。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.19)
+> **0.2.20** Token 用量面板新增「首 Token 等待」与不含首 token 的「纯生成速度」，对话完成时可按设置播放提示音；内置 Runtime 更新到 `19.4.9-studio.6`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.20)
 
 <table>
 <tr>

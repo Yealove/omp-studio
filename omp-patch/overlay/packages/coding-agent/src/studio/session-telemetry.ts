@@ -274,8 +274,7 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 		// the same 100 ms floor as the live meter so a tiny decode tail cannot
 		// publish a four-digit rate. `output` deliberately includes reasoning to
 		// match the billed-token rate other clients show.
-		const decodeDurationMs =
-			durationMs !== undefined && rawTtft !== undefined ? durationMs - rawTtft : undefined;
+		const decodeDurationMs = durationMs !== undefined && rawTtft !== undefined ? durationMs - rawTtft : undefined;
 		const decodeTps =
 			decodeDurationMs !== undefined && decodeDurationMs >= 100 && outputTokens > 0
 				? Number((outputTokens / (decodeDurationMs / 1000)).toFixed(1))

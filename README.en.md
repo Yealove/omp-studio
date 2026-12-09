@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.19** adds an environment switcher to the sidebar so you can move between this computer and saved SSH / WSL / container targets, returning to each environment's previous conversation and draft; the bundled Runtime moves to OMP 19.4.9. Bundled Runtime: `19.4.9-studio.4`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.19)
+> **0.2.20** adds "Time to first token" and "Decode speed" to the Token usage panel and plays an optional completion chime; bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.20)
 
 <table>
 <tr>

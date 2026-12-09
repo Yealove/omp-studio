@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-09
+
+### Added
+
+- Token 用量面板新增「首 Token 等待」与「纯生成速度」两行：前者显示请求到首个输出 token 的等待时间，后者用 `output / (duration - ttft)` 计算，不含首 token 等待；原有整请求口径的「生成速度」保持不变。
+- Add "Time to first token" and "Decode speed" rows to the Token usage panel: the first shows the wait before the first output token, the second uses `output / (duration - ttft)` and excludes it; the existing whole-request "Generation speed" is unchanged.
+- 对话完成提醒默认在窗口有焦点时也会提示，并播放一段由 Web Audio 合成的短提示音；新增「完成提示音」与「仅窗口失焦时通知」两个独立开关（后者默认关闭）。预览/演示模式不弹通知、不播放声音。
+- Completion reminders now also fire while the window is focused and play a short Web Audio chime, with independent "Completion Sound" and "Only when window is unfocused" toggles (the latter off by default). Preview/demo mode stays silent.
+
+### Changed
+
+- 内置 Runtime patchset 从 `19.4.9-studio.4` 推进到 `19.4.9-studio.6`：会话遥测补充 `ttftMs` / `decodeTps`，并统一了 Runtime 源码格式；远端协议版本不变。
+- The bundled Runtime patchset moves from `19.4.9-studio.4` to `19.4.9-studio.6`, adding `ttftMs` / `decodeTps` to session telemetry and normalizing Runtime source formatting; the remote protocol version is unchanged.
+
 ## [0.2.19] - 2026-12-09
 
 ### Added

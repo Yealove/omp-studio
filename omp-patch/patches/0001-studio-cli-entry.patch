@@ -331,28 +331,17 @@ index 31a9a2bfb9..edcc8c562f 100644
  		if (mcpObj) {
  			delete mcpObj.discoveryMode;
 diff --git a/packages/coding-agent/src/daemon/client.ts b/packages/coding-agent/src/daemon/client.ts
-index 686dc7a652..cc258e4765 100644
+index 686dc7a652..144d2b1066 100644
 --- a/packages/coding-agent/src/daemon/client.ts
 +++ b/packages/coding-agent/src/daemon/client.ts
-@@ -11,18 +11,15 @@ import * as fs from "node:fs/promises";
- import * as os from "node:os";
- import * as path from "node:path";
- import { IpcConnection, spawnBreakaway } from "@oh-my-pi/pi-natives";
-+import { hasFsCode, isEacces, isEexist, isEnoent, isPidAlive, logger, postmortem, toError, withTimeout } from "@oh-my-pi/pi-utils";
+@@ -22,7 +22,14 @@ import {
+ 	toError,
+ 	withTimeout,
+ } from "@oh-my-pi/pi-utils";
+-import { resolveCliEntryCmd, resolveWorkerSpawnCmd, workerEnvFromParent } from "../subprocess/worker-client";
 +import type { Subprocess } from "bun";
 +import { runtimeText } from "../studio/locale";
- import {
--	hasFsCode,
--	isEacces,
--	isEexist,
--	isEnoent,
--	isPidAlive,
--	logger,
--	postmortem,
--	toError,
--	withTimeout,
--} from "@oh-my-pi/pi-utils";
--import { resolveCliEntryCmd, resolveWorkerSpawnCmd, workerEnvFromParent } from "../subprocess/worker-client";
++import {
 +	resolveCliEntryCmd,
 +	resolveWorkerSpawnCmd,
 +	SMOKE_TEST_TIMEOUT_MS,
@@ -361,7 +350,7 @@ index 686dc7a652..cc258e4765 100644
  import { daemonBuildId } from "./build";
  import { claimDaemonLaunch, liveHandover } from "./launch";
  import { canonicalProjectDir, daemonDir, daemonEndpoint, daemonTcpAddress, daemonTokenPath } from "./paths";
-@@ -128,6 +125,10 @@ interface ConnectOptions {
+@@ -128,6 +135,10 @@ interface ConnectOptions {
  	upgrade: boolean;
  	/** Re-dial after the connection drops while anything listens for events. */
  	reconnect: boolean;
@@ -372,7 +361,7 @@ index 686dc7a652..cc258e4765 100644
  }
  
  interface Link {
-@@ -200,7 +201,8 @@ function dial(): Promise<IpcConnection> {
+@@ -200,7 +211,8 @@ function dial(): Promise<IpcConnection> {
   * {@link readOrCreateToken} before any spawn). It outlives this process and
   * serves every project, so it never inherits this process's cwd: on Windows a
   * running process's cwd cannot be removed or renamed. Only the no-host
@@ -382,7 +371,7 @@ index 686dc7a652..cc258e4765 100644
   *
   * On Windows a detached `Bun.spawn` still leaves the child in every job object
   * this process is in, and a terminal host that terminates its job on close
-@@ -208,7 +210,9 @@ function dial(): Promise<IpcConnection> {
+@@ -208,7 +220,9 @@ function dial(): Promise<IpcConnection> {
   * daemon breaks away from those jobs where they permit it (issue #20722). It
   * has no console either way, so its units spawn hidden.
   */
@@ -393,7 +382,7 @@ index 686dc7a652..cc258e4765 100644
  	const spawn = resolveWorkerSpawnCmd(DAEMON_WORKER_ARG);
  	const cwd = spawn.cwd ?? daemonDir();
  	const env = workerEnvFromParent();
-@@ -217,15 +221,17 @@ function spawnDaemon(): void {
+@@ -217,15 +231,17 @@ function spawnDaemon(): void {
  		spawnBreakaway({ application, args, env, cwd });
  		return;
  	}
@@ -414,7 +403,7 @@ index 686dc7a652..cc258e4765 100644
  }
  
  function abortError(op: DaemonOp["op"]): Error {
-@@ -242,9 +248,9 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, o
+@@ -242,9 +258,9 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, o
  	return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", abort));
  }
  
@@ -426,7 +415,7 @@ index 686dc7a652..cc258e4765 100644
  			`${lastError?.message ?? "endpoint unavailable"}. Runtime dir: ${daemonDir()}. ` +
  			"Run `omp --smoke-test` to verify daemon startup, or `omp ps` to inspect it.",
  	);
-@@ -731,7 +737,8 @@ class DaemonConnection implements DaemonClient {
+@@ -731,7 +747,8 @@ class DaemonConnection implements DaemonClient {
  	 * exits is waited out, then replaced when `mode` is `start`.
  	 */
  	async #establish(token: string, mode: DialMode): Promise<Link> {
@@ -436,7 +425,7 @@ index 686dc7a652..cc258e4765 100644
  		let launchCheckedAt: number | undefined;
  		let lastError: Error | undefined;
  		for (;;) {
-@@ -751,7 +758,8 @@ class DaemonConnection implements DaemonClient {
+@@ -751,7 +768,8 @@ class DaemonConnection implements DaemonClient {
  					}
  					launchCheckedAt = Date.now();
  					// The daemon keeps its pid across a re-exec and comes back on the same endpoint.
@@ -446,7 +435,7 @@ index 686dc7a652..cc258e4765 100644
  				}
  			}
  			if (conn) {
-@@ -764,7 +772,7 @@ class DaemonConnection implements DaemonClient {
+@@ -764,7 +782,7 @@ class DaemonConnection implements DaemonClient {
  					launchCheckedAt = undefined;
  				}
  			}
@@ -455,7 +444,7 @@ index 686dc7a652..cc258e4765 100644
  			await Bun.sleep(DIAL_RETRY_MS);
  		}
  	}
-@@ -1118,6 +1126,8 @@ let cancelExitCleanup: (() => void) | undefined;
+@@ -1118,6 +1136,8 @@ let cancelExitCleanup: (() => void) | undefined;
   * `startup-only` returns a temporary connection that the caller must close.
   */
  export function daemonClient(mode?: "startup-only"): Promise<DaemonClient> {
@@ -464,7 +453,7 @@ index 686dc7a652..cc258e4765 100644
  	const startupOnly = mode === "startup-only";
  	if (!startupOnly && shared) return shared;
  	const client = new DaemonConnection({ spawn: true, upgrade: true, reconnect: !startupOnly });
-@@ -1289,14 +1299,16 @@ export async function probeDaemon(): Promise<DaemonClient | undefined> {
+@@ -1289,14 +1309,21 @@ export async function probeDaemon(): Promise<DaemonClient | undefined> {
  	}
  }
  
@@ -472,7 +461,12 @@ index 686dc7a652..cc258e4765 100644
 +/** How long smoke-test cleanup allows the owned daemon to shut down gracefully. */
  const SMOKE_DAEMON_EXIT_MS = 10_000;
 +let smokeDaemon:
-+	| { root: string; client: DaemonConnection; child: Subprocess<"ignore", "ignore", "inherit"> | undefined; pid: number }
++	| {
++			root: string;
++			client: DaemonConnection;
++			child: Subprocess<"ignore", "ignore", "inherit"> | undefined;
++			pid: number;
++	  }
 +	| undefined;
  
  /**
@@ -486,7 +480,7 @@ index 686dc7a652..cc258e4765 100644
   */
  export async function isolateDaemonForSmokeTest(): Promise<() => Promise<void>> {
  	const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-daemon-smoke-"));
-@@ -1305,32 +1317,94 @@ export async function isolateDaemonForSmokeTest(): Promise<() => Promise<void>>
+@@ -1305,32 +1332,94 @@ export async function isolateDaemonForSmokeTest(): Promise<() => Promise<void>>
  	await closeDaemonClient();
  	process.env[DAEMON_DIR_ENV] = root;
  	delete process.env[DAEMON_TCP_ENV];
@@ -602,7 +596,7 @@ index 686dc7a652..cc258e4765 100644
  }
  
  /**
-@@ -1338,7 +1412,8 @@ export async function isolateDaemonForSmokeTest(): Promise<() => Promise<void>>
+@@ -1338,7 +1427,8 @@ export async function isolateDaemonForSmokeTest(): Promise<() => Promise<void>>
   * ping it (distribution smoke test). Run under {@link isolateDaemonForSmokeTest}.
   */
  export async function smokeTestDaemon(): Promise<void> {
@@ -612,11 +606,12 @@ index 686dc7a652..cc258e4765 100644
  	try {
  		await client.connect();
  		const ping = await client.request({ op: "ping" });
-@@ -1348,7 +1423,16 @@ export async function smokeTestDaemon(): Promise<void> {
+@@ -1348,7 +1438,17 @@ export async function smokeTestDaemon(): Promise<void> {
  		if (ping.build !== daemonBuildId()) {
  			throw new Error(`daemon build ${ping.build} is not this build ${daemonBuildId()}`);
  		}
-+		const childExited = smoke?.child !== undefined && (smoke.child.exitCode !== null || smoke.child.signalCode !== null);
++		const childExited =
++			smoke?.child !== undefined && (smoke.child.exitCode !== null || smoke.child.signalCode !== null);
 +		if (smoke && (childExited || ping.pid !== smoke.pid)) {
 +			throw new Error(
 +				runtimeText(
