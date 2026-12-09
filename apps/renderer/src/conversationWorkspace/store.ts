@@ -59,6 +59,8 @@ export class ConversationWorkspaceStore {
   private actions = new Map<string, ConversationAction>();
   private pendingDock = new Map<string, DockTarget>();
   private closedDocuments = new Set<string>();
+  /** 当前视窗被另一个文档占用后，每个环境最近一次“被换下去”的文档；环境切换靠它换回来。 */
+  private evicted = new Map<string | null, string>();
   private metadata = initial();
   private state: ConversationWorkspaceLayout;
   private listeners = new Set<() => void>();
@@ -314,6 +316,21 @@ export class ConversationWorkspaceStore {
     this.dockPanel(view.id, target);
   }
   focus(id: string) { this.activate(id); globalThis.window?.dispatchEvent(new CustomEvent("omp:conversation-focus", { detail: id })); }
+  /** Bring the most recently used conversation of an execution target forward; false when none exists. */
+  focusTarget(targetId: string | null): boolean {
+    const view = this.recentViews().find(candidate => this.documentFor(candidate.id)?.ref.targetId === targetId);
+    if (view) {
+      this.focus(view.id);
+      return true;
+    }
+    // 该环境的文档可能只是被另一个环境挤出了当前视窗；换回来复用同一文档，
+    // 这样文档 id、草稿和面板记忆都保持不变。
+    const evictedId = this.evicted.get(targetId);
+    const document = evictedId === undefined ? undefined : this.metadata.documents.find(doc => doc.id === evictedId);
+    if (!document || this.closedDocuments.has(document.id)) return false;
+    this.open(document.ref, this.isWindowed() ? "float" : "current", undefined, document.title);
+    return true;
+  }
   isWindowed() { return this.manager.getSnapshot().records.some(record => record.placement !== "main"); }
   /** The main area holds no conversation: every conversation is in a window. Tool windows do not count. */
   allWindowed = () => this.state.views.length > 0 && !this.state.views.some(view => view.placement === "main");
@@ -377,6 +394,7 @@ export class ConversationWorkspaceStore {
       this.closedDocuments.delete(document.id);
       const existing = this.state.views.find(view => view.documentId === document.id);
       if (existing) {
+        if (this.evicted.get(document.ref.targetId) === document.id) this.evicted.delete(document.ref.targetId);
         if (title !== undefined) this.manager.patch(existing.id, { title: document.title });
         if (placement === "float" && existing.placement === "main") this.float(existing.id, rect);
         this.focus(existing.id);
@@ -386,6 +404,8 @@ export class ConversationWorkspaceStore {
       // A minimized view is not "current": reusing it would swap out a conversation the user only put away.
       const current = this.state.views.find(view => view.id === this.state.activeViewId && !view.minimized);
       if (placement === "current" && current) {
+        const previous = this.documentFor(current.id);
+        if (previous && previous.id !== document.id) this.evicted.set(previous.ref.targetId, previous.id);
         this.manager.patch(current.id, { content: { kind: "conversation", documentId: document.id }, title: document.title, minimized: false });
         this.activate(current.id);
         this.publish();

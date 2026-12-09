@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.17** adds a Project Repositories panel that scans every Git repository under a project along with its branch, upstream sync and changes, and fixes "update state is corrupted" after moving to the fork release feed. Bundled Runtime: `19.2.1-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.17)
+> **0.2.18** adds an environment switcher to the sidebar so you can move between this computer and saved SSH / WSL / container targets, returning to each environment's previous conversation and draft; the bundled Runtime moves to OMP 19.4.9. Bundled Runtime: `19.4.9-studio.1`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.18)
 
 <table>
 <tr>

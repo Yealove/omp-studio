@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.17** 新增「项目仓库」面板，扫描项目下所有 Git 仓库并查看各自分支、上游同步与改动；修复迁移到 Fork 发布后「检查更新」报「更新状态损坏」的问题。内置 Runtime 为 `19.2.1-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.17)
+> **0.2.18** 左侧栏新增环境切换条，可直接在「此计算机」与已保存的 SSH / WSL / 容器之间切换，并回到该环境原来的对话与草稿；内置 Runtime 升级到 OMP 19.4.9（`19.4.9-studio.1`）。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.18)
 
 <table>
 <tr>

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-09
+
+### Added
+
+- 左侧栏新增环境切换条：直接查看当前执行位置并在「此计算机」与已保存的 SSH / WSL / 容器之间切换；已有该环境的对话会回到原来的窗口与草稿，没有则在该环境新开对话，未连接时先连接。远程环境下不再只能通过新对话的输入框上方切换。
+- Add an environment switcher to the sidebar: see the current execution target and switch between this computer and saved SSH / WSL / container targets. An environment that already has a conversation returns to its previous window and draft; otherwise a new conversation opens there, connecting first when needed. Switching no longer requires the new-conversation context strip above the composer.
+
 ### Changed
 
 - 内置 Runtime 上游升级到 OMP 19.4.9（`67e3ac1`），Studio patchset 从 `19.2.1-studio.17` 切到 `19.4.9-studio.1`；同步新的模板引擎、并发工具调用、会话队列、MCP、Provider 和原生层接口。[迁移报告](docs/migrations/omp-19.4.9.md)

@@ -30,6 +30,7 @@ import { avatarInitial, useOperatorProfile } from "../settings/operatorProfile";
 import { getPreviewAppUpdate, getPreviewProjects, findPreviewProject } from "../preview/fixtures";
 import { PreviewFileTree } from "../preview/surfaces";
 import { usableCapabilityManifest } from "../deck/interactionGate";
+import { EnvironmentSwitcher } from "./EnvironmentSwitcher";
 import { ThreadSpin } from "./ThreadSpin";
 import { ThreadWaitChip } from "./ThreadWaitChip";
 import { useSidebarActivity } from "./useSidebarActivity";
@@ -553,6 +554,7 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
           <span className="meta"><span className="count">{chrome.skillsEnabledCount}</span><Icon name="chevron-r" extra="sm chev" /></span>
         </button>
       </div>
+      <EnvironmentSwitcher />
       <section className="sb-section" id="sbProjects" aria-labelledby="sbProjectsTitle" style={{ ["--sb-proj-basis" as string]: hasDockCards && leftCardsExpanded ? `${projectShare.toFixed(3)}%` : "100%" }}>
         <div className="sb-section-head">
           <h2 id="sbProjectsTitle">{t("shell.projectAndChat")}</h2>

@@ -1030,6 +1030,70 @@
   flex: none;
 }
 
+/* ---------- 环境切换条：当前执行位置 + 切换菜单 ---------- */
+.sb-env {
+  position: relative;
+  padding: 0 var(--sp-10) var(--sp-4);
+  flex: none;
+}
+.sb-env-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--sp-10);
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-12);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.sb-env-btn:hover { background: var(--surface-hover); }
+.sb-env-btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.sb-env-btn .icon { flex: none; color: var(--text-2); }
+.sb-env-btn:hover .icon { color: var(--text); }
+.sb-env-btn .dot { flex: none; }
+.sb-env-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-env-btn .chev { color: var(--text-faint); }
+.sb-env-menu {
+  top: calc(100% + 2px);
+  left: var(--sp-10);
+  right: var(--sp-10);
+  min-width: 0;
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+}
+.sb-env-row-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.sb-env-row-icon .dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+}
+.sb-env-error {
+  padding: var(--sp-4) var(--sp-8);
+  color: var(--red);
+  font-size: var(--fs-11);
+  line-height: 1.4;
+}
+
 /* 通用 ghost row：.action-row 整行可点 */
 .sb-actions .action-row {
   display: flex;

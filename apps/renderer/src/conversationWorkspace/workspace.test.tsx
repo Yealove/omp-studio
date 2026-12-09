@@ -313,6 +313,22 @@ describe("conversation workspace", () => {
     expect(store.documentFor(created)?.ref).toMatchObject({ targetId: "ssh-b", workspaceId: "b" });
     expect(store.getSnapshot().views.find(view => view.id === created)?.placement).toBe("float");
   });
+  it("brings an environment back to the conversation it last used instead of losing it", () => {
+    const store = new ConversationWorkspaceStore(null);
+    store.open(a);
+    const remote = store.open(b);
+    expect(store.getSnapshot().views).toHaveLength(1);
+    expect(store.documentFor(remote)?.ref).toEqual(b);
+
+    expect(store.focusTarget(null)).toBe(true);
+    expect(store.documentFor(store.getSnapshot().activeViewId!)?.ref).toEqual(a);
+    expect(store.getSnapshot().views).toHaveLength(1);
+
+    expect(store.focusTarget("ssh-b")).toBe(true);
+    expect(store.documentFor(store.getSnapshot().activeViewId!)?.ref).toEqual(b);
+
+    expect(store.focusTarget("ssh-missing")).toBe(false);
+  });
   it("commits directory session switches and title updates in a single store notification", () => {
     const store = new ConversationWorkspaceStore(null);
     store.open(a, "current", undefined, "First chat");
