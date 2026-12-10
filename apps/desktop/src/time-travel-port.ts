@@ -21,10 +21,22 @@ export function createTimeTravelPort(options: {
     cleanup: (scope) => service.cleanup(scope),
     updateSettings: (input) => service.updateSettings(input),
     timeline: async (input) => {
-      const [archive, snapshots] = await Promise.all([
-        options.reader().readTimeTravel(input),
-        service.list(options.workspace(), input.sessionId),
-      ]);
+      const snapshots = await service.list(
+        options.workspace(),
+        input.sessionId,
+      );
+      const archive = await options.reader().readTimeTravel({
+        ...input,
+        ...(snapshots.length
+          ? {
+              requests: snapshots.map((row) => ({
+                id: row.id,
+                leafId: row.leafId,
+                phase: row.phase,
+              })),
+            }
+          : {}),
+      });
       const ancestors = new Set(archive.ancestors);
       return {
         sessionId: input.sessionId,
@@ -39,14 +51,18 @@ export function createTimeTravelPort(options: {
               row.leafId === null ||
               ancestors.has(row.leafId),
           )
-          .map((row) => ({
-            id: row.id,
-            leafId: row.leafId,
-            phase: row.phase,
-            createdAt: row.createdAt,
-            fileCount: row.fileCount,
-            ...(row.changes ? { changes: row.changes } : {}),
-          })),
+          .map((row) => {
+            const requestText = archive.requests?.[row.id];
+            return {
+              id: row.id,
+              leafId: row.leafId,
+              phase: row.phase,
+              createdAt: row.createdAt,
+              fileCount: row.fileCount,
+              ...(requestText ? { requestText } : {}),
+              ...(row.changes ? { changes: row.changes } : {}),
+            };
+          }),
         ...(archive.olderCursor ? { olderCursor: archive.olderCursor } : {}),
       };
     },

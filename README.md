@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.24** 托盘新增「重新载入页面」，白屏时不必重启即可恢复；时间旅行检查点显示所属请求文本。内置 Runtime 仍为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.24)
+> **0.2.25** 侧栏环境保持手动顺序，其他环境同样显示运行中的会话与「展开 +N」；时间旅行请求文本改由 Host 按整条分支解析。内置 Runtime 仍为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.25)
 
 <table>
 <tr>

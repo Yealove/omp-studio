@@ -12,6 +12,8 @@ export interface TimeTravelPoint {
   readonly phase: "before" | "after" | "restore-backup";
   readonly createdAt: string;
   readonly fileCount: number;
+  /** Text of the request that opened (before) or closed (after) this turn, when resolvable. */
+  readonly requestText?: string;
   readonly changes?: {
     readonly added: number;
     readonly modified: number;

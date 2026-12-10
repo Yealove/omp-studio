@@ -1128,6 +1128,7 @@
   pointer-events: none;
 }
 .sb-scroll.has-env-groups .sb-env-group { margin-top: var(--sp-8); }
+.sb-scroll.has-env-groups > .sb-env-group:first-child { margin-top: 0; }
 .sb-env-group-head {
   display: flex;
   align-items: center;

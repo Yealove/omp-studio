@@ -99,6 +99,22 @@ export function applyStoredOrder<T>(
   });
 }
 
+/**
+ * Peers around the active environment, so a renderer can keep the arranged
+ * order and tag the active one instead of rendering it first.
+ */
+export function splitEnvironmentOrder<T>(
+  environments: ReadonlyArray<T>,
+  activeKey: string,
+  keyOf: (environment: T) => string,
+): { before: ReadonlyArray<T>; after: ReadonlyArray<T> } {
+  const index = environments.findIndex(environment => keyOf(environment) === activeKey);
+  return {
+    before: index > 0 ? environments.slice(0, index) : [],
+    after: index >= 0 ? environments.slice(index + 1) : [...environments],
+  };
+}
+
 /** Move `from` next to `to` in a visible id list; unknown ids leave the list unchanged. */
 export function moveVisibleId(
   visible: ReadonlyArray<string>,

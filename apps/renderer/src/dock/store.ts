@@ -52,6 +52,8 @@ function defaultPreferences(): DockPreferences {
 type LayoutHistoryEntry = { layout: DockLayout; conversation: WorkbenchWindow | undefined };
 type History = { undo: LayoutHistoryEntry[]; redo: LayoutHistoryEntry[] };
 type Recent = { scopeKey: string; layout: DockLayout };
+/** Sidebar Explorer is one preference for every environment, not part of a session layout. */
+type ExplorerPreference = { collapsed: boolean; ratio: number };
 type StoreState = {
   pins: DockFloat[];
   preferences: DockPreferences;
@@ -61,10 +63,19 @@ type StoreState = {
   recent: Map<string, Recent>;
   histories: Map<string, History>;
   drafts: Map<string, string>;
+  explorer: ExplorerPreference;
 };
 
 function emptyState(): StoreState {
-  return { pins: [], preferences: defaultPreferences(), presets: builtInPresets(), layouts: new Map(), saved: new Map(), recent: new Map(), histories: new Map(), drafts: new Map() };
+  return { pins: [], preferences: defaultPreferences(), presets: builtInPresets(), layouts: new Map(), saved: new Map(), recent: new Map(), histories: new Map(), drafts: new Map(), explorer: { collapsed: false, ratio: 0.46 } };
+}
+
+function explorerPreference(value: unknown): ExplorerPreference {
+  const raw = object(value);
+  return {
+    collapsed: typeof raw.collapsed === "boolean" ? raw.collapsed : false,
+    ratio: typeof raw.ratio === "number" && Number.isFinite(raw.ratio) ? Math.min(0.85, Math.max(0.15, raw.ratio)) : 0.46,
+  };
 }
 
 function centeredFocusRect(): DockRect {
@@ -183,12 +194,14 @@ export class DockStore {
       this.scope = { ...(scope ?? owner.scope) };
       this.preview = preview;
       if (!this.state.layouts.has(scopeKey(this.scope))) this.state.layouts.set(scopeKey(this.scope), this.startingLayout(this.scope, !!this.scope.draft));
+      this.state.layouts.set(scopeKey(this.scope), this.withExplorer(this.state.layouts.get(scopeKey(this.scope))!));
       this.snapshot = this.makeSnapshot();
       return;
     }
     this.storage = storage === undefined ? browserStorage() : storage;
     this.real = emptyState();
     const stored = object(read(this.storage, STORAGE_KEY));
+    this.real.explorer = explorerPreference(stored.explorer);
     this.real.pins = readPins(stored.pins);
     if (stored.version === 1) {
       const ids = new Set(this.real.presets.map(preset => preset.id));
@@ -220,8 +233,9 @@ export class DockStore {
     }
     this.demo = emptyState();
     this.demo.preferences = { ...this.real.preferences, projectDefaults: { ...this.real.preferences.projectDefaults } };
+    this.demo.explorer = { ...this.real.explorer };
     this.demo.presets = this.real.presets.map(preset => ({ ...preset, layout: cloneLayout(preset.layout) }));
-    this.real.layouts.set(scopeKey(this.scope), createDefaultLayout());
+    this.real.layouts.set(scopeKey(this.scope), this.withExplorer(createDefaultLayout()));
     this.snapshot = this.makeSnapshot();
   }
 
@@ -431,6 +445,7 @@ export class DockStore {
       version: 1, migrated: true,
       pins: this.real.pins,
       preferences: this.real.preferences,
+      explorer: this.real.explorer,
       presets: this.real.presets.filter(preset => !preset.builtin),
       sessions: Object.fromEntries(this.real.saved),
       recent: degraded ? {} : Object.fromEntries(this.real.recent),
@@ -493,6 +508,9 @@ export class DockStore {
 
   private save(scope: DockScope, layout: DockLayout): void {
     const state = this.state;
+    if (layout.left.panels.includes("files")) {
+      state.explorer = { collapsed: layout.cards.files.collapsed, ratio: layout.left.ratio };
+    }
     const key = scopeKey(scope);
     state.layouts.set(key, layout);
     if (!scope.draft || Object.keys(layout.cards).some(isConversationPanelId)) {
@@ -705,6 +723,18 @@ export class DockStore {
     this.queue(); this.publish();
   }
 
+  /** One sidebar Explorer fold/split applies to every scope's layout. */
+  private withExplorer(layout: DockLayout): DockLayout {
+    if (!layout.left.panels.includes("files")) return layout;
+    const { collapsed, ratio } = this.state.explorer;
+    if (layout.cards.files.collapsed === collapsed && layout.left.ratio === ratio) return layout;
+    return {
+      ...layout,
+      left: { ...layout.left, ratio },
+      cards: { ...layout.cards, files: { ...layout.cards.files, collapsed } },
+    };
+  }
+
   private startingLayout(scope: DockScope, inherit = false): DockLayout {
     if (inherit && this.state.preferences.inherit) {
       const recent = this.state.recent.get(dockProjectKey(scope));
@@ -729,6 +759,7 @@ export class DockStore {
     this.scope = { ...scope };
     if (this.owner && !scope.draft) this.state.pins = this.state.pins.map(group => group.pin && !group.pin.owner ? { ...group, pin: { ...group.pin, owner: key } } : group);
     if (!this.state.layouts.has(key) || (!scope.draft && !this.state.saved.has(key))) this.state.layouts.set(key, this.startingLayout(scope, !!scope.draft));
+    this.state.layouts.set(key, this.withExplorer(this.state.layouts.get(key)!));
     this.flush();
     this.publish();
   }

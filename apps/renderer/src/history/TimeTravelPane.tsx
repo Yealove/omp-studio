@@ -107,11 +107,13 @@ export function TimeTravelPane({
   );
 
   /**
-   * Checkpoints store only the branch leaf, so recover the request text from
-   * the loaded events: a "before" point is the parent of the next user
-   * message; an "after" point sits on that turn's last message.
+   * Hosts resolve request text for every checkpoint against the full branch.
+   * Fall back to the loaded events for preview data and older Hosts: a
+   * "before" point is the parent of the next user message; an "after" point
+   * sits on that turn's last message.
    */
   const requestText = (point: TimeTravelPoint): string | undefined => {
+    if (point.requestText) return point.requestText;
     const events = timeline?.events ?? [];
     if (point.phase === "before") {
       const next = events.find(
@@ -123,28 +125,20 @@ export function TimeTravelPane({
     } else if (point.phase === "after") {
       let event = point.leafId ? eventsById.get(point.leafId) : undefined;
       for (let depth = 0; event && depth < events.length; depth += 1) {
-        if (event.kind === "user" && event.detail) return event.detail;
+        if (event.kind === "user") return event.detail || undefined;
         event = event.parentId ? eventsById.get(event.parentId) : undefined;
       }
     }
     if (point.phase === "before") {
-      const oldest = events[0]?.createdAt;
-      if (oldest !== undefined && point.createdAt < oldest) return undefined;
-      return events.find(
-        (event) =>
-          event.kind === "user" &&
-          event.detail.length > 0 &&
-          event.createdAt >= point.createdAt,
-      )?.detail;
+      // The request's own timestamp can precede the snapshot, so time is not a
+      // safe fallback here; an unloaded parent means no label rather than a
+      // neighboring turn's request.
+      return undefined;
     }
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index]!;
-      if (
-        event.kind === "user" &&
-        event.detail.length > 0 &&
-        event.createdAt <= point.createdAt
-      )
-        return event.detail;
+      if (event.createdAt > point.createdAt) continue;
+      if (event.kind === "user") return event.detail || undefined;
     }
     return undefined;
   };

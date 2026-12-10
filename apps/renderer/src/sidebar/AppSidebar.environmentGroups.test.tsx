@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import type { WorkspaceId } from "@omp-studio/client-contract";
+import type { ClientBootstrap, ClientEvent, EventCursor, SessionId, WorkspaceId } from "@omp-studio/client-contract";
+import { contractFixtures } from "@omp-studio/testkit";
 import type { RemoteApi } from "../../../desktop/src/remote/shared";
 import { AppSidebar } from "../App";
 import { DockProvider } from "../dock/DockContext";
@@ -74,7 +75,7 @@ it("groups projects under each connected environment and loads peer threads", as
 
   expect(await screen.findByText("WSL · Ubuntu-26.04")).toBeTruthy();
   expect([...document.querySelectorAll(".sb-env-group-head")].some(node => node.textContent?.includes("此计算机"))).toBe(true);
-  const project = await screen.findByRole("button", { name: "remote-project" });
+  const project = (await screen.findByText("remote-project")).closest("button")!;
   fireEvent.click(project);
   expect(await screen.findByRole("button", { name: "Remote chat" })).toBeTruthy();
 });
@@ -113,4 +114,74 @@ it("lists saved environments with a red dot when disconnected and does not query
   expect(online.querySelector(".dot.green")).toBeTruthy();
   expect(await screen.findByText("未连接，连接后可查看项目")).toBeTruthy();
   expect(remote.query).not.toHaveBeenCalledWith("ssh", expect.anything(), expect.anything());
+});
+
+it("marks a running session in a peer environment like the active one", async () => {
+  const remoteWorkspaceId = "remote-ws" as WorkspaceId;
+  const remoteSessionId = "remote-session" as SessionId;
+  const base = structuredClone(contractFixtures.bootstrap);
+  const residents = (phase: "idle" | "running") => ({
+    ...base.residents!,
+    residents: [{ ...base.residents!.residents[0]!, sessionId: remoteSessionId, workspaceId: remoteWorkspaceId, phase }],
+  });
+  const bootstrap: ClientBootstrap = { ...base, cursor: "41" as EventCursor, residents: residents("idle") };
+  type EventListener = (value: { id: string; generation: number; contextId?: string; event: ClientEvent }) => void;
+  const listeners = new Set<EventListener>();
+  const remote = {
+    list: vi.fn(async () => ({
+      profiles: [{ id: "wsl", name: "Ubuntu-26.04", host: "", platform: "linux", kind: "wsl" }],
+      statuses: [{ id: "wsl", state: "connected", generation: 1 }],
+      activeId: null,
+    })),
+    onChanged: () => () => {},
+    onEvent: (listener: EventListener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    select: vi.fn(async () => {}),
+    bootstrap: vi.fn(async () => structuredClone(bootstrap)),
+    connect: vi.fn(),
+    save: vi.fn(),
+    disconnect: vi.fn(),
+    query: vi.fn(async (_id: string, request: { queryName: string }) => ({ ok: true, result: request.queryName === "projects.list"
+      ? { workspaces: [{ workspaceId: remoteWorkspaceId, name: "remote-project", lastOpenedAt: "2026-08-25T00:00:00.000Z" }], activeWorkspaceId: remoteWorkspaceId }
+      : {
+        entries: [{
+          historyId: "h-remote",
+          threadId: "t-remote",
+          environmentId: "env-remote",
+          sessionId: remoteSessionId,
+          title: "Remote chat",
+          startedAt: "2026-08-25T00:00:00.000Z",
+          lastActiveAt: "2026-08-25T00:00:00.000Z",
+          messageCount: 2,
+          status: "active",
+        }],
+        total: 1,
+      } })),
+    command: vi.fn(),
+  } as unknown as RemoteApi;
+  globalThis.ompStudioRemote = remote;
+
+  render(<I18nProvider forcedLanguage="zh"><PreviewModeProvider><DockProvider definitions={WORKBENCH_PANELS}>
+    <ExecutionTargets client={localClient}>
+      {() => <AppSidebar state={state()} chrome={chrome()} client={localClient} onRoute={() => undefined} onOpenAppUpdateDialog={() => undefined} />}
+    </ExecutionTargets>
+  </DockProvider></PreviewModeProvider></I18nProvider>);
+
+  const project = (await screen.findByText("remote-project")).closest("button")!;
+  fireEvent.click(project);
+  const row = await screen.findByRole("button", { name: "Remote chat" });
+  expect(row.querySelector(".t-spin")).toBeNull();
+  // The peer target's own event stream carries the live phase change.
+  act(() => {
+    for (const listener of listeners) listener({ id: "wsl", generation: 1, event: {
+      authorityEpoch: base.authority.authorityEpoch,
+      stateVersion: base.stateVersion,
+      cursor: "42",
+      occurredAt: "2026-08-25T00:00:06.000Z",
+      kind: "residents.changed",
+      residents: residents("running"),
+    } as unknown as ClientEvent });
+  });
+  await waitFor(() => expect(row.querySelector(".t-spin")).toBeTruthy());
+  expect(row.querySelector(".t-meta")).toBeNull();
+  expect(project.querySelector(".project-flags .chip.green")?.textContent).toBe("1");
 });

@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.24** adds "Reload Page" to the tray so a blank window can be recovered without restarting, and shows the request text on time-travel checkpoint cards. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.24)
+> **0.2.25** keeps sidebar environments in their arranged order, shows running conversations and "Show more +N" under every environment, and resolves time-travel request text on the Host across the whole branch. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.25)
 
 <table>
 <tr>

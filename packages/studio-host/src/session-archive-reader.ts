@@ -96,7 +96,15 @@ export interface SessionTimeTravelRead {
   readonly ancestors: readonly string[];
   readonly branches: readonly { readonly leafId: string; readonly createdAt: string; readonly current: boolean }[];
   readonly events: readonly { readonly id: string; readonly parentId: string | null; readonly createdAt: string; readonly kind: "user" | "assistant" | "tool" | "compaction" | "system"; readonly title: string; readonly detail: string }[];
+  /** Request text per checkpoint id, resolved against the whole branch, not just the loaded page. */
+  readonly requests?: Readonly<Record<string, string>>;
   readonly olderCursor?: string;
+}
+
+export interface SessionTimeTravelRequestQuery {
+  readonly id: string;
+  readonly leafId: string | null;
+  readonly phase: "before" | "after" | "restore-backup";
 }
 
 /**
@@ -394,7 +402,7 @@ export class StudioSessionArchiveReader {
     return page;
   }
 
-  async readTimeTravel(input: { readonly sessionId: string; readonly branchLeafId?: string; readonly cursor?: string }): Promise<SessionTimeTravelRead> {
+  async readTimeTravel(input: { readonly sessionId: string; readonly branchLeafId?: string; readonly cursor?: string; readonly requests?: readonly SessionTimeTravelRequestQuery[] }): Promise<SessionTimeTravelRead> {
     const file = await this.#locate(input.sessionId);
     await this.#assertParentWorkspace(file, input.sessionId);
     const snapshot = await this.#readSnapshot(file, input.sessionId, { requireCwd: true });
@@ -441,6 +449,9 @@ export class StudioSessionArchiveReader {
       return [{ ...base, kind, title: calls || (kind === "user" ? "User" : kind === "assistant" ? "Assistant" : "System"), detail: text }];
     });
     const boundary = page[0]?.id;
+    const requests = input.requests?.length
+      ? resolveTimeTravelRequests(branch, input.requests)
+      : undefined;
     return {
       sessionId: snapshot.sessionId as SessionId,
       activeLeafId: snapshot.branchLeafId,
@@ -448,6 +459,7 @@ export class StudioSessionArchiveReader {
       ancestors: branch.map(entry => entry.id),
       branches,
       events,
+      ...(requests ? { requests } : {}),
       ...(start > 0 && boundary ? { olderCursor: this.#encodeCursor({ sessionId: snapshot.sessionId, transcriptRevision: snapshot.transcriptRevision, branchLeafId: selectedLeafId ?? "", boundary }) } : {}),
     };
   }
@@ -1601,6 +1613,62 @@ function publicArchiveConversationRole(
     return message.customType === "advisor" ? "advisor" : "extension";
   }
   return undefined;
+}
+
+/** Tooltip-sized request text: enough for real prompts without shipping whole transcripts. */
+const TIME_TRAVEL_REQUEST_MAX_CHARS = 2_000;
+
+function timeTravelUserText(entry: ArchiveEntry): { readonly user: boolean; readonly text?: string } {
+  const projected = projectEntry(entry);
+  if (!projected || projected.kind !== "message" || projected.role !== "user") return { user: false };
+  const text = projected.content
+    .filter(block => block.type === "text")
+    .map(block => block.text)
+    .join("\n")
+    .trim();
+  return text ? { user: true, text: text.slice(0, TIME_TRAVEL_REQUEST_MAX_CHARS) } : { user: true };
+}
+
+/** A `before` checkpoint precedes its turn's user message; `after`/backup follow one. */
+function resolveTimeTravelRequests(
+  branch: readonly ArchiveEntry[],
+  points: readonly SessionTimeTravelRequestQuery[],
+): Record<string, string> | undefined {
+  const indexes = new Map(branch.map((entry, index) => [entry.id, index]));
+  const inspected = new Map<string, { readonly user: boolean; readonly text?: string }>();
+  const inspect = (entry: ArchiveEntry) => {
+    let value = inspected.get(entry.id);
+    if (value === undefined) {
+      value = timeTravelUserText(entry);
+      inspected.set(entry.id, value);
+    }
+    return value;
+  };
+  let resolved: Record<string, string> | undefined;
+  for (const point of points) {
+    const index = point.leafId === null ? undefined : indexes.get(point.leafId);
+    if (point.leafId !== null && index === undefined) continue;
+    let text: string | undefined;
+    if (point.phase === "before") {
+      for (let cursor = (index ?? -1) + 1; cursor < branch.length; cursor += 1) {
+        const found = inspect(branch[cursor]!);
+        if (found.user) {
+          text = found.text;
+          break;
+        }
+      }
+    } else {
+      for (let cursor = index ?? branch.length - 1; cursor >= 0; cursor -= 1) {
+        const found = inspect(branch[cursor]!);
+        if (found.user) {
+          text = found.text;
+          break;
+        }
+      }
+    }
+    if (text) (resolved ??= {})[point.id] = text;
+  }
+  return resolved;
 }
 
 function projectEntry(entry: ArchiveEntry): ConversationItem | undefined {

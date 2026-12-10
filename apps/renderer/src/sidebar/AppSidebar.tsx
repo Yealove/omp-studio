@@ -37,7 +37,7 @@ import { useSidebarActivity } from "./useSidebarActivity";
 import { ThreadCompletedChip } from "./ThreadCompletedChip";
 import { residentForSession, residentRowsOf, threadRunningFromLive } from "./threadRunning";
 import { sidebarProjectOrder } from "./projectOrder";
-import { environmentOrderStore, moveVisibleId, projectOrderStore, SIDEBAR_ENVIRONMENT_DRAG_TYPE, SIDEBAR_PROJECT_DRAG_TYPE, useProjectOrder } from "./orderMemory";
+import { environmentOrderStore, moveVisibleId, projectOrderStore, SIDEBAR_ENVIRONMENT_DRAG_TYPE, SIDEBAR_PROJECT_DRAG_TYPE, splitEnvironmentOrder, useProjectOrder } from "./orderMemory";
 import { isPlaceholderSessionTitle, projectHasSession, provisionalThreadForHistoryEntry, sidebarThreadTitle } from "./provisionalThread";
 import { waitKindFromLive } from "./threadWait";
 import { useGitRepository } from "../git/useGitRepository";
@@ -219,9 +219,14 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
   const targetRegistry = useOptionalExecutionTargets();
   const sidebarEnvironments = useSidebarEnvironments();
   const groupedEnvironments = !preview && sidebarEnvironments.length > 1;
+  const activeEnvironmentKey = executionTarget.id ?? "local";
+  /* The active environment keeps its arranged slot: only its head is tagged「当前」,
+     peers before/after stay in the stored order instead of the active one jumping to the top. */
+  const { before: peerEnvironmentsBefore, after: peerEnvironmentsAfter } = groupedEnvironments
+    ? splitEnvironmentOrder(sidebarEnvironments, activeEnvironmentKey, env => env.id ?? "local")
+    : { before: [] as const, after: [] as const };
   const activeEnvironmentConnected = executionTarget.id === null
     || executionTarget.inventory.statuses.find(status => status.id === executionTarget.id)?.state === "connected";
-  const peerEnvironments = groupedEnvironments ? sidebarEnvironments.filter(env => env.id !== executionTarget.id) : [];
   const [peerBusy, setPeerBusy] = useState<string | null>(null);
   const [peerError, setPeerError] = useState("");
   const runPeerAction = async (envId: string | null, action: () => Promise<void>) => {
@@ -377,6 +382,23 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
       environmentOrderStore().set(moveVisibleId(environmentIds, from, envKey, event.clientY > rect.top + rect.height / 2));
     },
   });
+  const renderPeerEnvironment = (env: SidebarEnvironment) => {
+    const key = env.id ?? "local";
+    return <div
+      className={`sb-env-group${dropEnvironmentId === key ? " is-drop-target" : ""}${dragEnvironmentId === key ? " is-dragging" : ""}`}
+      key={key}
+      {...environmentDropHandlers(key)}
+    >
+      <EnvironmentGroupHead env={env} busy={peerBusy === key} onActivate={() => activateEnvironment(env)} {...environmentDragHandlers(key)} />
+      <PeerEnvironmentProjects
+        env={env}
+        store={mdi?.store}
+        busy={peerBusy === key}
+        onNewChat={workspaceId => openPeerDocument(env.id, workspaceId, { draftId: crypto.randomUUID() })}
+        onOpenThread={(workspaceId, entry) => openPeerDocument(env.id, workspaceId, { sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, sidebarThreadTitle(entry, undefined, t("conversation.untitledSession")))}
+      />
+    </div>;
+  };
   const projectMenu = (project: SelectedProject, open: boolean, previewProject: boolean) => {
     const projectMenuId = `project:${project.id}`;
     const previewReason = marks ? t("common.unavailableInPreview") : t("common.unavailable");
@@ -680,7 +702,12 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
           if (openRowMenuId !== null) setOpenRowMenuId(null);
           if (mdi?.active) mdi.store.sidebarScrollTop = event.currentTarget.scrollTop;
         }}>
-          {groupedEnvironments ? <EnvironmentGroupHead env={{ id: executionTarget.id, kind: executionTarget.kind, name: executionTarget.name, connected: activeEnvironmentConnected }} active /> : null}
+          {peerEnvironmentsBefore.map(renderPeerEnvironment)}
+          <div
+            className={groupedEnvironments ? "sb-env-group is-active-group" : undefined}
+            {...(groupedEnvironments ? environmentDropHandlers(activeEnvironmentKey) : {})}
+          >
+          {groupedEnvironments ? <EnvironmentGroupHead env={{ id: executionTarget.id, kind: executionTarget.kind, name: executionTarget.name, connected: activeEnvironmentConnected }} active {...environmentDragHandlers(activeEnvironmentKey)} /> : null}
           {preview ? getPreviewProjects(zh).map((project) => {
             const open = chrome.previewProjectId === project.id && chrome.projectListExpanded;
             return (
@@ -1086,23 +1113,8 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
               </div>
             </div>
           )}
-          {peerEnvironments.map(env => {
-            const key = env.id ?? "local";
-            return <div
-              className={`sb-env-group${dropEnvironmentId === key ? " is-drop-target" : ""}${dragEnvironmentId === key ? " is-dragging" : ""}`}
-              key={key}
-              {...environmentDropHandlers(key)}
-            >
-              <EnvironmentGroupHead env={env} busy={peerBusy === key} onActivate={() => activateEnvironment(env)} {...environmentDragHandlers(key)} />
-              <PeerEnvironmentProjects
-                env={env}
-                store={mdi?.store}
-                busy={peerBusy === key}
-                onNewChat={workspaceId => openPeerDocument(env.id, workspaceId, { draftId: crypto.randomUUID() })}
-                onOpenThread={(workspaceId, entry) => openPeerDocument(env.id, workspaceId, { sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, sidebarThreadTitle(entry, undefined, t("conversation.untitledSession")))}
-              />
-            </div>;
-          })}
+          </div>
+          {peerEnvironmentsAfter.map(renderPeerEnvironment)}
           {groupedEnvironments && peerError ? <div className="sb-env-error" role="alert">{peerError}</div> : null}
         </div>
       </section>

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-10
+
+### Fixed
+
+- 时间旅行检查点的请求文本改由 Host 按整条分支解析：早于当前已加载事件页的检查点、以及两者之间夹着注入前置消息的回合，都能显示所属请求。
+- Time-travel checkpoint request text is now resolved by the Host across the whole branch, so checkpoints older than the loaded event page and turns with injected prelude messages still show their request.
+- 侧栏「项目与对话」的环境保持手动顺序：当前环境只在标题后显示「当前」标记，不再跳到最顶部；当前与非当前环境下的项目缩进、会话标题与项目名的对齐一致，环境本身也可拖动排序。
+- Sidebar "Projects & chats" environments keep their arranged order: the active one is tagged "Current" in place instead of jumping to the top, projects and conversation titles line up the same under every environment, and the active head is reorderable too.
+- 非当前环境的项目展开后也会显示「展开 +N」：按页加载更多会话，和当前环境的行为一致。
+- Expanded projects under a non-active environment now show the same "Show more +N" control and page in additional conversations as the active environment does.
+- 侧栏 Explorer 的折叠状态与项目/文件分割高度改为统一设置：在任意环境里折叠或拖高后，切换环境、项目都沿用同一状态，不再自动展开；会话布局里的其他面板仍按各自保存的布局恢复。
+- The sidebar Explorer fold state and projects/files split are now one shared setting: collapsing or resizing it in any environment carries over to every environment and project instead of auto-expanding, while the rest of each saved session layout still restores per session.
+- 其他环境里正在运行的会话现在也在侧栏显示运行标记：非当前环境的会话行读取各自 Runtime 的活动状态，运行中的行显示转圈并排在前面，折叠的项目标题显示运行与等待数量，无需切换环境即可看到。
+- Conversations running in other environments now show the sidebar running marker too: rows under a non-active environment read their own Runtime activity, running rows spin and sort first, and collapsed project heads show running/waiting counts without switching environments.
+
 ## [0.2.24] - 2026-12-10
 
 ### Added

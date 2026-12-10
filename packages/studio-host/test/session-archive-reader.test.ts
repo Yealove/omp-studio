@@ -148,6 +148,48 @@ test("Time Travel reads the selected branch, preserves later branches, and pages
   assert.equal(later.activeLeafId, "restore");
 });
 
+test("resolves checkpoint requests from the whole branch, not only the loaded page", async () => {
+  const lines = Array.from({ length: 130 }, (_, index) => userLine(`m-${index}`, `message ${index}`, index ? `m-${index - 1}` : null));
+  const { reader } = await fixture(lines);
+  const timeline = await reader.readTimeTravel({
+    sessionId: "session-a",
+    branchLeafId: "m-129",
+    requests: [
+      { id: "before-old", leafId: "m-50", phase: "before" },
+      { id: "after-old", leafId: "m-51", phase: "after" },
+      { id: "before-new", leafId: "m-128", phase: "before" },
+      { id: "off-branch", leafId: "m-500", phase: "before" },
+    ],
+  });
+  assert.equal(timeline.events.length, 120);
+  assert.deepEqual(timeline.requests, {
+    "before-old": "message 51",
+    "after-old": "message 51",
+    "before-new": "message 129",
+  });
+});
+
+test("checkpoint requests skip injected entries between the leaf and the user message", async () => {
+  const { reader } = await fixture([
+    userLine("u1", "first request", null),
+    `${JSON.stringify({ type: "message", id: "a1", parentId: "u1", timestamp: "2026-08-16T10:00:00.000Z", message: { role: "assistant", content: "done" } })}\n`,
+    `${JSON.stringify({ type: "custom_message", id: "notice", parentId: "a1", timestamp: "2026-08-16T10:00:00.000Z", customType: "keyword", content: "injected notice" })}\n`,
+    userLine("u2", "second request", "notice"),
+    `${JSON.stringify({ type: "message", id: "a2", parentId: "u2", timestamp: "2026-08-16T10:00:00.000Z", message: { role: "assistant", content: "done" } })}\n`,
+  ]);
+  const timeline = await reader.readTimeTravel({
+    sessionId: "session-a",
+    requests: [
+      { id: "before", leafId: "a1", phase: "before" },
+      { id: "after", leafId: "a2", phase: "after" },
+    ],
+  });
+  assert.deepEqual(timeline.requests, {
+    before: "second request",
+    after: "second request",
+  });
+});
+
 test("rejects a non-positive parsed snapshot cache budget", () => {
   assert.throws(
     () => new StudioSessionArchiveReader({ allowedCwd: "C:/workspace", snapshotCacheMaxBytes: 0 }),

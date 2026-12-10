@@ -218,6 +218,9 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [skillsEnabledCount, setSkillsEnabledCount] = useState(() => previewOn() ? countEnabledDrawerItems(createPreviewDrawerItems()) : 0);
   const [explorerOpen, setExplorerOpen] = useState(() => previewOn());
+  /** Explorer opens once for the first loaded project; later workspace reloads
+      (including an execution-target switch) must keep the user's fold choice. */
+  const explorerAutoOpened = useRef(false);
   /** Real projects may be expanded together; preview keeps its fixture selection below.
       启动时按本地记忆恢复各项目展开状态；从未写过记忆时保持旧行为（首启展开活动项目）。 */
   const sharedSidebarMemory = fileTargets.scope(executionTarget.id, "app-shell").memory;
@@ -1004,7 +1007,10 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
         current?.id === active.workspaceId && current?.name === active.name
           ? current
           : { id: active.workspaceId, name: active.name });
-      setExplorerOpen(true);
+      if (!explorerAutoOpened.current) {
+        explorerAutoOpened.current = true;
+        setExplorerOpen(true);
+      }
       if (projectExpansionRemembered) {
         /* 有本地记忆：按恢复的展开集加载各项目会话历史，不再强制展开活动项目。 */
         for (const workspace of state.model.workspaces?.workspaces ?? []) {

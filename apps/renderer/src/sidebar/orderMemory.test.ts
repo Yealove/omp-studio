@@ -9,6 +9,7 @@ import {
   projectOrderStore,
   SIDEBAR_ENVIRONMENT_DRAG_TYPE,
   SIDEBAR_PROJECT_DRAG_TYPE,
+  splitEnvironmentOrder,
 } from "./orderMemory";
 import { sidebarProjectOrder } from "./projectOrder";
 
@@ -27,6 +28,32 @@ describe("applyStoredOrder", () => {
   it("ignores ids that are not in the visible list", () => {
     const items = [{ id: "a" }, { id: "b" }];
     expect(applyStoredOrder(items, ["gone", "b"], (item) => item.id).map((item) => item.id)).toEqual(["b", "a"]);
+  });
+});
+
+describe("splitEnvironmentOrder", () => {
+  const environments = [{ id: "ssh" }, { id: "wsl" }, { id: "local" }];
+
+  it("keeps environments after the active one in their arranged order", () => {
+    expect(splitEnvironmentOrder(environments, "wsl", environment => environment.id)).toEqual({
+      before: [{ id: "ssh" }],
+      after: [{ id: "local" }],
+    });
+    expect(splitEnvironmentOrder(environments, "local", environment => environment.id)).toEqual({
+      before: [{ id: "ssh" }, { id: "wsl" }],
+      after: [],
+    });
+    expect(splitEnvironmentOrder(environments, "ssh", environment => environment.id)).toEqual({
+      before: [],
+      after: [{ id: "wsl" }, { id: "local" }],
+    });
+  });
+
+  it("leaves every environment before the active slot when it is not listed", () => {
+    expect(splitEnvironmentOrder(environments, "missing", environment => environment.id)).toEqual({
+      before: [],
+      after: environments,
+    });
   });
 });
 

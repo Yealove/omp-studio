@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type DragEvent } from "react";
 import type { SessionHistoryEntry, StudioClient, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import type { RemoteTargetKind } from "../../../desktop/src/remote/shared";
 import type { ConversationWorkspaceStore } from "../conversationWorkspace/store";
@@ -6,6 +6,7 @@ import { hostErrorMessage } from "../hostError";
 import { useI18n } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { usePreviewMode } from "../preview/PreviewContext";
+import type { ClientStateSource } from "../workbench/types";
 import { PROJECT_THREADS_INITIAL } from "../workbench/sessionSelection";
 import { useExecutionTarget, useOptionalExecutionTargets } from "../workspaces/ExecutionTargets";
 import { executionTargetLabel } from "../workspaces/remoteStatus";
@@ -14,7 +15,13 @@ import { applyStoredOrder, environmentOrderStore, moveVisibleId, projectOrderSto
 import { sidebarProjectOrder } from "./projectOrder";
 import { sidebarThreadTitle } from "./provisionalThread";
 import { relativeTime } from "./relativeTime";
+import { residentForSession, residentIsRunning, residentRowsOf } from "./threadRunning";
+import { waitKindFromResident } from "./threadWait";
+import { ThreadCompletedChip } from "./ThreadCompletedChip";
+import { ThreadSpin } from "./ThreadSpin";
+import { ThreadWaitChip } from "./ThreadWaitChip";
 import { useProjectHistories } from "./useProjectHistories";
+import { useSidebarActivity } from "./useSidebarActivity";
 
 export type SidebarEnvironment = {
   id: string | null;
@@ -69,7 +76,7 @@ export function EnvironmentGroupHead({
   busy?: boolean;
   onActivate?: () => void;
   draggable?: boolean;
-  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragStart?: (event: DragEvent<HTMLElement>) => void;
   onDragEnd?: () => void;
 }) {
   const { t } = useI18n();
@@ -80,7 +87,13 @@ export function EnvironmentGroupHead({
     {active ? <span className="sb-env-group-tag">{t("common.current")}</span> : <Icon name="chevron-r" extra="sm" />}
   </>;
   return onActivate === undefined
-    ? <div className="sb-env-group-head is-active">{body}</div>
+    ? <div
+        className="sb-env-group-head is-active"
+        title={draggable ? t("shell.dragToReorder") : undefined}
+        draggable={draggable}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+      >{body}</div>
     : <button
         type="button"
         className="sb-env-group-head is-peer"
@@ -148,6 +161,17 @@ export function PeerEnvironmentProjects({
   const [client] = useState(() => registry?.client(env.id));
   const catalogClient = client ?? MISSING_CLIENT;
   const histories = useProjectHistories({ client: catalogClient, preview: false, shared: store?.history(env.id) });
+  // Peer rows carry the same live status as the active environment. The target's
+  // client only opens its event stream after bootstrap; residents arrive on it.
+  useEffect(() => {
+    if (!client || !env.connected) return;
+    void client.bootstrap().catch(() => {});
+  }, [client, env.connected]);
+  const stateSource = client as ClientStateSource | undefined;
+  const subscribeState = useCallback((listener: () => void) => stateSource?.onState?.(listener) ?? (() => {}), [stateSource]);
+  const readState = useCallback(() => stateSource?.getState?.(), [stateSource]);
+  const clientState = useSyncExternalStore(subscribeState, readState);
+  const residentRows = residentRowsOf(clientState?.entities.residents);
   const [catalog, setCatalog] = useState<CatalogState>(() => {
     if (!env.connected) return { status: "offline" };
     const cached = store?.catalog(env.id);
@@ -170,6 +194,13 @@ export function PeerEnvironmentProjects({
     return created;
   }, [env.id, registry, targetKey]);
   const { expanded } = useSyncExternalStore(projectList.subscribe, projectList.snapshot);
+  const activity = useSidebarActivity(
+    (client ?? MISSING_CLIENT) as unknown as StudioClient,
+    residentRows,
+    histories.cache,
+    expanded,
+    false,
+  );
 
   useEffect(() => {
     if (!client) return;
@@ -190,6 +221,14 @@ export function PeerEnvironmentProjects({
   const activeWorkspaceId = catalog.status === "ready" ? catalog.model.activeWorkspaceId : undefined;
   const zh = resolvedLanguage === "zh";
   const projectIds = projects.map((workspace) => String(workspace.workspaceId));
+  // A restored expansion (localStorage) mounts without a click; fetch its rows
+  // so the running/waiting markers have somewhere to render.
+  useEffect(() => {
+    for (const workspace of projects) {
+      const key = String(workspace.workspaceId);
+      if (expanded.has(key) && histories.cache[key] === undefined) void histories.load(workspace.workspaceId, PROJECT_THREADS_INITIAL);
+    }
+  }, [catalog, expanded, histories.cache, histories.load, order]);
   const dragHandlers = (workspaceId: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -242,7 +281,26 @@ export function PeerEnvironmentProjects({
       const key = String(workspace.workspaceId);
       const open = expanded.has(key);
       const history = histories.cache[key];
-      const entries = history?.model?.entries ?? [];
+      const page = history?.model?.entries ?? [];
+      // Residents can be older than the catalog page; the activity hook resolves
+      // those rows like the active environment, so a running session is visible.
+      const entries = [
+        ...page,
+        ...activity.extra
+          .filter(row => String(row.workspaceId) === key && row.entry.sessionId && !page.some(entry => entry.sessionId === row.entry.sessionId))
+          .map(row => row.entry),
+      ];
+      const workspaceResidents = (residentRows ?? []).filter(resident => String(resident.workspaceId) === key);
+      const runningCount = workspaceResidents.filter(resident => residentIsRunning(resident)).length;
+      const waitingCount = workspaceResidents.filter(resident => resident.phase === "waiting").length;
+      const rows = entries.map(entry => {
+        const resident = residentForSession(residentRows, entry.sessionId);
+        const running = residentIsRunning(resident);
+        const wait = running ? undefined : waitKindFromResident(resident);
+        const completed = !running && wait === undefined && entry.sessionId !== undefined && activity.ended.has(entry.sessionId);
+        return { entry, running, wait, completed };
+      }).sort((a, b) => (a.running ? 0 : a.completed ? 1 : 3) - (b.running ? 0 : b.completed ? 1 : 3));
+      const total = history?.model?.total ?? 0;
       return <div className={`project peer-project${open ? " is-open" : ""}`} key={key}>
         <div
           className={`project-head-row${dragProjectId === key ? " is-dragging" : ""}${dropProjectId === key ? " is-drop-target" : ""}`}
@@ -260,6 +318,10 @@ export function PeerEnvironmentProjects({
               <span className="tw-chev"><Icon name={open ? "chevron-d" : "chevron-r"} extra="sm" /></span>
             </span>
             <span className="p-name ellipsis">{workspace.name}</span>
+            <span className="project-flags">
+              {runningCount > 0 ? <span className="chip green xs" aria-label={zh ? `运行 ${runningCount}` : `${runningCount} running`}>{runningCount}</span> : null}
+              {waitingCount > 0 ? <span className="chip amber xs" aria-label={zh ? `等待 ${waitingCount}` : `${waitingCount} waiting`}>{waitingCount}</span> : null}
+            </span>
           </button>
           <span className="p-grip" aria-hidden="true" title={t("shell.dragToReorder")}><Icon name="grip-dots" extra="sm" /></span>
           <span className="p-actions">
@@ -271,18 +333,35 @@ export function PeerEnvironmentProjects({
         {open ? <>
           {history?.status === "loading" && !entries.length ? <p className="sb-peer-note" role="status">{t("common.loading")}</p> : null}
           {history?.status === "error" ? <p className="sb-peer-note error">{history.error ?? t("history.catalogUnavailable")}</p> : null}
-          {entries.map(entry => <div className="thread-row peer-thread-row" key={entry.historyId}>
+          {rows.map(({ entry, running, wait, completed }) => {
+            const title = sidebarThreadTitle(entry, undefined, t("conversation.untitledSession"));
+            return <div className={`thread-row peer-thread-row${wait ? " has-wait" : ""}${completed ? " has-completed" : ""}`} key={entry.historyId}>
+              <button
+                type="button"
+                className="thread"
+                aria-label={title}
+                disabled={busy}
+                onClick={() => onOpenThread(workspace.workspaceId, entry)}
+              >
+                <ThreadSpin running={running} />
+                <span className="t-title"><span className="t-scroll">{title}</span></span>
+                {wait || running || completed || !entry.lastActiveAt ? null : <span className="t-meta">{relativeTime(entry.lastActiveAt, zh)}</span>}
+                {wait ? <ThreadWaitChip kind={wait} /> : completed ? <ThreadCompletedChip /> : null}
+              </button>
+            </div>;
+          })}
+          {entries.length < total ? (
             <button
               type="button"
-              className="thread"
-              aria-label={sidebarThreadTitle(entry, undefined, t("conversation.untitledSession"))}
-              disabled={busy}
-              onClick={() => onOpenThread(workspace.workspaceId, entry)}
+              className="load-more"
+              disabled={busy || history?.status === "loading"}
+              onClick={() => void histories.loadMore(workspace.workspaceId)}
             >
-              <span className="t-title"><span className="t-scroll">{sidebarThreadTitle(entry, undefined, t("conversation.untitledSession"))}</span></span>
-              {entry.lastActiveAt ? <span className="t-meta">{relativeTime(entry.lastActiveAt, zh)}</span> : null}
+              <Icon name="chevron-d" extra="sm" />
+              <span>{t("common.expand")}</span>
+              <span className="lm-count">{`+${Math.max(0, total - entries.length)}`}</span>
             </button>
-          </div>)}
+          ) : null}
           {history?.status === "ready" && !entries.length ? <p className="sb-peer-note">{t("home.noRecentSessions")}</p> : null}
         </> : null}
       </div>;

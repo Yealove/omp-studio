@@ -102,10 +102,11 @@ test("restores code in the selected session, preserves a visible backup, and rep
   assert.equal(prepared, 0);
   assert.equal(navigations, 0);
   assert.equal(await readFile(join(workspace, "file"), "utf8"), "old");
-  assert.ok(
-    (await port.timeline({ sessionId, branchLeafId: "first" })).points.some(
-      (point) => point.id === code.backupId,
-    ),
+  const timeline = await port.timeline({ sessionId, branchLeafId: "first" });
+  assert.ok(timeline.points.some((point) => point.id === code.backupId));
+  assert.equal(
+    timeline.points.find((point) => point.id === checkpoint.id)?.requestText,
+    "first request",
   );
   await writeFile(join(workspace, "file"), "edited again");
   failNavigation = true;

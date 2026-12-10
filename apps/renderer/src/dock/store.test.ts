@@ -158,6 +158,26 @@ describe("dock persistence and session scope", () => {
     expect(reloaded.getSnapshot().canUndo).toBe(false);
   });
 
+  it("applies one sidebar explorer fold and split to every environment", () => {
+    const { store, storage } = setup();
+    store.dispatch({ type: "card", panel: "files", collapsed: true });
+    store.dispatch({ type: "resize", region: "left", ratio: 0.31 });
+    store.flush();
+    store.switchScope(c, false);
+    expect(layout(store).cards.files.collapsed).toBe(true);
+    expect(layout(store).left.ratio).toBe(0.31);
+    // Reopening it in another environment is a global change too.
+    store.dispatch({ type: "card", panel: "files", collapsed: false });
+    store.switchScope(a, false);
+    expect(layout(store).cards.files.collapsed).toBe(false);
+    expect(layout(store).left.ratio).toBe(0.31);
+    store.flush();
+    const reloaded = new DockStore(storage);
+    reloaded.switchScope(c, false);
+    expect(layout(reloaded).cards.files.collapsed).toBe(false);
+    expect(layout(reloaded).left.ratio).toBe(0.31);
+  });
+
   it("does not write or notify for cancelled, unchanged or forbidden edits", () => {
     const { store, storage } = setup();
     let notifications = 0;
@@ -619,7 +639,7 @@ describe("dock storage failures", () => {
     openGit(store);
     const savedB = layout(store);
     store.switchScope(c, false);
-    store.dispatch({ type: "card", panel: "files", collapsed: true, height: 320 });
+    store.dispatch({ type: "move", panels: ["browser"], target: { region: "right" } });
     const presetId = store.savePreset("Review");
     store.updatePreferences({ projectDefaults: { [dockProjectKey(a)]: presetId } });
     const savedC = layout(store);

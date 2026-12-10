@@ -246,6 +246,14 @@ it("labels each checkpoint with its request text and keeps the full text on hove
               createdAt: "2026-11-09T09:09:00Z",
               fileCount: 3,
             },
+            {
+              id: "p-host",
+              leafId: null,
+              phase: "after" as const,
+              createdAt: "2026-11-09T09:07:00Z",
+              fileCount: 1,
+              requestText: "Host 解析的请求",
+            },
           ],
         }
       : {},
@@ -270,4 +278,6 @@ it("labels each checkpoint with its request text and keeps the full text on hove
   expect(within(after).getByText(longRequest)).toBeTruthy();
   const before = await screen.findByTitle("第二个请求：修复类型错误");
   expect(within(before).getByText("第二个请求：修复类型错误")).toBeTruthy();
+  const host = await screen.findByTitle("Host 解析的请求");
+  expect(within(host).getByText("Host 解析的请求")).toBeTruthy();
 });
