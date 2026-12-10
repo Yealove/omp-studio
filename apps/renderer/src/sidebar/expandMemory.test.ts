@@ -4,6 +4,7 @@ import {
   __resetExpandMemoryForTests,
   readExplorerExpansion,
   readExpandedProjects,
+  SidebarProjectList,
   writeExplorerExpansion,
   writeExpandedProjects,
 } from "./expandMemory";
@@ -14,28 +15,56 @@ afterEach(() => {
 
 describe("readExpandedProjects", () => {
   it("reports no memory before anything was written", () => {
-    expect(readExpandedProjects()).toEqual({ restored: false });
+    expect(readExpandedProjects("local")).toEqual({ restored: false });
   });
 
-  it("round-trips expanded project ids", () => {
-    writeExpandedProjects(new Set(["ws-a", "ws-b"]));
-    const memory = readExpandedProjects();
-    expect(memory.restored).toBe(true);
-    if (memory.restored) {
-      expect([...memory.ids].sort()).toEqual(["ws-a", "ws-b"]);
-    }
+  it("round-trips expanded project ids per execution target", () => {
+    writeExpandedProjects("local", new Set(["ws-a", "ws-b"]));
+    writeExpandedProjects("ssh-1", new Set(["remote-ws"]));
+    const local = readExpandedProjects("local");
+    const remote = readExpandedProjects("ssh-1");
+    expect(local.restored && [...local.ids].sort()).toEqual(["ws-a", "ws-b"]);
+    expect(remote.restored && [...remote.ids]).toEqual(["remote-ws"]);
+    expect(readExpandedProjects("ssh-2")).toEqual({ restored: false });
   });
 
   it("treats an empty written set as valid memory (all collapsed)", () => {
-    writeExpandedProjects(new Set());
-    expect(readExpandedProjects()).toEqual({ restored: true, ids: new Set() });
+    writeExpandedProjects("local", new Set());
+    expect(readExpandedProjects("local")).toEqual({ restored: true, ids: new Set() });
+  });
+
+  it("migrates the legacy global set into the local target only", () => {
+    localStorage.setItem("omp.sidebar.expandedProjects", JSON.stringify({ expandedProjects: ["ws-a"] }));
+    expect(readExpandedProjects("local")).toEqual({ restored: true, ids: new Set(["ws-a"]) });
+    expect(readExpandedProjects("ssh-1")).toEqual({ restored: false });
+    expect(JSON.parse(localStorage.getItem("omp.sidebar.expandedProjects.v1")!)).toEqual({ local: ["ws-a"] });
   });
 
   it("falls back to no memory on corrupt payloads", () => {
-    localStorage.setItem("omp.sidebar.expandedProjects", "{not json");
-    expect(readExpandedProjects()).toEqual({ restored: false });
-    localStorage.setItem("omp.sidebar.expandedProjects", JSON.stringify({ expandedProjects: [42, "ok"] }));
-    expect(readExpandedProjects()).toEqual({ restored: false });
+    localStorage.setItem("omp.sidebar.expandedProjects.v1", "{not json");
+    expect(readExpandedProjects("local")).toEqual({ restored: false });
+    localStorage.setItem("omp.sidebar.expandedProjects.v1", JSON.stringify({ local: [42, "ok"] }));
+    expect(readExpandedProjects("local")).toEqual({ restored: false });
+  });
+});
+
+describe("SidebarProjectList", () => {
+  it("shares one remembered expansion set per target and persists user toggles", () => {
+    const first = new SidebarProjectList("local");
+    expect(first.snapshot().remembered).toBe(false);
+    first.setExpanded(() => new Set(["ws-a"]));
+    expect(first.snapshot().remembered).toBe(true);
+
+    const reopened = new SidebarProjectList("local");
+    expect(reopened.memory).toEqual({ restored: true, ids: new Set(["ws-a"]) });
+    expect(reopened.snapshot().expanded).toEqual(new Set(["ws-a"]));
+    expect(new SidebarProjectList("ssh-1").memory).toEqual({ restored: false });
+  });
+
+  it("does not write preview fixture expansion", () => {
+    const preview = new SidebarProjectList("preview", { persist: false });
+    preview.setExpanded(() => new Set(["preview-project"]));
+    expect(readExpandedProjects("preview")).toEqual({ restored: false });
   });
 });
 

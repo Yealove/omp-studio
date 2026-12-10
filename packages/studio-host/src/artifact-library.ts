@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, rename, unlink, realpath, lstat } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, rename, unlink, realpath, lstat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { ARTIFACT_KINDS, ARTIFACT_TEXT_MAX_BYTES, validateArtifactTextInput, type ArtifactTextInput, type ArtifactTextResult, type ArtifactKind, type ArtifactRecord, type ArtifactListInput, type ArtifactPage, type ArtifactStorageState } from "@omp-studio/studio-protocol";
 
@@ -265,6 +265,32 @@ export class ArtifactLibrary {
     const metadata = await lstat(path);
     if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size !== item.record.bytes) throw new Error("Artifact file is missing or changed");
     return { record: structuredClone(item.record), path };
+  }
+
+  /**
+   * Copy a catalogued payload to a user-chosen absolute destination.
+   *
+   * Runs in the process that owns the payload, so a standalone Host never hands
+   * a private path to another process. The destination is written through a
+   * sibling temporary file and renamed, so a failed copy cannot truncate an
+   * existing save.
+   */
+  async copyTo(artifactId: string, destination: string): Promise<void> {
+    if (!isAbsolute(destination)) throw new Error("Artifact destination must be absolute");
+    const item = await this.resolve(artifactId);
+    const existing = await lstat(destination).catch(error => { if (isMissing(error)) return undefined; throw error; });
+    if (existing !== undefined && !existing.isFile()) {
+      throw Object.assign(new Error("Artifact destination is not a file"), { code: "EISDIR" });
+    }
+    const temporary = destination + ".partial-" + randomUUID();
+    try {
+      await copyFile(item.path, temporary);
+      const copied = await lstat(temporary);
+      if (!copied.isFile() || copied.size !== item.record.bytes) throw new Error("Artifact copy is incomplete");
+      await rename(temporary, destination);
+    } finally {
+      await unlink(temporary).catch(() => undefined);
+    }
   }
 
   /** Main-only idempotent output promotion lookup. No payload reads or path disclosure. */

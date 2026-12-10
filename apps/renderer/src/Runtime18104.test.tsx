@@ -39,6 +39,17 @@ it("requires archive inspection before import and shows preservation of the loca
   expect(command).not.toHaveBeenCalled(); expect(query).not.toHaveBeenCalled();
 });
 
+it("imports a session from another project without a file round-trip", async () => {
+  preview(<SessionPortabilityPane client={client} visible entries={[]} />);
+  const button = await screen.findByRole("button", { name: "检查并导入" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  await screen.findByText(/本地已有同 ID 会话/);
+  fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+  await screen.findByText("已创建分支，原会话保留。");
+  expect(command).not.toHaveBeenCalled(); expect(query).not.toHaveBeenCalled();
+});
+
 it("separates compression scanning from applying the reviewed inventory", async () => {
   preview(<SessionCompressionPane client={client} visible />);
   expect(screen.queryByRole("button", { name: "压缩这些文件" })).toBeNull();

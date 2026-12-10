@@ -472,7 +472,7 @@ export type PromptTextInput = {
 /** Public semantic command inputs exposed by the Runtime control surface. */
 export type EvaluationCommandInputMap = { [K in EvaluationOperation["kind"]]: Omit<Extract<EvaluationOperation, {kind:K}>, "kind"> };
 type UpgradeInputMap = { [K in UpgradeOperation["kind"]]: Omit<Extract<UpgradeOperation, { kind: K }>, "kind" | "fallbackCwd"> };
-type WorkbenchInputMap = { [K in WorkbenchOperation["kind"]]: Omit<Extract<WorkbenchOperation, { kind: K }>, "kind" | "inputTransfers" | "targetCwd" | "executionCwd"> };
+type WorkbenchInputMap = { [K in WorkbenchOperation["kind"]]: Omit<Extract<WorkbenchOperation, { kind: K }>, "kind" | "inputTransfers" | "targetCwd" | "sourceCwd" | "executionCwd"> };
 export interface RuntimeCommandInputMap extends EvaluationCommandInputMap, UpgradeInputMap, WorkbenchInputMap, ModelServicesCommandInputMap {
   "core.prompt": PromptTextInput;
   "core.steer": PromptTextInput;
@@ -719,6 +719,8 @@ interface CoreCommandInputMap {
   "workspace.forgetUnavailable": EmptyInput;
   /** Remove one registry record; project and session files stay intact. */
   "workspace.remove": { readonly workspaceId: WorkspaceId; readonly deleteSessions?: boolean };
+  /** Rename the display label only; the folder and sessions stay unchanged. */
+  "workspace.rename": { readonly workspaceId: WorkspaceId; readonly name: string };
   /** Create an empty file inside the selected workspace. */
   "workspace.file.create": { readonly workspaceId: WorkspaceId; readonly path: string };
   "workspace.file.writeText": import("./files.js").WorkspaceFileWrite;
@@ -877,6 +879,7 @@ interface CoreCommandResultMap {
   "workspace.pick": WorkspaceListReadModel;
   "workspace.forgetUnavailable": WorkspaceListReadModel;
   "workspace.remove": WorkspaceListReadModel;
+  "workspace.rename": WorkspaceListReadModel;
   "workspace.file.create": WorkspaceFileMutationResult;
   "workspace.file.writeText": import("./files.js").WorkspaceFileSaveResult;
   "fs.file.writeText": import("./system-files.js").SystemFileSaveResult;

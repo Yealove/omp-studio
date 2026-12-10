@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.22** 左侧栏按执行环境分组显示项目，原生浏览器画面不再闪白；同时包含 0.2.21 的远端运行环境诊断修复，以及 Token 用量双口径与完成提示音。内置 Runtime 为 `19.4.9-studio.6`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.22)
+> **0.2.23** 修复会话导出与产物另存，新增跨项目直接导入会话、侧栏环境与项目手动排序、按环境保留展开状态和项目重命名。内置 Runtime 为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.23)
 
 <table>
 <tr>

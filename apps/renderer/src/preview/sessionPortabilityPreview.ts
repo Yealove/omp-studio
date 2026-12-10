@@ -10,6 +10,13 @@ export function getPreviewTransferSessions(zh = isZh()) {
 
 export const PREVIEW_TRANSFER_SESSIONS = getPreviewTransferSessions();
 
+export function getPreviewTransferWorkspaces(zh = isZh()) {
+  return [
+    { workspaceId: "demo-source", name: zh ? "演示项目 A" : "Demo project A" },
+    { workspaceId: "demo-target", name: zh ? "演示项目 B" : "Demo project B" },
+  ];
+}
+
 export function previewTransferImport(zh = isZh()): SessionImportPreview {
   return {
     token: "00000000-0000-4000-8000-000000000001",

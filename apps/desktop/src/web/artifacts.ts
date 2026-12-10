@@ -51,10 +51,12 @@ export class HostArtifactUploads {
     try {
       upload.stream.end();
       await once(upload.stream, "close");
-      return await activeArtifactLibrary().register(
-        upload.input,
-        createReadStream(upload.path),
-      );
+      const library = activeArtifactLibrary();
+      // This runs inside the Host that owns the catalog. A proxying library
+      // would route the upload back into `artifacts.begin` and recurse.
+      if (library instanceof SharedArtifactLibrary)
+        throw new Error("Artifact uploads must be registered by the owning Host");
+      return await library.register(upload.input, createReadStream(upload.path));
     } finally {
       await rm(upload.path, { force: true });
     }
@@ -101,6 +103,10 @@ export class SharedArtifactLibrary extends ArtifactLibrary {
   }
   override resolve(id: string): ReturnType<ArtifactLibrary["resolve"]> {
     return this.connection.call("artifacts.resolve", id);
+  }
+  /** The owning Host copies its payload; the desktop never reads a foreign path. */
+  override copyTo(id: string, destination: string): Promise<void> {
+    return this.connection.call("artifacts.copy", { id, destination });
   }
   override readText(id: string): ReturnType<ArtifactLibrary["readText"]> {
     return this.connection.call("artifacts.readText", id);

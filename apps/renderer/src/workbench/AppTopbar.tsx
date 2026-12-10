@@ -28,6 +28,7 @@ import { getPreviewProjects, findPreviewProject, findPreviewThread } from "../pr
 import { PreviewContextPanel, PreviewContextTrigger, PreviewTokenTrigger } from "../preview/surfaces";
 import { usableCapabilityManifest } from "../deck/interactionGate";
 import { sidebarProjectOrder } from "../sidebar/projectOrder";
+import { useProjectOrder } from "../sidebar/orderMemory";
 import { useGitSummary } from "../git/useGitSummary";
 import { type Route, type ShellChrome, type ViewState } from "./types";
 import { snapshotFrom } from "./shellState";
@@ -116,6 +117,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [floatingDetails, setFloatingDetails] = useState<"tokens" | "context" | null>(null);
   const executionTarget = useExecutionTarget();
+  const projectOrder = useProjectOrder(executionTarget.id ?? "local");
   const { preview, marks } = usePreviewMode();
   /** 对话动作可用性：写表面始终走真实 API（预览只覆盖读表面），
       因此只看真实 Runtime 快照；无活动会话时诚实禁用并说明原因。 */
@@ -133,8 +135,8 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
     ?? state.model.workspaces?.workspaces.find(workspace => workspace.active);
   // 与侧栏项目树同一顺序，避免「切换项目」菜单在每次切换后重排。
   const switchProjectOptions = useMemo(
-    () => sidebarProjectOrder(state.model.workspaces),
-    [state.model.workspaces],
+    () => sidebarProjectOrder(state.model.workspaces, projectOrder),
+    [state.model.workspaces, projectOrder],
   );
   const realGit = useGitSummary(client, preview ? undefined : realActiveWorkspace?.workspaceId);
   const crumbProject = preview

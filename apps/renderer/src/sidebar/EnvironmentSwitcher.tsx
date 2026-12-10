@@ -6,6 +6,7 @@ import { useConversationView } from "../conversationWorkspace/Context";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { PREVIEW_SSH_TARGETS } from "../preview/fixtures";
 import { useExecutionTarget, useTargetMemory } from "../workspaces/ExecutionTargets";
+import { applyStoredOrder, useEnvironmentOrder } from "./orderMemory";
 import { executionTargetLabel, remoteStatusLabel } from "../workspaces/remoteStatus";
 import type { RemoteConnectionStatus, RemoteTargetKind } from "../../../desktop/src/remote/shared";
 
@@ -63,20 +64,21 @@ export function EnvironmentSwitcher() {
   const currentId = preview ? demoId : target.id;
   /** 本地行永远是「此计算机」，不能取 target.name：切换远端后 target.name 是远端名。 */
   const localName = t("environment.local");
-  const rows: EnvironmentRow[] = preview
+  const environmentOrder = useEnvironmentOrder();
+  const rows: ReadonlyArray<EnvironmentRow> = preview
     ? [
         { id: null, kind: "local", name: localName },
         ...PREVIEW_SSH_TARGETS.map(item => ({ id: item.id, kind: "ssh" as const, name: item.name, status: { id: item.id, state: "connected" as const }, demo: true })),
       ]
-    : [
-        { id: null, kind: "local", name: localName },
+    : applyStoredOrder([
+        { id: null, kind: "local" as const, name: localName },
         ...target.inventory.profiles.map(profile => ({
           id: profile.id,
           kind: profile.kind ?? "ssh",
           name: profile.name,
           status: target.inventory.statuses.find(status => status.id === profile.id),
         })),
-      ];
+      ], environmentOrder, (row) => row.id ?? "local");
   const currentRow = rows.find(row => row.id === currentId);
   const currentStatus = preview ? undefined : target.inventory.statuses.find(status => status.id === target.id);
   const currentKind: RemoteTargetKind | "local" = preview ? (demo?.kind ?? "local") : target.kind;

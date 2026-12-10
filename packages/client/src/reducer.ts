@@ -231,6 +231,7 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
  "session.portability.pack": true,
  "session.portability.anonymize": true,
  "session.portability.prepare": true,
+ "session.portability.prepareWorkspace": true,
  "session.portability.import": true,
  "session.portability.cancel": false,
  "session.portability.moved": true,
@@ -451,6 +452,7 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "workspace.pick": true,
   "workspace.forgetUnavailable": true,
   "workspace.remove": true,
+  "workspace.rename": true,
   "workspace.file.create": true,
   "workspace.file.writeText": true,
   "workspace.directory.create": true,
@@ -689,6 +691,7 @@ function preserveHostOwnedCommand(command: CommandState): boolean {
     || command.commandName === "workspace.pick"
     || command.commandName === "workspace.forgetUnavailable"
     || command.commandName === "workspace.remove"
+    || command.commandName === "workspace.rename"
     || command.commandName === "session.archive"
     || command.commandName === "session.unarchive"
     || command.commandName === "session.delete"

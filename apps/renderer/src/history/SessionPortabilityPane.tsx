@@ -4,7 +4,7 @@ import type { CommandInput, SessionHistoryEntry, StudioClient, WorkspaceId, Work
 import type { SessionPortabilityResultMap, SessionPortabilityStatus } from "@omp-studio/studio-protocol";
 import type { NativeHistoryContext } from "./NativeArchivePane";
 import { usePreviewMode } from "../preview/PreviewContext";
-import { getPreviewTransferSessions, previewTransferExport, previewTransferImport } from "../preview/sessionPortabilityPreview";
+import { getPreviewTransferSessions, getPreviewTransferWorkspaces, previewTransferExport, previewTransferImport } from "../preview/sessionPortabilityPreview";
 import { useI18n } from "../i18n";
 import { hostErrorMessage, waitReceipt } from "../hostError";
 import { Icon } from "../icons";
@@ -18,6 +18,9 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
   const { preview, marks } = usePreviewMode(), { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
   const [selected, setSelected] = useState(""), [destination, setDestination] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
+  const [sourceWorkspace, setSourceWorkspace] = useState(""), [sourceSessionId, setSourceSessionId] = useState("");
+  const [sourceRows, setSourceRows] = useState<Array<{ sessionId: string; title: string }>>([]);
+  const [sourceLoading, setSourceLoading] = useState(false);
   const [state, setState] = useState<SessionPortabilityStatus>({ phase: "idle" });
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [moveLabel, setMoveLabel] = useState(""), [confirmMove, setConfirmMove] = useState(false);
@@ -26,6 +29,9 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
   const enabled = preview || !!(client && context?.sessionId && context.available && supports("session.portability.status"));
   const sessions = preview ? getPreviewTransferSessions(zh) : entries.flatMap(row => row.sessionId ? [{ sessionId: row.sessionId as string, title: row.title || (zh ? "未命名会话" : "Untitled session") }] : []);
   const source = sessions.find(row => row.sessionId === selected) ?? sessions[0];
+  const workspaceOptions: Array<{ workspaceId: string; name: string }> = preview
+    ? getPreviewTransferWorkspaces(zh)
+    : workspaces.map(row => ({ workspaceId: String(row.workspaceId), name: row.name }));
   const invoke = useCallback(async <K extends keyof SessionPortabilityResultMap>(kind: K, input: CommandInput<K>): Promise<SessionPortabilityResultMap[K]> => {
     if (!client) throw Error("Runtime unavailable");
     const handle = await client.command(kind, input);
@@ -41,6 +47,35 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
     }
     return () => { epoch.current++; };
   }, [client, context?.sessionId, enabled, visible, preview, invoke]);
+  const workspaceKey = workspaceOptions.map(row => row.workspaceId).join("|");
+  useEffect(() => {
+    if (!workspaceOptions.length) return;
+    if (!sourceWorkspace || sourceWorkspace === destination) {
+      setSourceWorkspace(workspaceOptions.find(row => row.workspaceId !== destination)?.workspaceId ?? workspaceOptions[0]!.workspaceId);
+    }
+    // workspaceOptions is derived from projects.list; workspaceKey tracks its identity.
+  }, [destination, sourceWorkspace, workspaceKey]);
+  useEffect(() => {
+    if (!visible) return;
+    if (!sourceWorkspace) { setSourceRows([]); setSourceSessionId(""); return; }
+    if (preview) {
+      const rows = getPreviewTransferSessions(zh);
+      setSourceRows(rows);
+      setSourceSessionId(current => rows.some(row => row.sessionId === current) ? current : (rows[0]?.sessionId ?? ""));
+      return;
+    }
+    if (!client || !context?.sessionId) return;
+    let live = true;
+    setSourceLoading(true);
+    void client.query("history.list", { workspaceId: sourceWorkspace as WorkspaceId, limit: 50 }).then(page => {
+      if (!live) return;
+      const rows = page.entries.flatMap(row => row.sessionId ? [{ sessionId: row.sessionId as string, title: row.title || (zh ? "未命名会话" : "Untitled session") }] : []);
+      setSourceRows(rows);
+      setSourceSessionId(current => rows.some(row => row.sessionId === current) ? current : (rows[0]?.sessionId ?? ""));
+    }).catch(() => { if (live) { setSourceRows([]); setSourceSessionId(""); } })
+      .finally(() => { if (live) setSourceLoading(false); });
+    return () => { live = false; };
+  }, [client, context?.sessionId, preview, sourceWorkspace, visible, zh]);
   const working = busy || ["preparing", "importing", "exporting"].includes(state.phase);
   useEffect(() => {
     if (!visible || preview || !enabled || !working || !context?.sessionId) return;
@@ -79,6 +114,21 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
       if (current === epoch.current) setState({ phase: "complete", preview: result });
     });
   }
+  function prepareWorkspace() {
+    const target = preview ? "demo" : destination;
+    if (!sourceWorkspace || !sourceSessionId || !target || sourceWorkspace === target) return;
+    const current = epoch.current;
+    void run(async () => {
+      setState({ phase: "preparing" });
+      const result = preview ? previewTransferImport(zh) : await invoke("session.portability.prepareWorkspace", {
+        sessionId: context!.sessionId!,
+        sourceSessionId,
+        sourceWorkspaceId: sourceWorkspace,
+        targetWorkspaceId: target,
+      });
+      if (current === epoch.current) setState({ phase: "complete", preview: result });
+    });
+  }
   function importArchive() {
     const review = state.preview; if (!review) return;
     const current = epoch.current;
@@ -98,6 +148,7 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
       {exported ? <div className="transfer-result" role="status"><strong>{exported.asset.name}</strong><p>{exported.members} {zh ? "个文件" : "files"} · {(exported.asset.bytes / 1048576).toFixed(2)} MiB</p>{exported.warnings.map(warning => <p key={warning}>{warning}</p>)}<button className="btn primary" disabled={working} onClick={() => { if (preview) { if (marks) setNotice(zh ? "演示：文件已准备好，未写入磁盘。" : "Demo: file ready; nothing written."); } else void run(async () => { const result = await globalThis.ompStudioChrome?.exportArtifact?.({ artifactId: exported.asset.artifactId }); if (!result?.ok) throw Error(result?.message ?? "Desktop export unavailable"); if (!result.cancelled) setNotice(zh ? "文件已保存。" : "File saved."); }); }}>{zh ? "保存文件…" : "Save file…"}</button></div> : null}
       <details className="transfer-advanced"><summary>{zh ? "源副本已交接" : "Source copy has moved"}</summary><p>{zh ? "在目标机器确认导入后，再标记源副本。以后恢复源副本会创建分支；请先切换离开该会话。" : "Mark only after confirming import on the destination. Resuming the source will fork it. Switch away from that session first."}</p><input className="input" aria-label={zh ? "迁移目标说明" : "Move destination label"} value={moveLabel} maxLength={256} onChange={event => { setMoveLabel(event.target.value); setConfirmMove(false); }} placeholder={zh ? "例如：办公室电脑" : "For example: office computer"} /><button className="btn small outline" disabled={!enabled || working || !source || !moveLabel.trim() || (!preview && source.sessionId === context?.sessionId)} onClick={() => setConfirmMove(true)}>{zh ? "标记已迁移" : "Mark moved"}</button>{confirmMove ? <div role="alertdialog" aria-label={zh ? "确认源副本已迁移" : "Confirm source moved"}><p>{source?.title} → {moveLabel}</p><button className="btn primary" disabled={working} onClick={() => void run(async () => { if (!preview) await invoke("session.portability.moved", { sessionId: context!.sessionId!, targetSessionId: source!.sessionId, label: moveLabel.trim() }); setConfirmMove(false); setNotice(zh ? "源副本已标记为迁移。" : "Source marked as moved."); })}>{zh ? "确认标记" : "Confirm"}</button><button className="btn ghost" onClick={() => setConfirmMove(false)}>{zh ? "取消" : "Cancel"}</button></div> : null}</details>
     </section><section><h3>{zh ? "导入会话包" : "Import a session archive"}</h3><label className="feature-status">{zh ? "目标工作区" : "Destination workspace"}<AppSelect className="select" value={preview ? "demo" : destination} disabled={working || !!review} onChange={event => setDestination(event.target.value)}>{preview ? <option value="demo">{marks ? (zh ? "OMP Studio · 演示" : "OMP Studio · Demo") : "OMP Studio"}</option> : workspaces.map(row => <option key={row.workspaceId} value={row.workspaceId}>{row.name}{row.active ? " · " + (zh ? "当前" : "current") : ""}</option>)}</AppSelect></label>
+      <div className="transfer-choice"><Icon name="folder" /><div><strong>{zh ? "从其他项目导入" : "Import from another project"}</strong><p>{zh ? "直接读取源项目的会话与工件并导入当前项目，不需要先打包或选择文件。" : "Read the session and artifacts from the source project and import them here without packing or picking a file."}</p><div className="transfer-inline"><AppSelect className="select" aria-label={zh ? "源项目" : "Source project"} value={sourceWorkspace} disabled={working || !!review} onChange={event => { setSourceWorkspace(event.target.value); setSourceSessionId(""); }}>{workspaceOptions.length ? workspaceOptions.map(row => <option key={row.workspaceId} value={row.workspaceId}>{row.name}</option>) : <option value="">{zh ? "没有其他项目" : "No other project"}</option>}</AppSelect><AppSelect className="select" aria-label={zh ? "源会话" : "Source session"} value={sourceSessionId} disabled={working || !!review || sourceLoading || !sourceRows.length} onChange={event => setSourceSessionId(event.target.value)}>{sourceRows.length ? sourceRows.map(row => <option key={row.sessionId} value={row.sessionId}>{row.title}</option>) : <option value="">{sourceLoading ? zh ? "正在读取会话…" : "Loading sessions…" : zh ? "源项目没有可导入的会话" : "No importable session"}</option>}</AppSelect></div><button className="btn small outline" disabled={!enabled || working || !!review || !supports("session.portability.prepareWorkspace") || !sourceWorkspace || !sourceSessionId || sourceWorkspace === destination} onClick={prepareWorkspace}>{zh ? "检查并导入" : "Inspect and import"}</button></div></div>
       {!review && !state.imported ? <button className="transfer-drop" disabled={!enabled || working || !!review || !supports("session.portability.prepare") || (!preview && !globalThis.ompStudioChrome?.importArtifact)} onClick={chooseArchive}><Icon name="folder" /><strong>{zh ? "选择 OMP 会话包" : "Choose an OMP archive"}</strong><span>.tar · {zh ? "最多 64 MiB，先检查再导入" : "Up to 64 MiB; inspect before import"}</span></button> : null}
       {review ? <div className="transfer-review"><span className="feature-eyebrow">{zh ? "导入前检查" : "IMPORT REVIEW"}</span><h4>{review.title}</h4><dl><dt>{zh ? "源版本" : "Source version"}</dt><dd>OMP {review.upstreamVersion}</dd><dt>{zh ? "内容" : "Contents"}</dt><dd>{review.messages} {zh ? "条消息" : "messages"} · {review.artifacts} {zh ? "个工件" : "artifacts"} · {review.blobs} blobs</dd><dt>{zh ? "来源" : "From"}</dt><dd>{review.sourceDirectory}</dd><dt>{zh ? "目标" : "To"}</dt><dd>{review.destinationDirectory}</dd></dl><p>{review.conflicts ? zh ? "本地已有同 ID 会话。导入将创建新分支，保留原会话。" : "A local copy exists. Import creates a fork and preserves it." : zh ? "导入为独立会话，原有会话保持不变。" : "Import as a separate session, preserving existing sessions."}</p><div className="feature-actions"><button className="btn primary" disabled={working || Date.now() >= review.expiresAt} onClick={importArchive}>{zh ? "确认导入" : "Confirm import"}</button><button className="btn outline" disabled={working} onClick={() => void run(async () => { if (!preview) await invoke("session.portability.cancel", { sessionId: context!.sessionId!, token: review.token }); setState({ phase: "idle" }); })}>{zh ? "取消" : "Cancel"}</button></div></div> : null}
       {state.imported ? <div className="transfer-result" role="status"><strong>{zh ? "会话已导入" : "Session imported"}</strong><p>{state.imported.mode === "forked" ? zh ? "已创建分支，原会话保留。" : "Created a fork; original preserved." : zh ? "会话与工件已就绪。" : "Conversation and artifacts are ready."}</p><button className="btn primary" disabled={!preview && (!state.imported.workspaceId || !onOpen)} onClick={() => { if (preview) { if (marks) setNotice(zh ? "演示：已选择导入的会话。" : "Demo: imported session selected."); } else if (state.imported?.workspaceId) onOpen?.(state.imported.sessionId, state.imported.workspaceId as WorkspaceId); }}>{zh ? "打开导入会话" : "Open imported session"}</button><button className="btn ghost" disabled={working} onClick={() => setState({ phase: "idle" })}>{zh ? "导入另一个会话包" : "Import another archive"}</button></div> : null}

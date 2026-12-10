@@ -101,6 +101,24 @@ test("payload validation detects changed files and IDs cannot escape the library
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("copying an artifact writes the exact payload and leaves an existing save untouched on failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "studio-artifacts-copy-"));
+  try {
+    const library = new ArtifactLibrary({ profileDirectory: dir });
+    const record = await library.registerBytes({ kind: "export", name: "session.zip", mimeType: "application/zip" }, Buffer.from("archive-bytes"));
+    const destination = join(dir, "saved.zip");
+    await library.copyTo(record.artifactId, destination);
+    assert.equal(await readFile(destination, "utf8"), "archive-bytes");
+    await writeFile(destination, "existing");
+    await library.copyTo(record.artifactId, destination);
+    assert.equal(await readFile(destination, "utf8"), "archive-bytes");
+    await assert.rejects(library.copyTo(record.artifactId, join(dir, "missing", "out.zip")), /ENOENT/u);
+    await assert.rejects(library.copyTo(record.artifactId, dir), (error: unknown) => (error as NodeJS.ErrnoException).code === "EISDIR");
+    await assert.rejects(library.copyTo(record.artifactId, "relative.zip"), /absolute/u);
+    await assert.rejects(library.copyTo("00000000-0000-4000-8000-000000000000", destination), /does not exist/u);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("concurrent completions preserve both records and pagination is deterministic", async () => {
   const dir = await mkdtemp(join(tmpdir(), "studio-artifacts-concurrent-"));
   try {

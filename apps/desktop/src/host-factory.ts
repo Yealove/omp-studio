@@ -647,6 +647,7 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     openPath: (input: { readonly path: string }) => innerWorkspaces.openPath!(input),
     forgetUnavailable: () => innerWorkspaces.forgetUnavailable!(),
     remove: innerWorkspaces.remove!,
+    rename: (input: { readonly workspaceId: WorkspaceId; readonly name: string }) => innerWorkspaces.rename!(input),
     async open(input: { readonly workspaceId: WorkspaceId }) {
       const alreadyActive = registry.activeWorkspaceId === input.workspaceId;
       const runtimeBound = activeComposition?.status === "ready";

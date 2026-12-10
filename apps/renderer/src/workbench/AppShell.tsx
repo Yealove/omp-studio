@@ -80,7 +80,8 @@ import { useBtwSession } from "../btw/useBtwSession";
 import { usableCapabilityManifest } from "../deck/interactionGate";
 import { residentForSession } from "../sidebar/threadRunning";
 import { sidebarProjectOrder } from "../sidebar/projectOrder";
-import { SidebarProjectList, writeExpandedProjects } from "../sidebar/expandMemory";
+import { SidebarProjectList } from "../sidebar/expandMemory";
+import { useProjectOrder } from "../sidebar/orderMemory";
 import { isPlaceholderSessionTitle, ProvisionalThreadStore, provisionalThreadForHistoryEntry, reconcileProvisionalProjectThread, resolveProvisionalHistoryTitle, sidebarThreadTitle, type ProvisionalProjectThread, type ProvisionalProjectThreadCache } from "../sidebar/provisionalThread";
 import { workspaceForSession } from "../sidebar/sessionTitle";
 import { type ThreadWaitKind } from "../sidebar/threadWait";
@@ -224,14 +225,21 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
     const key = previewMode.preview ? "previewProjectList" : "projectList";
     const existing = sharedSidebarMemory.get(key) as SidebarProjectList | undefined;
     if (existing) return existing;
-    const created = new SidebarProjectList();
+    // Each execution target keeps its own expansion set; the shared memory map
+    // lets the peer sidebar reuse the same instance before the target is active.
+    const created = new SidebarProjectList(executionTarget.id ?? "local", { persist: !previewMode.preview });
     sharedSidebarMemory.set(key, created);
     return created;
-  }, [sharedSidebarMemory, previewMode.preview]);
-  const { expanded: expandedProjects, limits: projectThreadLimits } = useSyncExternalStore(projectList.subscribe, projectList.snapshot);
-  const { memory: expandedProjectsMemory, setExpanded: setExpandedProjects, setLimits: setProjectThreadLimits } = projectList;
+  }, [sharedSidebarMemory, previewMode.preview, executionTarget.id]);
+  const { expanded: expandedProjects, limits: projectThreadLimits, remembered: projectExpansionRemembered } = useSyncExternalStore(projectList.subscribe, projectList.snapshot);
+  const { setExpanded: setExpandedProjects, setLimits: setProjectThreadLimits } = projectList;
+  const projectOrder = useProjectOrder(executionTarget.id ?? "local");
   const [projectListExpanded, setProjectListExpanded] = useState(true);
   const [selectedProject, setSelectedProject] = useState<SelectedProject | null>(() => previewOn() ? CURRENT_PROJECT : null);
+  const [projectRename, setProjectRename] = useState<SelectedProject | null>(null);
+  const [projectRenameValue, setProjectRenameValue] = useState("");
+  const [projectRenameBusy, setProjectRenameBusy] = useState(false);
+  const [projectRenameError, setProjectRenameError] = useState<string | undefined>(undefined);
   const composerRef = useRef<ChipComposerHandle | null>(null);
   const [composerInsertion, setComposerInsertion] = useState<{ owner: string | undefined; text: string }>();
   const clearComposerInsertion = useCallback(() => setComposerInsertion(undefined), []);
@@ -379,11 +387,6 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
       return next;
     });
   }, [setExpandedProjects]);
-  /* 项目展开状态本地记忆：真实模式随变更写入；预览模式不写（见 expandMemory）。 */
-  useEffect(() => {
-    if (previewMode.preview) return;
-    writeExpandedProjects(expandedProjects);
-  }, [expandedProjects, previewMode.preview]);
   /** 预览模式「归档」演示隐藏的会话 id（仅本地，不碰 Host）。 */
   const [hiddenPreviewThreads, setHiddenPreviewThreads] = useState<ReadonlySet<string>>(() => new Set());
   const [localPreviewDeletes, setLocalPreviewDeletes] = useState<ReadonlySet<string>>(EMPTY_IDS);
@@ -1002,7 +1005,7 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
           ? current
           : { id: active.workspaceId, name: active.name });
       setExplorerOpen(true);
-      if (expandedProjectsMemory.restored) {
+      if (projectExpansionRemembered) {
         /* 有本地记忆：按恢复的展开集加载各项目会话历史，不再强制展开活动项目。 */
         for (const workspace of state.model.workspaces?.workspaces ?? []) {
           if (expandedProjects.has(workspace.workspaceId)) void loadProjectHistory(workspace.workspaceId);
@@ -1014,7 +1017,7 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
     } else {
       setSelectedProject(null);
     }
-  }, [expandProject, expandedProjects, expandedProjectsMemory, loadProjectHistory, previewMode.preview, previewProjectId, state.model.workspaces]);
+  }, [expandProject, expandedProjects, projectExpansionRemembered, loadProjectHistory, previewMode.preview, previewProjectId, state.model.workspaces]);
 
   const embed = isEmbedMode();
   const prevEmbedThemeRef = useRef(appSettings.theme);
@@ -1205,6 +1208,35 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
       const active = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
       setSelectedProject(active === undefined ? null : { id: active.workspaceId, name: active.name });
       return false;
+    });
+  };
+
+  const openProjectRename = (project: SelectedProject) => {
+    setProjectRename(project);
+    setProjectRenameValue(project.name);
+    setProjectRenameError(undefined);
+  };
+  const submitProjectRename = () => {
+    const project = projectRename;
+    if (!project || projectRenameBusy) return;
+    const next = projectRenameValue.trim();
+    if (!next) return;
+    setProjectRenameBusy(true);
+    setProjectRenameError(undefined);
+    void workspaceActionQueue.enqueue(async () => {
+      try {
+        const handle = await client.command("workspace.rename", { workspaceId: project.id as WorkspaceId, name: next });
+        const model = await waitReceipt<WorkspaceListReadModel>(client, handle.requestId);
+        onWorkspacesChange(model);
+        const renamed = model.workspaces.find((workspace) => workspace.workspaceId === project.id)?.name ?? next;
+        setSelectedProject((current) => current?.id === project.id ? { ...current, name: renamed } : current);
+        setShellNotice({ text: zhRef.current ? `已重命名为「${renamed}」` : `Renamed to "${renamed}"`, icon: "check" });
+        setProjectRename(null);
+      } catch (error) {
+        setProjectRenameError(hostErrorMessage(error, zhRef.current ? "重命名项目失败" : "Failed to rename project"));
+      } finally {
+        setProjectRenameBusy(false);
+      }
     });
   };
 
@@ -2522,11 +2554,11 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
     t,
     untitledTitle: t("conversation.untitledSession"),
     historyEntries: state.model.history?.entries ?? [],
-    workspaces: sidebarProjectOrder(state.model.workspaces),
+    workspaces: sidebarProjectOrder(state.model.workspaces, projectOrder),
     ...(selectedProject ? { activeProjectName: selectedProject.name } : {}),
     inventory: paletteInventory,
     query: paletteQuery,
-  }), [previewMode.preview, zh, state.model.history, state.model.workspaces, selectedProject, paletteInventory, paletteQuery, t]);
+  }), [previewMode.preview, zh, state.model.history, state.model.workspaces, projectOrder, selectedProject, paletteInventory, paletteQuery, t]);
 
   useEffect(() => {
     if (mdi && !mdi.active) return;
@@ -2909,6 +2941,7 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
     },
     onOpenProjectInEditor: openProjectInEditor,
     onOpenProjectDirectory: openProjectDirectory,
+    onRenameProject: openProjectRename,
     onRemoveProject: requestRemoveProject,
     projectShellUnavailable,
     projectShellFunctionsUnavailable,
@@ -3385,6 +3418,47 @@ export function AppShell({ state, client, healthReady, onRoute, selectedHistoryI
         </div>
       </div>
       </div>
+      {projectRename ? (
+        <div className="modal-backdrop create-project-backdrop" role="presentation" onMouseDown={() => { if (!projectRenameBusy) setProjectRename(null); }}>
+          <section className="modal create-project-modal rename-thread-modal" role="dialog" aria-modal="true" aria-labelledby="renameProjectTitle" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="create-project-head">
+              <div>
+                <span className="create-project-kicker">PROJECT</span>
+                <h2 id="renameProjectTitle">{t("shell.renameProject")}</h2>
+              </div>
+              <button type="button" className="icon-btn" aria-label={t("common.close")} disabled={projectRenameBusy} onClick={() => setProjectRename(null)}><Icon name="x" /></button>
+            </div>
+            <div className="create-project-body">
+              <label className="create-project-name">
+                <span className="sr-only">{t("shell.renameProjectPlaceholder")}</span>
+                <Icon name="pencil" />
+                <input
+                  autoFocus
+                  value={projectRenameValue}
+                  placeholder={t("shell.renameProjectPlaceholder")}
+                  maxLength={80}
+                  onChange={(event) => setProjectRenameValue(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                    if (!projectRenameBusy && projectRenameValue.trim()) {
+                      event.preventDefault();
+                      submitProjectRename();
+                    }
+                  }}
+                />
+              </label>
+              <div className="create-project-label">{t("shell.renameProjectNote")}</div>
+              {projectRenameError ? <div className="create-project-error" role="alert"><Icon name="alert" extra="sm" />{projectRenameError}</div> : null}
+            </div>
+            <div className="create-project-foot">
+              <button type="button" className="btn outline" disabled={projectRenameBusy} onClick={() => setProjectRename(null)}>{t("common.cancel")}</button>
+              <button type="button" className="btn primary" disabled={!projectRenameValue.trim() || projectRenameBusy} onClick={submitProjectRename}>
+                {projectRenameBusy ? <><span className="spinner" aria-hidden="true" />{t("common.saving")}</> : t("common.save")}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {renameOpen ? (
         <div className="modal-backdrop create-project-backdrop" role="presentation" onMouseDown={() => { if (!renameBusy) setRenameOpen(false); }}>
           <section className="modal create-project-modal rename-thread-modal" role="dialog" aria-modal="true" aria-labelledby="renameThreadTitle" onMouseDown={(event) => event.stopPropagation()}>

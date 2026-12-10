@@ -601,6 +601,8 @@ export interface HostWorkspaceService {
   pick(input?: { readonly name?: string }): Promise<WorkspaceListReadModel>;
   forgetUnavailable?(): Promise<WorkspaceListReadModel>;
   remove?(input: { readonly workspaceId: WorkspaceId; readonly deleteSessions?: boolean }): Promise<WorkspaceListReadModel>;
+  /** Change the display name only; the id, path and sessions stay unchanged. */
+  rename?(input: { readonly workspaceId: WorkspaceId; readonly name: string }): Promise<WorkspaceListReadModel>;
 }
 
 /** Host-owned workspace-relative file tree and mutation adapter. */

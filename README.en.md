@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.22** groups sidebar projects by execution environment and removes the white flash from native browser frames; it also carries the 0.2.21 remote runtime diagnostics fix plus the Token usage TTFT/decode-speed rows and completion chime. Bundled Runtime: `19.4.9-studio.6`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.22)
+> **0.2.23** fixes session export and artifact "Save a copy", and adds direct session import between projects, manual sidebar environment/project ordering, per-environment expansion memory and project renaming. Bundled Runtime: `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.23)
 
 <table>
 <tr>

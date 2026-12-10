@@ -1,11 +1,28 @@
 import { createReadStream } from "node:fs";
-import { copyFile, lstat } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { ARTIFACT_KINDS } from "@omp-studio/studio-protocol";
 import type { ArtifactLibrary } from "@omp-studio/studio-host";
 import type { ChromeImageIpcMain, ChromeImageSender } from "./chrome-image.js";
 import { CHROME_ARTIFACT_CHANNELS, type ArtifactFileResult, type ArtifactImportInput } from "./chrome-artifacts-shared.js";
+import { desktopText } from "./desktop-language-shared.js";
+import type { HostLog } from "./host-log.js";
+
+const MISSING_ARTIFACT = /^Artifact (?:does not exist|file is missing or changed)$/u;
+
+/** Map a storage failure to the one actionable sentence the surface can show. */
+function artifactFailure(error: unknown): ArtifactFileResult {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const message = error instanceof Error ? error.message : "";
+  if (MISSING_ARTIFACT.test(message) || code === "ENOENT") {
+    return { ok: false, message: desktopText("生成的文件已不在产物库中，请重新导出后再保存。", "The generated file is no longer in the artifact library. Export it again, then save.") };
+  }
+  if (code === "EACCES" || code === "EPERM") return { ok: false, message: desktopText("没有权限写入所选位置。", "Permission denied writing to the selected location.") };
+  if (code === "ENOSPC") return { ok: false, message: desktopText("所选位置空间不足。", "The selected storage location is out of space.") };
+  if (code === "EISDIR") return { ok: false, message: desktopText("所选位置是文件夹，请选择一个文件名。", "The selected location is a folder; choose a file name.") };
+  return { ok: false, message: desktopText("产物操作失败，请检查所选文件或保存位置。", "Artifact operation failed. Check the selected file or save location.") };
+}
 
 const MIME: Record<string, string> = { ".tar": "application/x-tar", ".obj": "model/obj", ".ply": "application/x-ply", ".wrl": "model/vrml", ".x3dv": "model/x3d-vrml", ".stl": "model/stl", ".gltf": "model/gltf+json", ".glb": "model/gltf-binary", ".usda": "model/vnd.usda", ".zip": "application/zip", ".chart": "application/json", ".mmd": "text/plain", ".mermaid": "text/plain", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/opus", ".flac": "audio/flac", ".txt": "text/plain", ".json": "application/json", ".jsonl": "application/x-ndjson", ".ompcast": "application/x-ompcast", ".studiocast": "application/x-studio-terminalcast" };
 
@@ -16,20 +33,24 @@ export function registerArtifactIpc(options: {
   chooseDirectory(sender: ChromeImageSender): Promise<string | undefined>;
   chooseFile(sender: ChromeImageSender, kind: ArtifactImportInput["kind"]): Promise<string | undefined>;
   chooseExport(sender: ChromeImageSender, name: string): Promise<string | undefined>;
+  log?: HostLog;
 }): { dispose(): void } {
-  const register = (channel: string, action: (sender: ChromeImageSender, input: unknown) => Promise<ArtifactFileResult>) => {
+  const register = (channel: string, operation: "directory" | "import" | "export", action: (sender: ChromeImageSender, input: unknown) => Promise<ArtifactFileResult>) => {
     options.ipcMain.handle(channel, async (event, input) => {
       if (event.sender.isDestroyed() || !options.isTrustedSender(event.sender)) throw new Error("Untrusted artifact request");
       try { return await action(event.sender, input); }
-      catch { return { ok: false, message: "Artifact operation failed. Check the selected file or storage location." } satisfies ArtifactFileResult; }
+      catch (error) {
+        options.log?.write("warn", `artifact.${operation}.failed`, error instanceof Error ? error.message : String(error));
+        return artifactFailure(error);
+      }
     });
   };
-  register(CHROME_ARTIFACT_CHANNELS.chooseDirectory, async sender => {
+  register(CHROME_ARTIFACT_CHANNELS.chooseDirectory, "directory", async sender => {
     const directory = await options.chooseDirectory(sender);
     if (!directory) return { ok: true, cancelled: true };
     return { ok: true, cancelled: false, storage: await options.library().setDirectory(directory) };
   });
-  register(CHROME_ARTIFACT_CHANNELS.import, async (sender, raw) => {
+  register(CHROME_ARTIFACT_CHANNELS.import, "import", async (sender, raw) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid artifact import");
     const input = raw as ArtifactImportInput;
     if (Object.keys(input).some(key => !["kind", "workspaceId", "sessionId"].includes(key)) || !ARTIFACT_KINDS.includes(input.kind)) throw new Error("Invalid artifact import");
@@ -43,11 +64,13 @@ export function registerArtifactIpc(options: {
     const artifact = await options.library().register({ ...input, name: basename(file), mimeType }, createReadStream(file));
     return { ok: true, cancelled: false, artifact };
   });
-  register(CHROME_ARTIFACT_CHANNELS.export, async (sender, raw) => {
-    const artifact = await options.library().resolve((raw as { artifactId: string }).artifactId);
+  register(CHROME_ARTIFACT_CHANNELS.export, "export", async (sender, raw) => {
+    const artifactId = (raw as { artifactId?: unknown } | undefined)?.artifactId;
+    if (typeof artifactId !== "string") throw new Error("Invalid artifact export");
+    const artifact = await options.library().resolve(artifactId);
     const destination = await options.chooseExport(sender, artifact.record.name);
     if (!destination) return { ok: true, cancelled: true };
-    await copyFile(artifact.path, destination);
+    await options.library().copyTo(artifactId, destination);
     return { ok: true, cancelled: false };
   });
   return { dispose: () => Object.values(CHROME_ARTIFACT_CHANNELS).forEach(channel => options.ipcMain.removeHandler(channel)) };

@@ -177,6 +177,11 @@ export async function startSharedHost(
           return activeArtifactLibrary().list(input);
         case "artifacts.resolve":
           return activeArtifactLibrary().resolve(input);
+        case "artifacts.copy": {
+          const { id, destination } = (input ?? {}) as { id?: unknown; destination?: unknown };
+          if (typeof id !== "string" || typeof destination !== "string") throw new Error("Invalid artifact copy request");
+          return activeArtifactLibrary().copyTo(id, destination);
+        }
         case "artifacts.readText":
           return activeArtifactLibrary().readText(input);
         case "artifacts.findByRunId":

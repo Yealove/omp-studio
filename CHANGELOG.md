@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-10
+
+### Added
+
+- 会话迁移页支持直接从另一个项目导入会话：选择源项目与会话、检查内容后在目标项目中解包，不再需要先打包、保存文件再导入。预览模式提供对应演示数据。
+- The session transfer page can import a session directly from another project: choose the source project and session, review the contents, then unpack them into the destination project without packing, saving and re-importing a file. Preview mode ships matching demo data.
+- 项目可在侧栏项目菜单中重命名：只改显示名称，磁盘目录、会话和项目身份不变，同名目录可以区分。预览模式不写入真实注册表。
+- Projects can be renamed from the sidebar project menu: only the display label changes, while the folder, sessions and project identity stay the same, so folders sharing a basename can be told apart. Preview mode never writes to the real registry.
+- 侧栏环境与项目支持手动排序：拖拽环境标题或项目行调整顺序（项目菜单也可上移/下移）；顺序按执行环境分别保存，新项目追加在已排项目之后。
+- The sidebar environments and projects can be reordered manually: drag an environment head or a project row, or use Move up/Move down from the project menu. Order is stored per execution target, and new projects append after the arranged rows.
+
+### Fixed
+
+- 会话导出与产物另存改在持有产物库的进程里原子写入，默认保存到「下载」目录；权限、空间不足、目标为文件夹或产物已不存在时显示具体原因，不再统一报「Artifact operation failed」。
+- Session export and artifact "Save a copy" now write atomically inside the process that owns the artifact library and default to the Downloads folder. Permission, disk-space, folder-target and missing-artifact failures each show their own reason instead of the generic "Artifact operation failed".
+- 侧栏项目展开状态按执行环境分别保存，切换环境或重新打开应用后保持；首次进入某个环境仍只展开当前项目，之后不再自动折叠。
+- Sidebar project expansion is stored per execution target and survives environment switches and restarts; the first visit to an environment still expands only the active project, and later switches no longer collapse it.
+
 ## [0.2.22] - 2026-12-09
 
 ### Added

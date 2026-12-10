@@ -65,6 +65,7 @@ function baseChrome(extra: Record<string, unknown> = {}) {
     projectShellAction: null,
     onOpenProjectInEditor: vi.fn(),
     onOpenProjectDirectory: vi.fn(),
+    onRenameProject: vi.fn(),
     onRemoveProject: vi.fn(),
     onSelectProject: vi.fn(),
     onOpenTerminalPanel: vi.fn(),
@@ -132,8 +133,17 @@ describe("AppSidebar project row more menu", () => {
     // 合并上游 0.2.9 的项目行菜单后还带「新建会话」与「展开/折叠」。
     expect(within(menu).getByRole("menuitem", { name: "在此项目下新建会话" })).toBeTruthy();
 
+    // 「重命名项目」打开 AppShell 内的显示名对话框，作用于该行项目。
+    const renameItem = within(menu).getByRole("menuitem", { name: "重命名项目" }) as HTMLButtonElement;
+    expect(renameItem.disabled).toBe(false);
+    fireEvent.click(renameItem);
+    expect(chrome.onRenameProject).toHaveBeenCalledWith({ id: workspaceId, name: "omp-studio" });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.click(more);
+    const menuAgain = screen.getByRole("menu");
     // 分隔线后的「移除项目」：破坏性动作 danger 样式，走 bridge 命令。
-    const removeItem = within(menu).getByRole("menuitem", { name: "移除项目" }) as HTMLButtonElement;
+    const removeItem = within(menuAgain).getByRole("menuitem", { name: "移除项目" }) as HTMLButtonElement;
     expect(removeItem.disabled).toBe(false);
     expect(removeItem.className).toContain("danger");
     fireEvent.click(removeItem);
@@ -180,6 +190,9 @@ describe("AppSidebar project row more menu", () => {
     // 移除项目走 bridge 命令（workspace.remove），不依赖桌面 shell 函数，保持可用。
     const remove = within(menu).getByRole("menuitem", { name: "移除项目" }) as HTMLButtonElement;
     expect(remove.disabled).toBe(false);
+    // 重命名只依赖 Host 注册表，同样不依赖桌面 shell 函数。
+    const rename = within(menu).getByRole("menuitem", { name: "重命名项目" }) as HTMLButtonElement;
+    expect(rename.disabled).toBe(false);
 
     // 终端项 = 先切到该项目再开终端页签（终端面板跟随当前项目）。
     fireEvent.click(terminal);
@@ -197,7 +210,7 @@ describe("AppSidebar project row more menu", () => {
     expect(headRow).not.toBeNull();
     fireEvent.click(within(headRow as HTMLElement).getByRole("button", { name: "更多操作" }));
     const menu = screen.getByRole("menu");
-    for (const label of [...PROJECT_MENU_ITEMS, "移除项目"]) {
+    for (const label of [...PROJECT_MENU_ITEMS, "重命名项目", "移除项目"]) {
       const item = within(menu).getByRole("menuitem", { name: label }) as HTMLButtonElement;
       expect(item.disabled).toBe(true);
       expect(item.getAttribute("data-tip")).toBe("预览模式下不可用");
@@ -206,6 +219,7 @@ describe("AppSidebar project row more menu", () => {
     expect(chrome.onOpenProjectInEditor).not.toHaveBeenCalled();
     expect(chrome.onOpenProjectDirectory).not.toHaveBeenCalled();
     expect(chrome.onOpenProjectTerminal).not.toHaveBeenCalled();
+    expect(chrome.onRenameProject).not.toHaveBeenCalled();
     expect(chrome.onRemoveProject).not.toHaveBeenCalled();
   });
 

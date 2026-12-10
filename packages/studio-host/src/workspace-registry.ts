@@ -243,6 +243,24 @@ export class WorkspaceRegistry {
     return structuredClone(refreshed);
   }
 
+  /**
+   * Rename the display label only. The opaque id and canonical path stay
+   * unchanged, so sessions, the active selection and the on-disk folder are
+   * untouched; two folders with the same basename can be told apart.
+   */
+  async rename(workspaceId: string, name: string): Promise<StoredWorkspace> {
+    const existing = this.#workspaces.get(workspaceId);
+    if (!existing || existing.managed) {
+      throw new Error(`unknown workspace id: ${workspaceId}`);
+    }
+    const trimmed = name.trim();
+    if (trimmed.length === 0) throw new Error("workspace name must not be empty");
+    const renamed: StoredWorkspace = { ...existing, name: trimmed };
+    this.#workspaces.set(renamed.workspaceId, renamed);
+    await this.#flush();
+    return structuredClone(renamed);
+  }
+
   /** Path-insensitive lookup: win32 compares case-insensitively. */
   #findByPath(canonicalPath: string): StoredWorkspace | undefined {
     for (const entry of this.#workspaces.values()) {

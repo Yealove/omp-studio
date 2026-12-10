@@ -159,6 +159,68 @@ test("session archives import as forks without overwriting the source, and anony
 	}
 });
 
+test("workspace import packs the source project and lands the session in the destination", async () => {
+	const temp = TempDir.createSync("@studio-portability-workspace-"),
+		originalAgentDir = getAgentDir(),
+		originalEnv = process.env.PI_CODING_AGENT_DIR;
+	let sourceManager: SessionManager | undefined,
+		targetManager: SessionManager | undefined,
+		service: StudioSessionPortabilityService | undefined;
+	try {
+		setAgentDir(temp.join("agent"));
+		const sourceCwd = temp.join("source-project"),
+			targetCwd = temp.join("target-project");
+		await fs.mkdir(sourceCwd, { recursive: true });
+		await fs.mkdir(targetCwd, { recursive: true });
+		sourceManager = SessionManager.create(sourceCwd);
+		sourceManager.appendMessage({ role: "user", content: "moved between projects 55231", timestamp: 1 });
+		sourceManager.appendMessage(makeAssistantMessage());
+		await sourceManager.flush();
+		const sourceSessionId = sourceManager.getSessionId();
+		const sourceFile = sourceManager.getSessionFile()!;
+		const sourceBytes = await fs.readFile(sourceFile);
+		targetManager = SessionManager.create(targetCwd);
+		const targetSessionId = targetManager.getSessionId();
+		const media = new StudioMediaFiles(temp.join("media"));
+		const session = {
+			sessionId: targetSessionId,
+			sessionManager: targetManager,
+			settings: Settings.isolated(),
+			isStreaming: false,
+			isCompacting: false,
+		} as AgentSession;
+		service = new StudioSessionPortabilityService(session, media);
+		const review = (await service.execute({
+			kind: "session.portability.prepareWorkspace",
+			sessionId: targetSessionId,
+			sourceSessionId,
+			sourceWorkspaceId: "source",
+			targetWorkspaceId: "target",
+			sourceCwd,
+			targetCwd,
+		})) as SessionImportPreview;
+		expect(review.destinationDirectory).toBe(targetCwd);
+		expect(review.messages).toBeGreaterThan(0);
+		const imported = (await service.execute({
+			kind: "session.portability.import",
+			sessionId: targetSessionId,
+			token: review.token,
+		})) as { sessionId: string; mode: string; cwd: string };
+		expect(imported.cwd).toBe(targetCwd);
+		const rows = await SessionManager.list(targetCwd);
+		expect(rows.some(row => row.id === imported.sessionId)).toBe(true);
+		expect(await fs.readFile(sourceFile)).toEqual(sourceBytes);
+	} finally {
+		service?.dispose();
+		await targetManager?.close();
+		await sourceManager?.close();
+		closeSessionIndex();
+		setAgentDir(originalAgentDir);
+		if (originalEnv === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		await temp.remove();
+	}
+});
+
 test("worktree removal preserves files changed after review and startup policy fences the first prompt", async () => {
 	const temp = TempDir.createSync("@studio-worktrees-"),
 		originalAgentDir = getAgentDir(),

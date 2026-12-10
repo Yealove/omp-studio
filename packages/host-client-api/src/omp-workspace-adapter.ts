@@ -126,6 +126,15 @@ export function createOmpWorkspaceService(options: OmpWorkspaceAdapterOptions): 
       return pending;
     },
 
+    async rename(input: { readonly workspaceId: WorkspaceId; readonly name: string }): Promise<WorkspaceListReadModel> {
+      const stored = options.registry.get(input.workspaceId);
+      if (!stored || stored.managed) throw new Error(hostText("项目记录已不存在", "Project record no longer exists"));
+      const name = sanitizeDisplayText(input.name, NAME_MAX);
+      if (name === undefined) throw new Error(hostText("项目名称不能为空", "Project name cannot be empty"));
+      await options.registry.rename(input.workspaceId, name);
+      return toModel(options.registry);
+    },
+
     async open(input: { readonly workspaceId: WorkspaceId }): Promise<WorkspaceListReadModel> {
       // Re-opening the already-active workspace just refreshes the
       // timestamp; it must not restart the Runtime (the desktop wires

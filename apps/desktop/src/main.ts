@@ -925,6 +925,7 @@ export async function main(): Promise<void> {
       ipcMain,
       isTrustedSender: isTrustedLocalSender,
       library: activeArtifactLibrary,
+      log: hostFactory.log,
       async chooseDirectory(sender) {
         const owner = BrowserWindow.fromWebContents(sender as WebContents);
         const options = { title: desktopText("产物保存位置", "Artifact Save Location"), properties: ["openDirectory", "createDirectory"] as Array<"openDirectory" | "createDirectory"> };
@@ -940,7 +941,14 @@ export async function main(): Promise<void> {
       },
       async chooseExport(sender, name) {
         const owner = BrowserWindow.fromWebContents(sender as WebContents);
-        const options = { title: desktopText("另存为", "Save As"), defaultPath: name };
+        // An installed app may run with its program directory as cwd; never
+        // suggest a relative path there. Downloads is always writable.
+        const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
+        const options = {
+          title: desktopText("另存为", "Save As"),
+          defaultPath: join(app.getPath("downloads"), name),
+          ...(extension ? { filters: [{ name: desktopText("文件", "File"), extensions: [extension] }] } : {}),
+        };
         const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
         return result.canceled ? undefined : result.filePath;
       },

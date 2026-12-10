@@ -906,6 +906,8 @@ function buildFacade(context: FacadeContext): { readonly facade: StudioHostClien
         }
         return undefined;
       },
+      isSessionResident: (sessionId) =>
+        context.runtimeSession?.listResidents?.().residents.some((resident) => resident.sessionId === sessionId) === true,
       archive: currentArchiveService,
       deleteService: currentDeleteService,
       makeDeleteService,
@@ -1229,6 +1231,7 @@ async function openSessionContext(root: FacadeContext, scope?: import("@omp-stud
           if (input.workspaceId === workspace.current?.workspaceId) await selectWorkspace(model.activeWorkspaceId);
           return projectModel(model);
         } } : {}),
+        ...(root.seams.workspaces.rename ? { rename: async (input: { readonly workspaceId: WorkspaceId; readonly name: string }) => projectModel(await root.seams.workspaces!.rename!(input)) } : {}),
         open: async ({ workspaceId }) => {
           const model = await root.seams.workspaces!.list();
           if (!model.workspaces.some(row => row.workspaceId === workspaceId)) throw new Error(desktopText("项目记录已不存在", "Project record no longer exists"));

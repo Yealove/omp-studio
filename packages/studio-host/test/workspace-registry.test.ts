@@ -103,6 +103,35 @@ test("touch updates lastOpenedAt and makes the workspace active", async () => {
   });
 });
 
+test("rename changes only the display name and persists", async () => {
+  await withRegistry(async (registry, profile) => {
+    const dirA = join(profile, "one", "shared");
+    const dirB = join(profile, "two", "shared");
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+    const a = await registry.upsertByPath(dirA, T0);
+    const b = await registry.upsertByPath(dirB, T0);
+    // Two folders with the same basename register the same default name.
+    assert.equal(a.name, "shared");
+    assert.equal(b.name, "shared");
+
+    const renamed = await registry.rename(a.workspaceId, "  Alpha  ");
+    assert.equal(renamed.name, "Alpha");
+    assert.equal(renamed.workspaceId, a.workspaceId);
+    assert.equal(renamed.canonicalPath, a.canonicalPath);
+
+    const reloaded = new WorkspaceRegistry(registry.path);
+    await reloaded.load();
+    assert.equal(reloaded.get(a.workspaceId)?.name, "Alpha");
+    assert.equal(reloaded.get(a.workspaceId)?.canonicalPath, a.canonicalPath);
+    // The same-basename sibling keeps its own label.
+    assert.equal(reloaded.get(b.workspaceId)?.name, "shared");
+
+    await assert.rejects(() => registry.rename("nope", "x"), /unknown workspace id/u);
+    await assert.rejects(() => registry.rename(a.workspaceId, "   "), /must not be empty/u);
+  });
+});
+
 test("touch throws for an unknown id and for a vanished directory", async () => {
   await withRegistry(async (registry, profile) => {
     await assert.rejects(() => registry.touch("nope", T0), /unknown workspace id/u);

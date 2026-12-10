@@ -180,6 +180,20 @@
 }
 .project-head-row:hover,
 .project-head-row:focus-within { background: var(--surface-hover); }
+.project-head-row.is-dragging { opacity: 0.55; }
+.project-head-row.is-drop-target { box-shadow: inset 0 -2px 0 var(--accent); }
+.p-grip {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  color: var(--glyph-faint);
+  cursor: grab;
+}
+.project-head-row:hover .p-grip,
+.project-head-row:focus-within .p-grip { display: inline-flex; }
+.project-head-row:active .p-grip { cursor: grabbing; }
 .project-head {
   display: flex;
   align-items: center;
@@ -1128,6 +1142,12 @@
   color: var(--text-2);
   text-align: left;
 }
+.sb-env-group.is-dragging { opacity: 0.55; }
+.sb-env-group.is-drop-target .sb-env-group-head { box-shadow: inset 0 -2px 0 var(--accent); }
+.sb-env-grip { display: none; align-items: center; color: var(--glyph-faint); cursor: grab; }
+.sb-env-group:hover .sb-env-grip,
+.sb-env-group-head:focus-visible .sb-env-grip { display: inline-flex; }
+.sb-env-group-head:active .sb-env-grip { cursor: grabbing; }
 .sb-env-group-head.is-active { color: var(--text); }
 button.sb-env-group-head { cursor: pointer; }
 button.sb-env-group-head:hover { background: var(--surface-hover); color: var(--text); }

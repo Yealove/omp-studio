@@ -11,6 +11,7 @@ import { isEvaluationOperationKind, isModelServicesKind, MODEL_SERVICES_COMMAND_
  */
 
 import { randomUUID } from "node:crypto";
+import { resolve as resolvePath } from "node:path";
 
 import type {
   HostCatalogEntry,
@@ -199,6 +200,8 @@ export function createDesktopSemanticCommands(options: {
   readonly sessionRef: { current: DesktopRuntimeSession | undefined };
   readonly catalog: HostSessionCatalogProvider;
   readonly resolveResidentSessionId?: (threadId: ThreadId) => string | undefined;
+  /** True while any workspace still has this session resident (or streaming). */
+  readonly isSessionResident?: (sessionId: string) => boolean;
   /** Lazy factory: the archive service is rebuilt when the workspace changes. */
   readonly archive?: () => StudioSessionArchiveService;
   /** Lazy factory: the delete service is rebuilt when the workspace changes. */
@@ -526,6 +529,20 @@ export function createDesktopSemanticCommands(options: {
         const cwd = fallbackWorkspaceId ? await options.resolveImportWorkspace?.(fallbackWorkspaceId) : undefined;
         if (fallbackWorkspaceId && !cwd) throw new StudioHostError("INVALID_ARGUMENT", "Unknown import workspace");
         operation = { ...rest, ...(cwd ? { fallbackCwd: cwd } : {}) };
+      }
+      if (operation.kind === "session.portability.prepareWorkspace") {
+        if (!options.resolveImportWorkspace) throw new StudioHostError("CAPABILITY_UNAVAILABLE", desktopText("项目工作区解析不可用", "Workspace resolution is unavailable"));
+        const sourceCwd = await options.resolveImportWorkspace(operation.sourceWorkspaceId);
+        const targetCwd = await options.resolveImportWorkspace(operation.targetWorkspaceId);
+        if (!sourceCwd || !targetCwd) throw new StudioHostError("INVALID_ARGUMENT", desktopText("未知的项目工作区", "Unknown project workspace"));
+        const left = resolvePath(sourceCwd), right = resolvePath(targetCwd);
+        if ((process.platform === "win32" ? left.toLowerCase() : left) === (process.platform === "win32" ? right.toLowerCase() : right)) {
+          throw new StudioHostError("INVALID_ARGUMENT", desktopText("源项目与目标项目相同；直接在该项目中恢复会话即可。", "The source and destination projects are the same; resume the session there instead."));
+        }
+        if (options.isSessionResident?.(operation.sourceSessionId)) {
+          throw new StudioHostError("COMMAND_BLOCKED", desktopText("源会话正在另一个窗口中运行，请先结束它。", "The source session is running in another window; finish it first."));
+        }
+        operation = { ...operation, sourceCwd, targetCwd };
       }
       const grants: Array<{ artifactId: string; transferId: string }> = [];
       if (operation.kind === "session.portability.prepare") {

@@ -427,7 +427,7 @@ function validateEnvelope(request: {
  */
 function rejectPrivateOperationFields(commandName: CommandName, input: unknown): void {
   if (!isWorkbenchOperationKind(commandName) || input === null || typeof input !== "object") return;
-  if ("inputTransfers" in input || "targetCwd" in input || "kind" in input ||
+  if ("inputTransfers" in input || "targetCwd" in input || "sourceCwd" in input || "kind" in input ||
       (commandName === "worktrees.session.resume.prepare" && "executionCwd" in input)) {
     throw clientError("INVALID_ARGUMENT", `${commandName} input is invalid: Private operation fields are not client inputs`);
   }
@@ -1387,8 +1387,9 @@ export class StudioHostClientFacade implements ClientTransport {
       case "workspace.openPath":
       case "workspace.forgetUnavailable":
       case "workspace.remove":
+      case "workspace.rename":
       case "workspace.pick": {
-        return this.#commandWorkspace(request as ClientCommandRequest<"workspace.open" | "workspace.pick" | "workspace.openPath" | "workspace.forgetUnavailable" | "workspace.remove">);
+        return this.#commandWorkspace(request as ClientCommandRequest<"workspace.open" | "workspace.pick" | "workspace.openPath" | "workspace.forgetUnavailable" | "workspace.remove" | "workspace.rename">);
       }
       case "workspace.file.writeText":
       case "fs.file.writeText":
@@ -3276,7 +3277,7 @@ export class StudioHostClientFacade implements ClientTransport {
    * never as a fabricated success.
    */
   async #commandWorkspace(
-    request: ClientCommandRequest<"workspace.open" | "workspace.pick" | "workspace.openPath" | "workspace.forgetUnavailable" | "workspace.remove">,
+    request: ClientCommandRequest<"workspace.open" | "workspace.pick" | "workspace.openPath" | "workspace.forgetUnavailable" | "workspace.remove" | "workspace.rename">,
   ): Promise<ClientCommandAccepted> {
     const service = this.#options.workspaces;
     if (service === undefined) {
@@ -3289,12 +3290,15 @@ export class StudioHostClientFacade implements ClientTransport {
       if (request.commandName === "workspace.openPath" && !service.openPath) throw clientError("CAPABILITY_UNAVAILABLE", hostText("此 Host 不支持从路径打开项目，请更新 Host", "This Host does not support opening projects by path; please update the Host"));
       if (request.commandName === "workspace.forgetUnavailable" && !service.forgetUnavailable) throw clientError("CAPABILITY_UNAVAILABLE", hostText("此 Host 不支持清理失效项目记录，请更新 Host", "This Host does not support forgetting unavailable projects; please update the Host"));
       if (request.commandName === "workspace.remove" && !service.remove) throw clientError("CAPABILITY_UNAVAILABLE", hostText("此 Host 不支持移除项目记录，请更新 Host", "This Host does not support removing project records; please update the Host"));
+      if (request.commandName === "workspace.rename" && !service.rename) throw clientError("CAPABILITY_UNAVAILABLE", hostText("此 Host 不支持重命名项目，请更新 Host", "This Host does not support renaming projects; please update the Host"));
       const result = request.commandName === "workspace.forgetUnavailable"
         ? await service.forgetUnavailable!()
         : request.commandName === "workspace.openPath"
         ? await service.openPath!(request.input as { readonly path: string })
         : request.commandName === "workspace.remove"
           ? await service.remove!(request.input as { readonly workspaceId: WorkspaceId; readonly deleteSessions?: boolean })
+          : request.commandName === "workspace.rename"
+          ? await service.rename!(request.input as { readonly workspaceId: WorkspaceId; readonly name: string })
           : request.commandName === "workspace.open"
           ? await service.open(request.input as { readonly workspaceId: WorkspaceId })
           : await service.pick(request.input as { readonly name?: string });

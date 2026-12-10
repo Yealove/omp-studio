@@ -12,7 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { beforeConversationLayoutChange } from "../conversation/conversationReflow";
 import { panelSize, SIDEBAR_LIMITS } from "../layout/workbenchLayout";
-import type { FormEvent as ReactFormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
+import type { DragEvent as ReactDragEvent, FormEvent as ReactFormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type { ClientBootstrap, SessionId, StudioClient, WorkspaceId, WorkspaceFileNode } from "@omp-studio/client-contract";
 import { AppIcon, Icon } from "../icons";
 import { MenuItem } from "../menus";
@@ -37,6 +37,7 @@ import { useSidebarActivity } from "./useSidebarActivity";
 import { ThreadCompletedChip } from "./ThreadCompletedChip";
 import { residentForSession, residentRowsOf, threadRunningFromLive } from "./threadRunning";
 import { sidebarProjectOrder } from "./projectOrder";
+import { environmentOrderStore, moveVisibleId, projectOrderStore, SIDEBAR_ENVIRONMENT_DRAG_TYPE, SIDEBAR_PROJECT_DRAG_TYPE, useProjectOrder } from "./orderMemory";
 import { isPlaceholderSessionTitle, projectHasSession, provisionalThreadForHistoryEntry, sidebarThreadTitle } from "./provisionalThread";
 import { waitKindFromLive } from "./threadWait";
 import { useGitRepository } from "../git/useGitRepository";
@@ -206,11 +207,13 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
     }
   };
   const runtime = state.clientState?.connection.runtime ?? state.bootstrap?.runtime;
-  // 项目树按显示名排序，与 projects.list 的「最近打开」顺序解耦：
-  // 切项目会刷新 lastOpenedAt，直接用 Host 顺序会让行位置在点击后跳变。
+  // 项目树按用户手动顺序排列；未排过的项目按显示名排在已排项目之后，
+  // 与 projects.list 的「最近打开」顺序解耦：切项目会刷新 lastOpenedAt，
+  // 直接用 Host 顺序会让行位置在点击后跳变。
+  const projectOrder = useProjectOrder(executionTarget.id ?? "local");
   const sidebarProjects = useMemo(
-    () => sidebarProjectOrder(state.model.workspaces),
-    [state.model.workspaces],
+    () => sidebarProjectOrder(state.model.workspaces, projectOrder),
+    [state.model.workspaces, projectOrder],
   );
   /* 侧栏「项目与对话」先按已连接环境分组，再按项目分组。 */
   const targetRegistry = useOptionalExecutionTargets();
@@ -282,6 +285,10 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
   const titleMetadata = useSessionTitles(client,{sessionId:liveSnapshot?.sessionId,available:runtime?.status === "connected",capabilities:usableCapabilityManifest(state.model.capabilities,state.clientState?.connection.capabilityManifest,state.bootstrap?.capabilityManifest)},titleTargets,state.route === "workbench");
   // 会话行 ⋯ 菜单：同一时刻至多一个弹层；Escape / 点外部关闭。
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [dragProjectId, setDragProjectId] = useState<string | null>(null);
+  const [dropProjectId, setDropProjectId] = useState<string | null>(null);
+  const [dragEnvironmentId, setDragEnvironmentId] = useState<string | null>(null);
+  const [dropEnvironmentId, setDropEnvironmentId] = useState<string | null>(null);
   /** 非 null = 当前弹层由行右键打开，贴该光标点；null = 由 ⋯ 按钮打开。 */
   const [rowMenuPoint, setRowMenuPoint] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -301,6 +308,75 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
     setOpenRowMenuId(null);
     action?.();
   };
+  const targetKey = executionTarget.id ?? "local";
+  const projectIds = sidebarProjects.map((workspace) => String(workspace.workspaceId));
+  const moveProject = (workspaceId: string, delta: number) => {
+    const index = projectIds.indexOf(workspaceId);
+    const next = index + delta;
+    if (index < 0 || next < 0 || next >= projectIds.length) return;
+    projectOrderStore(targetKey).set(moveVisibleId(projectIds, workspaceId, projectIds[next]!, delta > 0));
+  };
+  /** Drag start/drop for a project head row; ids stay inside this execution target. */
+  const projectDragHandlers = (workspaceId: string) => ({
+    draggable: true,
+    onDragStart: (event: ReactDragEvent<HTMLElement>) => {
+      event.dataTransfer.setData(SIDEBAR_PROJECT_DRAG_TYPE, workspaceId);
+      event.dataTransfer.effectAllowed = "move";
+      setDragProjectId(workspaceId);
+    },
+    onDragEnd: () => { setDragProjectId(null); setDropProjectId(null); },
+    onDragOver: (event: ReactDragEvent<HTMLElement>) => {
+      if (!event.dataTransfer.types.includes(SIDEBAR_PROJECT_DRAG_TYPE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropProjectId(workspaceId);
+    },
+    onDragLeave: (event: ReactDragEvent<HTMLElement>) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+      setDropProjectId((current) => current === workspaceId ? null : current);
+    },
+    onDrop: (event: ReactDragEvent<HTMLElement>) => {
+      const from = event.dataTransfer.getData(SIDEBAR_PROJECT_DRAG_TYPE) || dragProjectId;
+      event.preventDefault();
+      setDragProjectId(null);
+      setDropProjectId(null);
+      if (!from || from === workspaceId) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      projectOrderStore(targetKey).set(moveVisibleId(projectIds, from, workspaceId, event.clientY > rect.top + rect.height / 2));
+    },
+  });
+  const environmentIds = sidebarEnvironments.map((env) => env.id ?? "local");
+  const environmentDragHandlers = (envKey: string) => ({
+    draggable: true,
+    onDragStart: (event: ReactDragEvent<HTMLElement>) => {
+      event.dataTransfer.setData(SIDEBAR_ENVIRONMENT_DRAG_TYPE, envKey);
+      event.dataTransfer.effectAllowed = "move";
+      setDragEnvironmentId(envKey);
+    },
+    onDragEnd: () => { setDragEnvironmentId(null); setDropEnvironmentId(null); },
+  });
+  const environmentDropHandlers = (envKey: string) => ({
+    onDragOver: (event: ReactDragEvent<HTMLElement>) => {
+      if (!event.dataTransfer.types.includes(SIDEBAR_ENVIRONMENT_DRAG_TYPE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropEnvironmentId(envKey);
+    },
+    onDragLeave: (event: ReactDragEvent<HTMLElement>) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+      setDropEnvironmentId((current) => current === envKey ? null : current);
+    },
+    onDrop: (event: ReactDragEvent<HTMLElement>) => {
+      const from = event.dataTransfer.getData(SIDEBAR_ENVIRONMENT_DRAG_TYPE) || dragEnvironmentId;
+      event.preventDefault();
+      setDragEnvironmentId(null);
+      setDropEnvironmentId(null);
+      if (!from || from === envKey) return;
+      const head = event.currentTarget.querySelector<HTMLElement>(".sb-env-group-head") ?? event.currentTarget;
+      const rect = head.getBoundingClientRect();
+      environmentOrderStore().set(moveVisibleId(environmentIds, from, envKey, event.clientY > rect.top + rect.height / 2));
+    },
+  });
   const projectMenu = (project: SelectedProject, open: boolean, previewProject: boolean) => {
     const projectMenuId = `project:${project.id}`;
     const previewReason = marks ? t("common.unavailableInPreview") : t("common.unavailable");
@@ -320,6 +396,9 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
         <MenuItem icon="folder-open" disabled={shellReason !== undefined} title={shellReason} onClick={() => runRowAction(() => chrome.onOpenProjectDirectory(project))}>{t("shell.openInExplorer", { fileManager: fileManagerName(t) })}</MenuItem>
         <div className="menu-sep" />
         <MenuItem icon={open ? "chevron-u" : "chevron-d"} onClick={() => runRowAction(() => chrome.onToggleProject(project))}>{open ? t("common.collapse") : t("common.expand")}</MenuItem>
+        <MenuItem icon="pencil" disabled={previewProject} title={previewProject ? previewReason : undefined} onClick={() => runRowAction(() => chrome.onRenameProject(project))}>{t("shell.renameProject")}</MenuItem>
+        <MenuItem icon="chevron-u" disabled={previewProject || projectIds.indexOf(project.id) <= 0} onClick={() => runRowAction(() => moveProject(project.id, -1))}>{t("common.moveUp")}</MenuItem>
+        <MenuItem icon="chevron-d" disabled={previewProject || projectIds.indexOf(project.id) < 0 || projectIds.indexOf(project.id) >= projectIds.length - 1} onClick={() => runRowAction(() => moveProject(project.id, 1))}>{t("common.moveDown")}</MenuItem>
         <MenuItem icon="trash" danger disabled={previewProject || busyReason !== undefined} title={previewProject ? previewReason : busyReason} onClick={() => runRowAction(() => chrome.onRemoveProject(project.id as WorkspaceId))}>{t("shell.removeProject")}</MenuItem>
       </>}
     />;
@@ -725,7 +804,11 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
               const waitingCount = workspaceResidents.filter((resident) => resident.phase === "waiting").length;
               return (
                 <div className="project" key={workspace.workspaceId}>
-                  <div className="project-head-row" onContextMenu={(event) => openRowMenuAtCursor(event, `project:${workspace.workspaceId}`)}>
+                  <div
+                    className={`project-head-row${dragProjectId === String(workspace.workspaceId) ? " is-dragging" : ""}${dropProjectId === String(workspace.workspaceId) ? " is-drop-target" : ""}`}
+                    {...projectDragHandlers(String(workspace.workspaceId))}
+                    onContextMenu={(event) => openRowMenuAtCursor(event, `project:${workspace.workspaceId}`)}
+                  >
                     <button
                       className="project-head"
                       type="button"
@@ -748,6 +831,7 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
                         {waitingCount > 0 ? <span className="chip amber xs" aria-label={zh ? `等待 ${waitingCount}` : `${waitingCount} waiting`}>{waitingCount}</span> : null}
                       </span>
                     </button>
+                    <span className="p-grip" aria-hidden="true" title={t("shell.dragToReorder")}><Icon name="grip-dots" extra="sm" /></span>
                     {/* 悬停浮现的操作区：项目菜单与新建会话。 */}
                     <span className="p-actions">
                       {projectMenu({ id: workspace.workspaceId, name: workspace.name }, open, false)}
@@ -1004,8 +1088,12 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
           )}
           {peerEnvironments.map(env => {
             const key = env.id ?? "local";
-            return <div className="sb-env-group" key={key}>
-              <EnvironmentGroupHead env={env} busy={peerBusy === key} onActivate={() => activateEnvironment(env)} />
+            return <div
+              className={`sb-env-group${dropEnvironmentId === key ? " is-drop-target" : ""}${dragEnvironmentId === key ? " is-dragging" : ""}`}
+              key={key}
+              {...environmentDropHandlers(key)}
+            >
+              <EnvironmentGroupHead env={env} busy={peerBusy === key} onActivate={() => activateEnvironment(env)} {...environmentDragHandlers(key)} />
               <PeerEnvironmentProjects
                 env={env}
                 store={mdi?.store}

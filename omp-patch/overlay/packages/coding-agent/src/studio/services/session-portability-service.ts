@@ -18,6 +18,8 @@ import { StudioMediaFiles } from "./media-files";
 import { SessionControlError } from "./session-control-service";
 
 const MAX_BYTES = 64 * 1024 * 1024;
+/** Direct workspace transfers keep the archive on disk only briefly; no IPC body limit applies. */
+const MAX_WORKSPACE_BYTES = 512 * 1024 * 1024;
 const EXPIRES = 5 * 60_000;
 const clean = (cause: unknown) =>
 	String(cause instanceof Error ? cause.message : cause)
@@ -68,6 +70,51 @@ export class StudioSessionPortabilityService {
 		clearTimeout(pending.timer);
 		await fs.unlink(pending.file).catch(() => {});
 	}
+	/** Inspect an already-written archive and hold it for the matching confirm step. */
+	async #stageArchive(
+		file: string,
+		cwd: string,
+		owner: string,
+		token: string,
+		hash?: string,
+	): Promise<SessionImportPreview> {
+		const info = await inspectSessionArchive(file, cwd);
+		this.#check(owner);
+		const preview: SessionImportPreview = {
+			token,
+			expiresAt: Date.now() + EXPIRES,
+			sourceSessionId: info.id,
+			title: info.title,
+			sourceDirectory: info.cwd || "—",
+			destinationDirectory: cwd,
+			upstreamVersion: info.omp,
+			messages: info.messages,
+			artifacts: info.artifacts,
+			blobs: info.blobs,
+			conflicts: info.conflicts,
+		};
+		const timer = setTimeout(() => {
+			if (this.#pending?.preview.token === token) {
+				void this.#clearPending();
+				this.#status = { phase: "idle" };
+			}
+		}, EXPIRES);
+		timer.unref();
+		this.#pending = {
+			preview,
+			file,
+			cwd,
+			hash:
+				hash ??
+				createHash("sha256")
+					.update(await fs.readFile(file))
+					.digest("hex"),
+			owner,
+			timer,
+		};
+		this.#status = { phase: "complete", preview };
+		return preview;
+	}
 	async execute(operation: SessionPortabilityOperation): Promise<unknown> {
 		this.#check(operation.sessionId);
 		if (operation.kind === "session.portability.status")
@@ -115,34 +162,46 @@ export class StudioSessionPortabilityService {
 					cwd = operation.targetCwd ?? this.session.sessionManager.getCwd();
 				await fs.writeFile(file, input.bytes, { flag: "wx", mode: 0o600 });
 				try {
-					const info = await inspectSessionArchive(file, cwd);
-					this.#check(operation.sessionId);
-					const preview: SessionImportPreview = {
-						token,
-						expiresAt: Date.now() + EXPIRES,
-						sourceSessionId: info.id,
-						title: info.title,
-						sourceDirectory: info.cwd || "—",
-						destinationDirectory: cwd,
-						upstreamVersion: info.omp,
-						messages: info.messages,
-						artifacts: info.artifacts,
-						blobs: info.blobs,
-						conflicts: info.conflicts,
-					};
-					const timer = setTimeout(() => {
-						if (this.#pending?.preview.token === token) {
-							void this.#clearPending();
-							this.#status = { phase: "idle" };
-						}
-					}, EXPIRES);
-					timer.unref();
-					this.#pending = { preview, file, cwd, hash: input.meta.sha256, owner: operation.sessionId, timer };
-					this.#status = { phase: "complete", preview };
-					return preview;
+					return await this.#stageArchive(file, cwd, operation.sessionId, token, input.meta.sha256);
 				} catch (cause) {
 					await fs.unlink(file).catch(() => {});
 					throw cause;
+				}
+			}
+			if (operation.kind === "session.portability.prepareWorkspace") {
+				const { sourceCwd, targetCwd } = operation;
+				if (!sourceCwd || !targetCwd)
+					throw new SessionControlError("INVALID_ARGUMENT", "Source and destination workspaces are required");
+				this.#status = { phase: "preparing" };
+				await this.#clearPending();
+				// The source project has its own session bucket; the destination
+				// manager's directory would only contain this project's sessions.
+				const rows = await SessionManager.list(sourceCwd);
+				const row = rows.find(entry => entry.id === operation.sourceSessionId);
+				if (!row) throw new SessionControlError("INVALID_ARGUMENT", "Session is not in the source workspace");
+				const release = new FileSessionStorage().claimSession(operation.sourceSessionId, row.path);
+				if (!release)
+					throw new SessionControlError(
+						"COMMAND_BLOCKED",
+						"The source session is being written by another process",
+					);
+				const token = crypto.randomUUID(),
+					directory = path.join(files.directory, "session-imports");
+				await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+				const file = path.join(directory, token + ".tar");
+				try {
+					const packed = await packSession(row.path, file);
+					if (packed.id !== operation.sourceSessionId) throw new Error("Source session identity changed");
+					this.#check(operation.sessionId);
+					const size = await fs.lstat(file);
+					if (!size.isFile() || size.isSymbolicLink() || size.size > MAX_WORKSPACE_BYTES)
+						throw new Error("Session export exceeds the 512 MiB transfer limit");
+					return await this.#stageArchive(file, targetCwd, operation.sessionId, token);
+				} catch (cause) {
+					await fs.unlink(file).catch(() => {});
+					throw cause;
+				} finally {
+					release();
 				}
 			}
 			if (operation.kind === "session.portability.import") {

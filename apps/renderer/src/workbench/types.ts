@@ -148,6 +148,8 @@ export type ShellChrome = {
       显式 project 指向所在行的项目；缺省回落到当前活动项目。 */
   onOpenProjectInEditor: (project?: SelectedProject) => void;
   onOpenProjectDirectory: (project?: SelectedProject) => void;
+  /** 侧栏项目行 ⋯ 菜单「重命名项目」：打开 AppShell 内的显示名对话框，确认后发 workspace.rename。 */
+  onRenameProject: (project: SelectedProject) => void;
   /** 侧栏项目行 ⋯ 菜单「移除项目」：打开确认对话框（AppShell 内），确认后发 workspace.remove。 */
   onRemoveProject: (workspaceId: WorkspaceId) => void;
   /** undefined = 可用；否则为禁用原因（无真实 workspace / 非桌面端）。 */

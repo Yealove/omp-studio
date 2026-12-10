@@ -44,6 +44,16 @@ export type SessionPortabilityOperation =
 			targetCwd?: string;
 			inputTransfers?: Array<{ artifactId: string; transferId: string }>;
 	  }
+	| {
+			kind: "session.portability.prepareWorkspace";
+			sessionId: string;
+			sourceSessionId: string;
+			sourceWorkspaceId: string;
+			targetWorkspaceId: string;
+			/** Private Host-resolved paths; never accepted from a client. */
+			sourceCwd?: string;
+			targetCwd?: string;
+	  }
 	| { kind: "session.portability.import"; sessionId: string; token: string }
 	| { kind: "session.portability.cancel"; sessionId: string; token: string }
 	| { kind: "session.portability.moved"; sessionId: string; targetSessionId: string; label: string }
@@ -52,6 +62,7 @@ export interface SessionPortabilityResultMap {
 	"session.portability.pack": PortableExport;
 	"session.portability.anonymize": PortableExport;
 	"session.portability.prepare": SessionImportPreview;
+	"session.portability.prepareWorkspace": SessionImportPreview;
 	"session.portability.import": { sessionId: string; mode: "created" | "forked"; workspaceId?: string; cwd?: string };
 	"session.portability.cancel": { cancelled: true };
 	"session.portability.moved": { marked: true };
@@ -61,6 +72,7 @@ export const SESSION_PORTABILITY_KINDS = [
 	"session.portability.pack",
 	"session.portability.anonymize",
 	"session.portability.prepare",
+	"session.portability.prepareWorkspace",
 	"session.portability.import",
 	"session.portability.cancel",
 	"session.portability.moved",
@@ -102,6 +114,12 @@ export function validateSessionPortabilityOperation(value: unknown): void {
 			uuid(grant.transferId);
 			if (grant.artifactId !== row.artifactId) throw Error("Archive transfer mismatch");
 		}
+	} else if (row.kind === "session.portability.prepareWorkspace") {
+		identity(row.sourceSessionId);
+		text(row.sourceWorkspaceId, 512);
+		text(row.targetWorkspaceId, 512);
+		if (row.sourceCwd !== undefined) text(row.sourceCwd, 4096);
+		if (row.targetCwd !== undefined) text(row.targetCwd, 4096);
 	} else if (row.kind === "session.portability.status") {
 		// No fields beyond the session identity.
 	} else if (row.kind === "session.portability.import" || row.kind === "session.portability.cancel") {

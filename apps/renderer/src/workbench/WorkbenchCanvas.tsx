@@ -137,6 +137,7 @@ import { PlanReviewDeck, PlanViewDialog, type PlanOperationResult } from "../dec
 import { type PlanActionDetail, type PlanActionId } from "../deck/types";
 import { residentForSession } from "../sidebar/threadRunning";
 import { sidebarProjectOrder } from "../sidebar/projectOrder";
+import { useProjectOrder } from "../sidebar/orderMemory";
 import { provisionalThreadTitle } from "../sidebar/provisionalThread";
 import { type ThreadWaitKind } from "../sidebar/threadWait";
 import { ensureSelectedSessionActive, type NewSessionWaitResult } from "../sessionLifecycle";
@@ -316,6 +317,7 @@ export function WorkbenchCanvas({ workbenchVisible, railMode, layoutOverlayDismi
   const zhRef = useRef(zh);
   zhRef.current = zh;
   const executionTarget = useExecutionTarget();
+  const projectOrder = useProjectOrder(executionTarget.id ?? "local");
   const terminalStore = useTerminalStore();
   const [terminalBindingError, setTerminalBindingError] = useState<unknown>();
   const hostWritable = executionTarget.id !== null || localHostWritable;
@@ -782,7 +784,7 @@ export function WorkbenchCanvas({ workbenchVisible, railMode, layoutOverlayDismi
   const normalizedProjectQuery = contextProjectQuery.trim().toLocaleLowerCase();
   const previewProjectOptions = getPreviewProjects(zh).filter((project) => project.name.toLocaleLowerCase().includes(normalizedProjectQuery));
   // 项目选择器同样按稳定顺序，切换后列表不重排。
-  const workspaceOptions = sidebarProjectOrder(state.model.workspaces).filter((workspace) => workspace.name.toLocaleLowerCase().includes(normalizedProjectQuery));
+  const workspaceOptions = sidebarProjectOrder(state.model.workspaces, projectOrder).filter((workspace) => workspace.name.toLocaleLowerCase().includes(normalizedProjectQuery));
   const openCreateProject = () => {
     setContextProjectMenuOpen(false);
     setCreateProjectName("");

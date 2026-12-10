@@ -40,7 +40,7 @@ function chrome() {
     theme: "light", sidebarWidth: 272, splitRatio: 0.46, selectedHistoryId: null, selectedProject: null,
     skillsEnabledCount: 0, previewProjectId: "p1", previewThreadId: "t0", projectThreadLimits: {},
     hiddenPreviewThreads: new Set<string>(), projectShellAction: null,
-    onOpenProjectInEditor: vi.fn(), onOpenProjectDirectory: vi.fn(), onRemoveProject: vi.fn(),
+    onOpenProjectInEditor: vi.fn(), onOpenProjectDirectory: vi.fn(), onRenameProject: vi.fn(), onRemoveProject: vi.fn(),
     onSelectProject: vi.fn(), onOpenTerminalPanel: vi.fn(), onOpenProjectTerminal: vi.fn(),
   } as unknown as ComponentProps<typeof AppSidebar>["chrome"];
 }
