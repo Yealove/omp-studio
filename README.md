@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.23** 修复会话导出与产物另存，新增跨项目直接导入会话、侧栏环境与项目手动排序、按环境保留展开状态和项目重命名。内置 Runtime 为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.23)
+> **0.2.24** 托盘新增「重新载入页面」，白屏时不必重启即可恢复；时间旅行检查点显示所属请求文本。内置 Runtime 仍为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.24)
 
 <table>
 <tr>

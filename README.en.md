@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.23** fixes session export and artifact "Save a copy", and adds direct session import between projects, manual sidebar environment/project ordering, per-environment expansion memory and project renaming. Bundled Runtime: `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.23)
+> **0.2.24** adds "Reload Page" to the tray so a blank window can be recovered without restarting, and shows the request text on time-travel checkpoint cards. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.24)
 
 <table>
 <tr>

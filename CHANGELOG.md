@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-10
+
 ### Added
 
 - 托盘菜单新增「重新载入页面」：renderer 进程死亡导致窗口白屏、页面内已无法操作时，从托盘重载即可恢复页面，不必重启应用和 Host。文案随界面语言切换。
 - The tray menu gains "Reload Page": when a dead renderer leaves the window blank and the page itself can no longer be driven, reloading from the tray restores it without restarting the app or the Host. The label follows the UI language.
+- 时间旅行检查点显示所属请求文本：卡片多一行「请求」摘要，悬停可看全文，不再只有时间和文件数。
+- Time-travel checkpoints show the request text they belong to: each card gains a "Request" summary line with the full text on hover, instead of only a timestamp and file count.
 
 ## [0.2.23] - 2026-12-10
 
