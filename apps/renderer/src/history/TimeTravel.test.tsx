@@ -188,3 +188,86 @@ it("preview enable and restore only change local UI", async () => {
   expect(client.command).not.toHaveBeenCalled();
   window.history.replaceState(null, "", "/");
 });
+
+it("labels each checkpoint with its request text and keeps the full text on hover", async () => {
+  const longRequest =
+    "整理上游同步过程为文档，并验证类型检查、补丁回收和预览热更新，输出可复查的步骤说明";
+  const query = vi.fn(async (name: string) =>
+    name === "timeTravel.timeline.read"
+      ? {
+          branches: [],
+          activeLeafId: "a1",
+          events: [
+            {
+              id: "u1",
+              parentId: null,
+              createdAt: "2026-11-09T09:00:00Z",
+              kind: "user" as const,
+              title: "User",
+              detail: longRequest,
+            },
+            {
+              id: "a0",
+              parentId: "u1",
+              createdAt: "2026-11-09T09:05:00Z",
+              kind: "assistant" as const,
+              title: "Assistant",
+              detail: "完成",
+            },
+            {
+              id: "u2",
+              parentId: "a0",
+              createdAt: "2026-11-09T09:10:00Z",
+              kind: "user" as const,
+              title: "User",
+              detail: "第二个请求：修复类型错误",
+            },
+            {
+              id: "a1",
+              parentId: "u2",
+              createdAt: "2026-11-09T09:15:00Z",
+              kind: "assistant" as const,
+              title: "Assistant",
+              detail: "完成",
+            },
+          ],
+          points: [
+            {
+              id: "p-after",
+              leafId: "a0",
+              phase: "after" as const,
+              createdAt: "2026-11-09T09:06:00Z",
+              fileCount: 3,
+            },
+            {
+              id: "p-before",
+              leafId: "a0",
+              phase: "before" as const,
+              createdAt: "2026-11-09T09:09:00Z",
+              fileCount: 3,
+            },
+          ],
+        }
+      : {},
+  );
+  const client = {
+    query,
+    command: vi.fn(),
+    subscribe: () => () => {},
+    getState: () => ({ commands: {} }),
+  } as unknown as StudioClient;
+  const entry = {
+    sessionId: "session",
+    status: "active",
+    title: "Project",
+  } as SessionHistoryEntry;
+  render(
+    <I18nProvider forcedLanguage="zh">
+      <TimeTravelPane client={client} entry={entry} onOpen={() => {}} />
+    </I18nProvider>,
+  );
+  const after = await screen.findByTitle(longRequest);
+  expect(within(after).getByText(longRequest)).toBeTruthy();
+  const before = await screen.findByTitle("第二个请求：修复类型错误");
+  expect(within(before).getByText("第二个请求：修复类型错误")).toBeTruthy();
+});

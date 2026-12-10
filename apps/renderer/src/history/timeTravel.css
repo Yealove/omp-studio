@@ -306,6 +306,22 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.tt-pane .tt-checkpoint-request {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0 0;
+  min-width: 0;
+  color: var(--text-2);
+}
+.tt-pane .tt-request-label {
+  flex: none;
+}
+.tt-pane .tt-request-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .tt-pane .tt-card-head {
   gap: 6px 10px;
 }

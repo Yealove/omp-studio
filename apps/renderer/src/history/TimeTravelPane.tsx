@@ -101,6 +101,54 @@ export function TimeTravelPane({
     return [...events, ...points].sort((a, b) => a.time.localeCompare(b.time));
   }, [timeline]);
 
+  const eventsById = useMemo(
+    () => new Map((timeline?.events ?? []).map((event) => [event.id, event])),
+    [timeline],
+  );
+
+  /**
+   * Checkpoints store only the branch leaf, so recover the request text from
+   * the loaded events: a "before" point is the parent of the next user
+   * message; an "after" point sits on that turn's last message.
+   */
+  const requestText = (point: TimeTravelPoint): string | undefined => {
+    const events = timeline?.events ?? [];
+    if (point.phase === "before") {
+      const next = events.find(
+        (event) =>
+          event.kind === "user" &&
+          (event.parentId ?? null) === (point.leafId ?? null),
+      );
+      if (next?.detail) return next.detail;
+    } else if (point.phase === "after") {
+      let event = point.leafId ? eventsById.get(point.leafId) : undefined;
+      for (let depth = 0; event && depth < events.length; depth += 1) {
+        if (event.kind === "user" && event.detail) return event.detail;
+        event = event.parentId ? eventsById.get(event.parentId) : undefined;
+      }
+    }
+    if (point.phase === "before") {
+      const oldest = events[0]?.createdAt;
+      if (oldest !== undefined && point.createdAt < oldest) return undefined;
+      return events.find(
+        (event) =>
+          event.kind === "user" &&
+          event.detail.length > 0 &&
+          event.createdAt >= point.createdAt,
+      )?.detail;
+    }
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!;
+      if (
+        event.kind === "user" &&
+        event.detail.length > 0 &&
+        event.createdAt <= point.createdAt
+      )
+        return event.detail;
+    }
+    return undefined;
+  };
+
   const requestRestore = async (
     mode: RestoreKind,
     leafId: string | null,
@@ -344,55 +392,58 @@ export function TimeTravelPane({
             </div>
           ) : (
             <div className="tt-rail">
-              {rows.map((row) =>
-                row.type === "event" ? (
-                  <div
-                    className={`tt-node ${row.event.kind}`}
-                    key={`event:${row.event.id}`}
-                  >
-                    <div className="tt-card">
-                      <div className="tt-card-head">
-                        <b>
-                          {row.event.kind === "user"
-                            ? zh
-                              ? "用户请求"
-                              : "User request"
-                            : row.event.kind === "assistant" &&
-                                row.event.title === "Assistant"
+              {rows.map((row) => {
+                if (row.type === "event")
+                  return (
+                    <div
+                      className={`tt-node ${row.event.kind}`}
+                      key={`event:${row.event.id}`}
+                    >
+                      <div className="tt-card">
+                        <div className="tt-card-head">
+                          <b>
+                            {row.event.kind === "user"
                               ? zh
-                                ? "助手回复"
-                                : "Assistant"
-                              : row.event.kind === "system" && row.event.title === "Advisor"
-                                ? t("conversation.advisor")
-                                : row.event.title}
-                        </b>
-                        <time className="tiny mono" dateTime={row.time}>
-                          {formatTime(row.time)}
-                        </time>
-                      </div>
-                      {row.event.detail ? (
-                        <div className="small muted tt-card-body tt-event-detail">
-                          {row.event.detail}
+                                ? "用户请求"
+                                : "User request"
+                              : row.event.kind === "assistant" &&
+                                  row.event.title === "Assistant"
+                                ? zh
+                                  ? "助手回复"
+                                  : "Assistant"
+                                : row.event.kind === "system" && row.event.title === "Advisor"
+                                  ? t("conversation.advisor")
+                                  : row.event.title}
+                          </b>
+                          <time className="tiny mono" dateTime={row.time}>
+                            {formatTime(row.time)}
+                          </time>
                         </div>
-                      ) : null}
-                      {row.event.kind === "user" ||
-                      (row.event.kind === "assistant" &&
-                        row.event.title === "Assistant") ? (
-                        <button
-                          type="button"
-                          className="btn small outline tt-event-restore"
-                          disabled={busy || archived}
-                          onClick={() =>
-                            void requestRestore("conversation", row.event.id)
-                          }
-                        >
-                          <Icon name="rewind" extra="sm" />
-                          {zh ? "从这里恢复对话" : "Restore conversation here"}
-                        </button>
-                      ) : null}
+                        {row.event.detail ? (
+                          <div className="small muted tt-card-body tt-event-detail">
+                            {row.event.detail}
+                          </div>
+                        ) : null}
+                        {row.event.kind === "user" ||
+                        (row.event.kind === "assistant" &&
+                          row.event.title === "Assistant") ? (
+                          <button
+                            type="button"
+                            className="btn small outline tt-event-restore"
+                            disabled={busy || archived}
+                            onClick={() =>
+                              void requestRestore("conversation", row.event.id)
+                            }
+                          >
+                            <Icon name="rewind" extra="sm" />
+                            {zh ? "从这里恢复对话" : "Restore conversation here"}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ) : (
+                );
+                const request = requestText(row.point);
+                return (
                   <div
                     className="tt-node checkpoint"
                     key={`point:${row.point.id}`}
@@ -416,6 +467,14 @@ export function TimeTravelPane({
                           {formatTime(row.time)}
                         </time>
                       </div>
+                      {request ? (
+                        <p className="small tt-checkpoint-request" title={request}>
+                          <span className="tt-request-label">
+                            {zh ? "请求" : "Request"}
+                          </span>
+                          <span className="tt-request-text">{request}</span>
+                        </p>
+                      ) : null}
                       <div className="small muted tt-card-body">
                         {row.point.fileCount}{" "}
                         {zh ? "个文件已保存" : "files captured"} ·{" "}
@@ -475,8 +534,8 @@ export function TimeTravelPane({
                       </div>
                     </div>
                   </div>
-                ),
-              )}
+                );
+              })}
             </div>
           )}
         </>
