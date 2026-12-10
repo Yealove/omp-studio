@@ -1301,6 +1301,16 @@ export async function main(): Promise<void> {
           persistRoot: resolveProfilePersistRoot(app.getPath("appData")),
           locale: getDesktopLanguage(),
           onOpen: openWindow,
+          // A dead renderer leaves a title-only white window with no menu of
+          // its own; rebuilding it here is the only in-process recovery.
+          onReload: () => {
+            const target = rendererWindow;
+            if (target === null || target.isDestroyed()) return;
+            if (target.isMinimized()) target.restore();
+            if (!target.isVisible()) target.show();
+            target.focus();
+            target.webContents.reload();
+          },
           onQuit: requestQuit,
         });
         if (tray === undefined) {

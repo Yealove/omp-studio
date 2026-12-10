@@ -5,7 +5,8 @@
  * Electron，测试为假实现），因此本模块可被无头单测直接覆盖。
  *
  * 行为：窗口 close 在 main.ts 被拦截为 hide；托盘左键/菜单「打开页面」
- * 重新显示窗口，菜单「退出」走 composition 的 requestQuit（会话仍在
+ * 重新显示窗口，菜单「重新载入页面」重载 renderer（renderer 进程死亡后
+ * 白屏时的恢复入口），菜单「退出」走 composition 的 requestQuit（会话仍在
  * 流式输出时先弹原生确认框，文案与选项也在本模块）。首次隐藏到托盘弹
  * 一次 Windows 气泡，标记文件持久化在 `%APPDATA%\omp-studio\tray-hint-shown`，
  * 写失败静默容忍（下个进程再提示一次）。
@@ -22,6 +23,7 @@ export const TRAY_HINT_FILE_NAME = "tray-hint-shown";
 export interface TrayStrings {
   readonly tooltip: string;
   readonly open: string;
+  readonly reload: string;
   readonly quit: string;
 }
 
@@ -78,12 +80,12 @@ const isZh = (locale: string): boolean => locale.toLowerCase().startsWith("zh");
 export function trayStrings(locale: string, platform: NodeJS.Platform = process.platform): TrayStrings {
   if (platform === "darwin") {
     return isZh(locale)
-      ? { tooltip: "OMP Studio", open: "打开 OMP Studio", quit: "退出 OMP Studio" }
-      : { tooltip: "OMP Studio", open: "Open OMP Studio", quit: "Quit OMP Studio" };
+      ? { tooltip: "OMP Studio", open: "打开 OMP Studio", reload: "重新载入页面", quit: "退出 OMP Studio" }
+      : { tooltip: "OMP Studio", open: "Open OMP Studio", reload: "Reload Page", quit: "Quit OMP Studio" };
   }
   return isZh(locale)
-    ? { tooltip: "OMP Studio", open: "打开页面", quit: "退出" }
-    : { tooltip: "OMP Studio", open: "Open", quit: "Quit" };
+    ? { tooltip: "OMP Studio", open: "打开页面", reload: "重新载入页面", quit: "退出" }
+    : { tooltip: "OMP Studio", open: "Open", reload: "Reload Page", quit: "Quit" };
 }
 
 export function quitBusyDialogStrings(locale: string): QuitBusyStrings {
@@ -117,10 +119,11 @@ export function firstHideBalloonStrings(locale: string): BalloonStrings {
 /** 纯模板构造，供单测与 `Menu.buildFromTemplate` 共用。 */
 export function trayMenuTemplate(
   strings: TrayStrings,
-  actions: { open(): void; quit(): void },
+  actions: { open(): void; reload(): void; quit(): void },
 ): Array<{ label: string; click(): void } | { type: "separator" }> {
   return [
     { label: strings.open, click: actions.open },
+    { label: strings.reload, click: actions.reload },
     { type: "separator" as const },
     { label: strings.quit, click: actions.quit },
   ];
@@ -173,6 +176,8 @@ export function createAppTray(options: {
   /** 默认 `process.platform`；仅影响气泡（displayBalloon 仅 Windows）。 */
   readonly platform?: NodeJS.Platform;
   readonly onOpen: () => void;
+  /** Rebuild the main window's renderer; the recovery path for a blank window. */
+  readonly onReload: () => void;
   readonly onQuit: () => void;
 }): DesktopTray | undefined {
   if (options.iconPath === undefined) return undefined;
@@ -188,6 +193,7 @@ export function createAppTray(options: {
     tray.setToolTip(strings.tooltip);
     tray.setContextMenu(options.electron.buildMenu(trayMenuTemplate(strings, {
       open: options.onOpen,
+      reload: options.onReload,
       quit: options.onQuit,
     })));
   };

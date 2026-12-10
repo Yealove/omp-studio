@@ -129,15 +129,15 @@ async function until(condition: () => boolean): Promise<void> {
 
 describe("tray copy", () => {
   test("zh locales use Chinese, everything else English", () => {
-    assert.deepEqual(trayStrings("zh-CN", "win32"), { tooltip: "OMP Studio", open: "打开页面", quit: "退出" });
+    assert.deepEqual(trayStrings("zh-CN", "win32"), { tooltip: "OMP Studio", open: "打开页面", reload: "重新载入页面", quit: "退出" });
     assert.deepEqual(trayStrings("zh_TW", "win32"), trayStrings("zh-CN", "win32"));
-    assert.deepEqual(trayStrings("en-US", "win32"), { tooltip: "OMP Studio", open: "Open", quit: "Quit" });
+    assert.deepEqual(trayStrings("en-US", "win32"), { tooltip: "OMP Studio", open: "Open", reload: "Reload Page", quit: "Quit" });
     assert.deepEqual(trayStrings("de-DE", "win32"), trayStrings("en-US", "win32"));
   });
 
   test("macOS names the app in the menu, which opens on click instead of the window", () => {
-    assert.deepEqual(trayStrings("zh-CN", "darwin"), { tooltip: "OMP Studio", open: "打开 OMP Studio", quit: "退出 OMP Studio" });
-    assert.deepEqual(trayStrings("en-US", "darwin"), { tooltip: "OMP Studio", open: "Open OMP Studio", quit: "Quit OMP Studio" });
+    assert.deepEqual(trayStrings("zh-CN", "darwin"), { tooltip: "OMP Studio", open: "打开 OMP Studio", reload: "重新载入页面", quit: "退出 OMP Studio" });
+    assert.deepEqual(trayStrings("en-US", "darwin"), { tooltip: "OMP Studio", open: "Open OMP Studio", reload: "Reload Page", quit: "Quit OMP Studio" });
   });
 
   test("quit dialog: cancel is the default, quit must be explicit", () => {
@@ -165,24 +165,27 @@ describe("tray copy", () => {
 // Menu template
 // ---------------------------------------------------------------------------
 
-test("menu template wires open and quit through a separator", () => {
+test("menu template wires open, reload and quit through a separator", () => {
   const calls: string[] = [];
   const template = trayMenuTemplate(trayStrings("zh-CN", "win32"), {
     open: () => calls.push("open"),
+    reload: () => calls.push("reload"),
     quit: () => calls.push("quit"),
   });
-  assert.equal(template.length, 3);
-  const [open, separator, quit] = template;
-  assert.ok(open !== undefined && quit !== undefined);
+  assert.equal(template.length, 4);
+  const [open, reload, separator, quit] = template;
+  assert.ok(open !== undefined && reload !== undefined && quit !== undefined);
   assert.deepEqual(
-    [open, separator, quit].map((item) => (item === undefined ? undefined : "type" in item ? item.type : item.label)),
-    ["打开页面", "separator", "退出"],
+    [open, reload, separator, quit].map((item) => (item === undefined ? undefined : "type" in item ? item.type : item.label)),
+    ["打开页面", "重新载入页面", "separator", "退出"],
   );
   assert.ok("click" in open);
+  assert.ok("click" in reload);
   assert.ok("click" in quit);
   open.click();
+  reload.click();
   quit.click();
-  assert.deepEqual(calls, ["open", "quit"]);
+  assert.deepEqual(calls, ["open", "reload", "quit"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -199,6 +202,7 @@ describe("createAppTray", () => {
       locale: "zh-CN",
       platform: "win32",
       onOpen: () => {},
+      onReload: () => {},
       onQuit: () => {},
     }), undefined);
     const empty = fakeElectron({ imageEmpty: true });
@@ -209,11 +213,12 @@ describe("createAppTray", () => {
       locale: "zh-CN",
       platform: "win32",
       onOpen: () => {},
+      onReload: () => {},
       onQuit: () => {},
     }), undefined);
   });
 
-  test("wires tooltip, context menu and click to open/quit", async () => {
+  test("wires tooltip, context menu and click to open/reload/quit", async () => {
     await withTempPersistRoot(async (persistRoot) => {
       const calls: string[] = [];
       const { surface, tray } = fakeElectron();
@@ -224,6 +229,7 @@ describe("createAppTray", () => {
         locale: "zh-CN",
         platform: "win32",
         onOpen: () => calls.push("open"),
+        onReload: () => calls.push("reload"),
         onQuit: () => calls.push("quit"),
       });
       assert.ok(handle !== undefined);
@@ -231,11 +237,13 @@ describe("createAppTray", () => {
       assert.ok(tray.menu !== null);
       const items = tray.menu.template;
       assert.equal(items[0]?.label, "打开页面");
-      assert.equal(items[2]?.label, "退出");
+      assert.equal(items[1]?.label, "重新载入页面");
+      assert.equal(items[3]?.label, "退出");
       items[0]?.click?.();
-      items[2]?.click?.();
+      items[1]?.click?.();
+      items[3]?.click?.();
       tray.click();
-      assert.deepEqual(calls, ["open", "quit", "open"]);
+      assert.deepEqual(calls, ["open", "reload", "quit", "open"]);
     });
   });
 
@@ -249,6 +257,7 @@ describe("createAppTray", () => {
         locale: "zh-CN",
         platform: "win32",
         onOpen: () => {},
+        onReload: () => {},
         onQuit: () => {},
       });
       assert.ok(handle !== undefined);
@@ -274,6 +283,7 @@ describe("createAppTray", () => {
         locale: "zh-CN",
         platform: "darwin",
         onOpen: () => {},
+        onReload: () => {},
         onQuit: () => {},
       });
       assert.ok(handle !== undefined);
@@ -294,6 +304,7 @@ describe("createAppTray", () => {
         locale: "zh-CN",
         platform: "win32",
         onOpen: () => {},
+        onReload: () => {},
         onQuit: () => {},
       });
       assert.ok(handle !== undefined);
@@ -313,6 +324,7 @@ describe("createAppTray", () => {
         locale: "zh-CN",
         platform: "win32",
         onOpen: () => {},
+        onReload: () => {},
         onQuit: () => {},
       });
       assert.ok(handle !== undefined);
@@ -321,7 +333,8 @@ describe("createAppTray", () => {
       const enStrings = trayStrings("en", "win32");
       assert.equal(tray.toolTip, enStrings.tooltip);
       assert.equal(tray.menu?.template[0]?.label, enStrings.open);
-      assert.equal(tray.menu?.template[2]?.label, enStrings.quit);
+      assert.equal(tray.menu?.template[1]?.label, enStrings.reload);
+      assert.equal(tray.menu?.template[3]?.label, enStrings.quit);
       handle.notifyHiddenToTray?.();
       assert.equal(tray.balloonCalls[0]?.title, firstHideBalloonStrings("en").title);
     });
