@@ -3077,7 +3077,14 @@ export const en: LocaleDictionary = {
     "empty": "No Git repositories in this project",
     "emptyDetail": "Neither this directory nor its subdirectories (outside dependency and cache folders) are inside a Git worktree.",
     "summary": "{count} repositories · {changed} changed files · {conflicted} conflicted",
-    "truncated": "Too many directories; only part of the tree was scanned, so results may be incomplete."
+    "truncated": "Too many directories; only part of the tree was scanned, so results may be incomplete.",
+    "changes": "Changes",
+    "history": "History",
+    "filesChanged": "{count} changed files",
+    "noCommits": "No commits yet",
+    "loading": "Loading…",
+    "readOnly": "Read-only view. Open this repository as a project to edit it.",
+    "hostNeedsRestart": "This Host cannot read subproject Git repositories. Restart the app or reconnect the remote environment to deploy the current Host."
   },
   "git": {
     "title": "Git Version Control",

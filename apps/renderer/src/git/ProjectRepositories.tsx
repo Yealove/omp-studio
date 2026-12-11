@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GitProjectListReadModel, GitProjectRepositoryRecord, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 
 import { hostErrorMessage } from "../hostError";
@@ -7,6 +7,9 @@ import { useI18n } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { getPreviewProjectRepositories } from "../preview/projectRepositoriesPreview";
 import { Callout } from "../workspaces/StatusBits";
+import { RepositoryGitPanel } from "./RepositoryGitPanel";
+import { GitQuickCard } from "./GitQuickCard";
+import { GitWorkspaceProvider } from "./GitWorkspaceContext";
 import { WorkspaceEmpty } from "../workspaces/Workspace";
 import "./projectRepositories.css";
 
@@ -21,14 +24,15 @@ type ReadState = {
  * One project's repository inventory: every repository under the selected
  * project directory with its branch, sync state and working-tree tally.
  *
- * Read-only on purpose. Opening a nested repository as its own project goes
- * through the project switcher (`workspace.openPath`) so the shell, session
- * and dock all move together; this panel never half-switches the workspace.
+ * Expanding a nested repository mounts the same Git quick card as the
+ * project quick card, scoped to that repository (reads, writes and GitHub).
  */
-export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: {
+export function ProjectRepositoriesPane({ client, workspaceId, workspaceName, emptyAction }: {
   readonly client: StudioClient;
   readonly workspaceId?: WorkspaceId | undefined;
   readonly workspaceName?: string | undefined;
+  /** Rendered under the empty state, e.g. the Git panel's initialize action. */
+  readonly emptyAction?: ReactNode | undefined;
 }) {
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -40,12 +44,12 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: 
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const generation = useRef(0);
 
-  const read = useCallback(async () => {
+  const read = useCallback(async (refresh = false) => {
     if (preview || workspaceId === undefined) return;
     const current = ++generation.current;
     setState(previous => ({ ...(previous.source === source ? previous : { source }), source, loading: true }));
     try {
-      const list = await client.query("git.projects.list", { workspaceId });
+      const list = await client.query("git.projects.list", { workspaceId, ...(refresh ? { refresh: true } : {}) });
       if (generation.current !== current) return;
       setState({ source, list, loading: false });
     } catch (cause) {
@@ -80,6 +84,12 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: 
   const hasProject = preview || workspaceId !== undefined;
   const totalChanged = list?.repositories.reduce((sum, row) => sum + row.changedFiles, 0) ?? 0;
   const totalConflicted = list?.repositories.reduce((sum, row) => sum + row.conflictedFiles, 0) ?? 0;
+  // Hosts that predate repository scopes omit this flag; never send them a
+  // `repositoryPath`, which they would ignore and read as the project root.
+  const scopedReads = list?.rootIsRepository !== undefined;
+  // Grouped subprojects keep their rows collapsed but prefetch status, Diff
+  // and history, so expanding one shows already-loaded data.
+  const prefetchRepositories = list?.rootIsRepository === false && scopedReads;
 
   const toggle = (repositoryId: string) => setExpanded(previous => {
     const next = new Set(previous);
@@ -93,7 +103,7 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: 
       <Icon name="branch" extra="sm" />
       <span className="git-projects-name" data-tip={workspaceName}>{workspaceName ?? t("gitProjects.title")}</span>
       {preview && marks ? <span className="chip gray xs">{zh ? "演示" : "Demo"}</span> : null}
-      <button type="button" className="icon-btn small" aria-label={t("gitProjects.refresh")} data-tip={t("gitProjects.refresh")} disabled={preview || loading} onClick={() => void read()}>
+      <button type="button" className="icon-btn small" aria-label={t("gitProjects.refresh")} data-tip={t("gitProjects.refresh")} disabled={preview || loading} onClick={() => void read(true)}>
         <Icon name="refresh" extra="sm" />
       </button>
     </header>
@@ -101,6 +111,7 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: 
     {hasProject && loading && list === undefined ? <p className="git-projects-note" role="status">{t("gitProjects.scanning")}</p> : null}
     {error !== undefined ? <Callout tone="error">{error}</Callout> : null}
     {list !== undefined && list.repositories.length === 0 ? <WorkspaceEmpty icon="branch" title={t("gitProjects.empty")}>{t("gitProjects.emptyDetail")}</WorkspaceEmpty> : null}
+    {(error !== undefined || (list !== undefined && list.repositories.length === 0)) && emptyAction !== undefined ? <div className="git-projects-empty-action">{emptyAction}</div> : null}
     {list !== undefined && list.repositories.length > 0 ? <>
       <p className="git-projects-summary">{t("gitProjects.summary", { count: list.repositories.length, changed: totalChanged, conflicted: totalConflicted })}</p>
       {list.truncated ? <p className="git-projects-note" role="note">{t("gitProjects.truncated")}</p> : null}
@@ -109,6 +120,12 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName }: 
           key={`${row.repositoryId}:${row.projectPath}`}
           row={row}
           zh={zh}
+          t={t}
+          client={client}
+          workspaceId={workspaceId}
+          preview={preview}
+          scopedReads={scopedReads}
+          prefetch={prefetchRepositories}
           open={expanded.has(row.repositoryId)}
           onToggle={() => toggle(row.repositoryId)}
         />)}
@@ -126,9 +143,15 @@ function syncLabel(row: GitProjectRepositoryRecord): string | undefined {
   return parts.length === 0 ? undefined : parts.join(" ");
 }
 
-function RepositoryRow({ row, zh, open, onToggle }: {
+function RepositoryRow({ row, zh, t, client, workspaceId, preview, scopedReads, prefetch, open, onToggle }: {
   readonly row: GitProjectRepositoryRecord;
   readonly zh: boolean;
+  readonly t: (key: string) => string;
+  readonly client: StudioClient;
+  readonly workspaceId?: WorkspaceId | undefined;
+  readonly preview: boolean;
+  readonly scopedReads: boolean;
+  readonly prefetch: boolean;
   readonly open: boolean;
   readonly onToggle: () => void;
 }) {
@@ -154,23 +177,16 @@ function RepositoryRow({ row, zh, open, onToggle }: {
     </button>
     {open ? <div className="git-projects-detail">
       {row.unavailableReason !== undefined ? <p className="git-projects-note" role="status">{row.unavailableReason}</p> : null}
-      <dl className="git-projects-facts">
-        <div><dt>{zh ? "当前分支" : "Branch"}</dt><dd>{branch ?? "—"}</dd></div>
-        <div><dt>{zh ? "上游" : "Upstream"}</dt><dd>{row.upstream ?? "—"}</dd></div>
-        <div><dt>{zh ? "待推送 / 待拉取" : "Ahead / behind"}</dt><dd>{sync ?? "0"}</dd></div>
-        <div><dt>{zh ? "改动文件" : "Changed files"}</dt><dd>{row.changedFiles}{row.conflictedFiles > 0 ? ` · ${row.conflictedFiles} ${zh ? "冲突" : "conflicted"}` : ""}</dd></div>
-        <div><dt>{zh ? "Stash" : "Stash"}</dt><dd>{row.stashCount}</dd></div>
-        <div><dt>HEAD</dt><dd><code>{row.headOid ? row.headOid.slice(0, 7) : "—"}</code></dd></div>
-      </dl>
-      {row.localBranches.length > 0 ? <div className="git-projects-branches">
-        <p className="git-projects-label">{zh ? "本地分支" : "Local branches"}{row.branchesTruncated ? <span className="muted">{zh ? "（仅列出最近提交的）" : " (most recent only)"}</span> : null}</p>
-        <ul>
-          {row.localBranches.map(name => <li key={name} data-current={name === row.branch || undefined}>
-            <Icon name={name === row.branch ? "check" : "branch"} extra="sm" /><span>{name}</span>
-          </li>)}
-        </ul>
-      </div> : null}
-      <p className="git-projects-note muted">{zh ? "在左侧项目列表打开该仓库目录即可切换到它。" : "Open this repository directory in the project list to switch to it."}</p>
+      {!scopedReads ? <Callout tone="warn">{t("gitProjects.hostNeedsRestart")}</Callout>
+        : preview || workspaceId === undefined
+          ? <RepositoryGitPanel client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
+          : <div className="git-projects-embedded-git">
+            <GitWorkspaceProvider client={client} workspaceId={workspaceId} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
+              <GitQuickCard client={client} workspaceId={workspaceId} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})} workspaceName={row.name} visible worktrees={null} onOpen={() => {}} onReference={() => {}} onCommitReference={() => {}} />
+            </GitWorkspaceProvider>
+          </div>}
+    </div> : prefetch && scopedReads ? <div className="git-projects-detail" hidden>
+      <RepositoryGitPanel client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
     </div> : null}
   </li>;
 }

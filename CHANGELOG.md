@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.26] - 2026-12-11
+
+### Added
+
+- 多仓库项目的 Git 体验：项目根目录不是 Git 仓库时，扫描最近两层子目录并按仓库分组；每个子项目展开后使用与根仓库一致的 Git 快捷卡，可查看状态、变更、Diff、历史，并直接暂存、提交、切分支、管理 Worktree 与远程。Git 与 GitHub 读写都按 `repositoryPath` 落在子仓库。
+- Git experience for multi-repository projects: when the project root is not a Git repository, repositories within the nearest two levels are grouped; each subproject expands into the same Git quick card as a root repository, with status, changes, diffs, history, staging, commits, branches, worktrees and remotes. Git and GitHub reads and writes are scoped to `repositoryPath`.
+
+### Fixed
+
+- 子项目的 GitHub 远端探测不再在非 Git 的项目根目录执行，修复展开子项目时出现 `fatal: not a git repository` 的问题；旧 Host 会给出需要重启或重连的明确提示。
+- GitHub remote probing for subprojects no longer runs in a non-Git project root, fixing `fatal: not a git repository` when expanding a subproject; older Hosts now show a clear restart/reconnect message.
+
+### Changed
+
+- 多仓库扫描结果缓存 60 秒并共享进行中的扫描；子仓库内的 Git 操作不再清空项目仓库列表，避免每次操作后重新扫描整棵项目树。
+- Multi-repository scan results are cached for 60 seconds and concurrent scans are shared; Git operations inside a subproject no longer invalidate the repository inventory, avoiding a full project-tree rescan after every action.
+
 ## [0.2.25] - 2026-12-10
 
 ### Fixed

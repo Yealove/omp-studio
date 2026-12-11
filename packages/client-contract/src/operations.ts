@@ -66,6 +66,7 @@ import type {
   GitProjectListReadModel,
   GitRemoteListReadModel,
   GitRepositoryReadModel,
+  GitRepositoryScope,
   GitToolchainReadModel,
   GitWorktreeListReadModel,
 } from "./git.js";
@@ -189,17 +190,17 @@ export interface QueryInputMap extends RuntimeViewQueryMap, ContextViewQueryMap,
     readonly refresh?: boolean;
   };
   "git.toolchain.get": EmptyInput;
-  "git.projects.list": { readonly workspaceId: WorkspaceId };
-  "git.repository.get": { readonly workspaceId: WorkspaceId };
-  "git.repository.summary": { readonly workspaceId: WorkspaceId };
-  "git.diff.get": { readonly workspaceId: WorkspaceId; readonly path: string; readonly target: GitDiffTarget };
-  "git.branches.list": { readonly workspaceId: WorkspaceId };
-  "git.worktrees.list": { readonly workspaceId: WorkspaceId };
-  "git.remotes.list": { readonly workspaceId: WorkspaceId };
-  "git.log.list": { readonly workspaceId: WorkspaceId; readonly limit?: number; readonly skip?: number };
-  "git.commit.changes": { readonly workspaceId: WorkspaceId; readonly oid: string };
-  "git.commit.diff": { readonly workspaceId: WorkspaceId; readonly oid: string; readonly path: string };
-  "github.auth.get": { readonly workspaceId?: WorkspaceId; readonly remote?: string };
+  "git.projects.list": { readonly workspaceId: WorkspaceId; readonly refresh?: boolean };
+  "git.repository.get": GitRepositoryScope;
+  "git.repository.summary": GitRepositoryScope;
+  "git.diff.get": GitRepositoryScope & { readonly path: string; readonly target: GitDiffTarget };
+  "git.branches.list": GitRepositoryScope;
+  "git.worktrees.list": GitRepositoryScope;
+  "git.remotes.list": GitRepositoryScope;
+  "git.log.list": GitRepositoryScope & { readonly limit?: number; readonly skip?: number };
+  "git.commit.changes": GitRepositoryScope & { readonly oid: string };
+  "git.commit.diff": GitRepositoryScope & { readonly oid: string; readonly path: string };
+  "github.auth.get": { readonly workspaceId?: WorkspaceId; readonly repositoryPath?: string; readonly remote?: string };
   "github.repositories.list": GitHubTarget;
   "github.items.list": GitHubListInput;
   "github.items.get": GitHubItemInput;

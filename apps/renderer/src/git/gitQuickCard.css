@@ -119,3 +119,30 @@
   }
   .git-quick-body { flex: 0 1 auto; }
 }
+
+.git-quick-projects { max-height: 180px; margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; scrollbar-width: thin; }
+.git-quick-projects > li { border-bottom: 1px solid var(--border); }
+.git-quick-project-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto auto;
+  align-items: center;
+  width: 100%;
+  gap: var(--sp-6);
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.git-quick-project-row:hover { color: var(--accent); }
+.git-quick-project-row > .icon { color: var(--text-3); }
+.git-quick-project-detail { padding: 0 0 8px 16px; }
+.git-quick-projects > li:last-child { border-bottom: 0; }
+.git-quick-projects-name { min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+.git-quick-projects-branch { max-width: 110px; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-11); text-overflow: ellipsis; white-space: nowrap; }
+.git-quick-projects-count { color: var(--text-2); font-variant-numeric: tabular-nums; font-size: var(--fs-11); }
+.git-quick-projects-count[data-tone="warning"] { color: var(--git-modified); }
+.git-quick-projects-count[data-tone="danger"] { color: var(--git-conflict); font-weight: 600; }
+.git-quick-project-detail { display: flex; flex-direction: column; height: 360px; min-height: 0; }

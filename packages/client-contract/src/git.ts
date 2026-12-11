@@ -66,7 +66,17 @@ export interface GitRepositoryReadModel {
 export type GitDiffTarget = "working" | "staged";
 
 /**
- * One repository discovered under a project, for the multi-repository panel.
+ * Target of a Git read: the project directory itself or one repository
+ * discovered below it. The Host validates `repositoryPath` against the
+ * workspace root before running any command there.
+ */
+export interface GitRepositoryScope {
+  readonly workspaceId: WorkspaceId;
+  /** Project-relative repository directory. Omitted or empty at the project root. */
+  readonly repositoryPath?: string;
+}
+
+/** One repository discovered under a project, for the multi-repository panel.
  *
  * A project directory often holds several Git repositories (nested packages,
  * vendored sources, submodules). The Host walks the project tree to a bounded
@@ -105,6 +115,8 @@ export interface GitProjectListReadModel {
   readonly workspaceId: WorkspaceId;
   /** True only when the project directory itself is inside a repository. */
   readonly isRepository: boolean;
+  /** True when the project directory is a repository root (it has its own `.git`). */
+  readonly rootIsRepository: boolean;
   readonly repositories: ReadonlyArray<GitProjectRepositoryRecord>;
   /** Directories skipped by the depth or entry budget; reported, never guessed at. */
   readonly truncated: boolean;
@@ -278,6 +290,8 @@ export type GitOperation =
 export interface GitExecuteInput {
   /** Clone is allowed without a current workspace; every other operation requires it. */
   readonly workspaceId?: WorkspaceId;
+  /** Project-relative repository directory; omitted or empty at the project root. */
+  readonly repositoryPath?: string;
   readonly operation: GitOperation;
 }
 
@@ -357,6 +371,8 @@ export type GitHubOperation =
 export interface GitHubExecuteInput {
   readonly remote?: string;
   readonly workspaceId?: WorkspaceId;
+  /** Project-relative repository directory when acting on a nested repository. */
+  readonly repositoryPath?: string;
   readonly operation: GitHubOperation;
 }
 
@@ -377,6 +393,8 @@ export interface OperationProgress {
 
 export interface GitRepositoryChanged {
   readonly workspaceId: WorkspaceId;
+  /** Project-relative repository that changed, when the Host watches a nested repository. */
+  readonly repositoryPath?: string;
   readonly repositoryId?: GitRepositoryId;
   readonly revision?: string;
   readonly reason: "command" | "workspace" | "external";

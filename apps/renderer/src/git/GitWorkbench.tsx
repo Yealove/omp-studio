@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { PreviewGitPanel } from "../preview/surfaces";
 import { GitStatusPanel } from "./GitStatusPanel";
+import { ProjectRepositoriesPane } from "./ProjectRepositories";
+import { useGitWorkspace } from "./GitWorkspaceContext";
 import { GitHubPanel } from "./GitHubPanel";
 import { WorkspaceTabs } from "../workspaces/Workspace";
 import { useWideLayout } from "../layout/useWideLayout";
@@ -20,7 +22,9 @@ export function GitWorkbench(props: { client: StudioClient; workspaceId?: Worksp
 }
 function GitWorkbenchBody({ client, workspaceId, workspaceName, visible, worktrees, intent, onReference }: Parameters<typeof GitWorkbench>[0]) {
   const { preview } = usePreviewMode();
-  const { t } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
+  const shared = useGitWorkspace();
   const tabsId = useId();
   const [rootRef, wide] = useWideLayout<HTMLDivElement>(GIT_WIDE_MIN);
   const storage = `omp.git.view:${preview ? "preview" : workspaceId ?? "none"}`;
@@ -43,12 +47,24 @@ function GitWorkbenchBody({ client, workspaceId, workspaceName, visible, worktre
     setView(intent.view);
     localStorage.setItem(storage, intent.view);
   }, [intent, storage]);
+  // The project directory is not a repository: group the repositories found
+  // under it instead of showing Changes/History/Issues/PR for a root that has
+  // no repository to read.
+  const subprojects = !preview && shared.repository !== undefined && shared.repository.isRepository === false;
   const tabs = <WorkspaceTabs<View> id={tabsId} label={t("github.views")} value={view} onChange={chooseView} items={[
     { id: "changes", icon: "changes", label: t("github.changes") },
     { id: "history", icon: "history", label: t("github.history") },
     { id: "issue", icon: "alert-c", label: "Issues" },
     { id: "pr", icon: "branch", label: "PR" },
   ]} />;
+  if (subprojects) return <div className={`git-workbench${wide ? " is-wide" : ""}`} ref={rootRef}>
+    <div className="git-workbench-heading"><span className="ellipsis">{workspaceName ?? "Git"}</span></div>
+    <div className="git-view-body" role="region" aria-label={t("gitProjects.title")}>
+      <ProjectRepositoriesPane client={client} {...(workspaceId === undefined ? {} : { workspaceId })} {...(workspaceName === undefined ? {} : { workspaceName })} emptyAction={
+        <button className="btn small primary" disabled={shared.busy} onClick={() => void shared.execute({ kind: "init" })}>{zh ? "初始化仓库" : "Initialize repository"}</button>
+      } />
+    </div>
+  </div>;
   return <div className={`git-workbench${wide ? " is-wide" : ""}`} ref={rootRef}>
     <div className="git-workbench-heading"><span className="ellipsis">{workspaceName ?? "Git"}</span>{wide ? tabs : null}{worktrees}</div>
     {wide ? null : <div className="git-view-tabs">{tabs}</div>}

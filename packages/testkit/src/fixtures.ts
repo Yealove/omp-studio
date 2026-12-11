@@ -657,6 +657,7 @@ const QUERY_RESPONSES = {
     result: {
       workspaceId: WORKSPACE_ID,
       isRepository: true,
+      rootIsRepository: true,
       truncated: false,
       sampledAt: "2026-11-10T00:00:00.000Z",
       repositories: [

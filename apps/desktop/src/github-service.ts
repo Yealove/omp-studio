@@ -17,7 +17,7 @@ import type {
 import type { HostGitHubService } from "@omp-studio/host-client-api";
 import type { WorkspaceRegistry } from "@omp-studio/studio-host";
 import { realpath } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { GitWriteQueue, HostProcessError, HostProcessRunner } from "./git-process.js";
 
@@ -50,6 +50,7 @@ function safeMessage(error: unknown, cwd?: string): ClientError {
   if (error instanceof HostProcessError && error.kind === "timeout") return clientError("UNAVAILABLE", "GitHub operation timed out");
   const withoutCwd = cwd === undefined ? raw : raw.replaceAll(cwd, "[workspace]").replaceAll(cwd.replaceAll("\\", "/"), "[workspace]");
   const redacted = withoutCwd.replace(/https?:\/\/[^\s/@]+@/giu, "https://[redacted]@").replace(/\b(?:gh[opusr]_|github_pat_)[A-Za-z0-9_]+\b/gu, "[redacted]").replace(/\b[A-Za-z]:[\\/][^\s'"<>]+/gu, "[path]").replace(/(?:\/Users|\/home|\/mnt|\/tmp|\/var|\/private|\/Volumes)\/[^\s'"<>]+/gu, "[path]");
+  if (/not a git repository/iu.test(redacted)) return clientError("INVALID_ARGUMENT", "The selected workspace is not a Git repository");
   if (/not logged|authentication|HTTP 401|HTTP 403/iu.test(redacted)) return clientError("CAPABILITY_UNAVAILABLE", "GitHub CLI authentication is required");
   return clientError("INTERNAL_ERROR", redacted.slice(-2_000));
 }
@@ -140,10 +141,11 @@ function checkRecord(value: unknown): GitHubCheckRecord {
 }
 
 export class DesktopGithubService implements HostGitHubService {
+  readonly supportsRepositoryScope = true;
   readonly #runner: HostProcessRunner;
   readonly #queue: GitWriteQueue;
   readonly #reads = new GithubReads(
-    input => this.#repository(input.workspaceId, input.remote),
+    input => this.#repository(input, input.remote),
     async <T>(repo: { host: string; cwd: string }, args: readonly string[]): Promise<T> => {
       const result = await this.#run(["api", "--hostname", repo.host, ...args], { cwd: repo.cwd });
       const value = JSON.parse(result.stdout);
@@ -158,16 +160,23 @@ export class DesktopGithubService implements HostGitHubService {
   files(input: QueryInput<"github.pr.files">) { assertPrNumber(input.number); return this.#reads.files(input); }
   fileDiff(input: QueryInput<"github.pr.diff">) { assertPrNumber(input.number); return this.#reads.fileDiff(input); }
   async repositories(input: GitHubTarget): Promise<GitHubRepositories> {
-    const workspace = this.options.registry.get(input.workspaceId);
-    if (!workspace) throw clientError("INVALID_ARGUMENT", "Unknown workspace id");
-    const names = await this.#runner.run({ command: "git", args: ["remote"], cwd: workspace.canonicalPath, readOnly: true, timeoutMs: 15_000 });
+    const cwd = await this.#scopeDirectory(input);
     const repositories = [];
-    for (const remote of names.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
-      const result = await this.#runner.run({ command: "git", args: ["remote", "get-url", "--", remote], cwd: workspace.canonicalPath, readOnly: true, timeoutMs: 15_000 });
-      const parsed = parseRemote(result.stdout);
-      if (parsed && (parsed.host === "github.com" || parsed.host.includes("github") || parsed.host.endsWith(".ghe.com"))) {
-        repositories.push({ ...parsed, remote, url: `https://${parsed.host}/${parsed.ownerRepo}` });
+    try {
+      const names = await this.#runner.run({ command: "git", args: ["remote"], cwd, readOnly: true, timeoutMs: 15_000 });
+      for (const remote of names.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+        const result = await this.#runner.run({ command: "git", args: ["remote", "get-url", "--", remote], cwd, readOnly: true, timeoutMs: 15_000 });
+        const parsed = parseRemote(result.stdout);
+        if (parsed && (parsed.host === "github.com" || parsed.host.includes("github") || parsed.host.endsWith(".ghe.com"))) {
+          repositories.push({ ...parsed, remote, url: `https://${parsed.host}/${parsed.ownerRepo}` });
+        }
       }
+    } catch (error) {
+      const message = safeMessage(error, cwd);
+      if (/not a git repository/iu.test(message.message)) {
+        throw clientError("INVALID_ARGUMENT", "The selected workspace is not a Git repository");
+      }
+      throw message;
     }
     return { workspaceId: input.workspaceId, repositories };
   }
@@ -183,33 +192,54 @@ export class DesktopGithubService implements HostGitHubService {
     } catch (error) { throw safeMessage(error, options.cwd); }
   }
 
-  async #repository(workspaceId: WorkspaceId, remoteName = "origin"): Promise<GithubRepository> {
-    assertSafeArg(remoteName, "remote name");
-    const workspace = this.options.registry.get(workspaceId);
+  async #scopeDirectory(input: { readonly workspaceId: WorkspaceId; readonly repositoryPath?: string }): Promise<string> {
+    const workspace = this.options.registry.get(input.workspaceId);
     if (workspace === undefined) throw clientError("INVALID_ARGUMENT", "Unknown workspace id");
+    const root = await realpath(workspace.canonicalPath).catch(() => resolve(workspace.canonicalPath));
+    const value = input.repositoryPath;
+    if (value === undefined || value === "") return root;
+    const normalized = value.replaceAll("\\", "/").replace(/^\.\//u, "");
+    if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized)) {
+      throw clientError("INVALID_ARGUMENT", "Repository path must be project-relative");
+    }
+    const parts = normalized.split("/");
+    if (parts.some(part => part.length === 0 || part === "." || part === "..")) {
+      throw clientError("INVALID_ARGUMENT", "Repository path escapes the project");
+    }
+    const target = await realpath(resolve(root, ...parts)).catch(() => resolve(root, ...parts));
+    const inside = relative(root, target);
+    if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      throw clientError("INVALID_ARGUMENT", "Repository path escapes the project");
+    }
+    return target;
+  }
+
+  async #repository(input: { readonly workspaceId: WorkspaceId; readonly repositoryPath?: string }, remoteName = "origin"): Promise<GithubRepository> {
+    assertSafeArg(remoteName, "remote name");
+    const cwd = await this.#scopeDirectory(input);
     let remote: string;
     let commonDir: string;
     try {
       const [remoteResult, commonResult] = await Promise.all([
-        this.#runner.run({ command: "git", args: ["remote", "get-url", "--", remoteName], cwd: workspace.canonicalPath, timeoutMs: 15_000, readOnly: true }),
-        this.#runner.run({ command: "git", args: ["rev-parse", "--git-common-dir"], cwd: workspace.canonicalPath, timeoutMs: 15_000, readOnly: true }),
+        this.#runner.run({ command: "git", args: ["remote", "get-url", "--", remoteName], cwd, timeoutMs: 15_000, readOnly: true }),
+        this.#runner.run({ command: "git", args: ["rev-parse", "--git-common-dir"], cwd, timeoutMs: 15_000, readOnly: true }),
       ]);
       remote = remoteResult.stdout;
       const rawCommon = commonResult.stdout.trim();
-      const resolvedCommon = resolve(isAbsolute(rawCommon) ? rawCommon : resolve(workspace.canonicalPath, rawCommon));
+      const resolvedCommon = resolve(isAbsolute(rawCommon) ? rawCommon : resolve(cwd, rawCommon));
       try { commonDir = await realpath(resolvedCommon); } catch { commonDir = resolvedCommon; }
-    } catch (error) { throw safeMessage(error, workspace.canonicalPath); }
+    } catch (error) { throw safeMessage(error, cwd); }
     const parsed = parseRemote(remote);
     if (parsed === undefined || (!parsed.host.endsWith("github.com") && !parsed.host.includes("github"))) {
       throw clientError("CAPABILITY_UNAVAILABLE", "The selected remote is not a GitHub repository");
     }
-    return { cwd: workspace.canonicalPath, host: parsed.host, ownerRepo: parsed.ownerRepo, commonDir, remote: remoteName, url: `https://${parsed.host}/${parsed.ownerRepo}` };
+    return { cwd, host: parsed.host, ownerRepo: parsed.ownerRepo, commonDir, remote: remoteName, url: `https://${parsed.host}/${parsed.ownerRepo}` };
   }
 
   async auth(input: QueryInput<"github.auth.get">): Promise<GitHubAuthReadModel> {
     let host = "github.com";
     if (input.workspaceId !== undefined) {
-      try { host = (await this.#repository(input.workspaceId, input.remote)).host; } catch { /* use github.com */ }
+      try { host = (await this.#repository({ workspaceId: input.workspaceId, ...(input.repositoryPath === undefined ? {} : { repositoryPath: input.repositoryPath }) }, input.remote)).host; } catch { /* use github.com */ }
     }
     try {
       const result = await this.#run(["auth", "status", "--hostname", host, "--json", "hosts"], { allowedExitCodes: [1] });
@@ -240,7 +270,7 @@ export class DesktopGithubService implements HostGitHubService {
 
   async pullRequest(input: QueryInput<"github.pr.get">): Promise<GitHubPullRequestDetailReadModel> {
     const number = assertPrNumber(input.number);
-    const repo = await this.#repository(input.workspaceId, input.remote);
+    const repo = await this.#repository(input, input.remote);
     const result = await this.#run(["pr", "view", String(number), "--repo", `${repo.host}/${repo.ownerRepo}`, "--json", PR_FIELDS], { cwd: repo.cwd });
     const checks = await this.checks(input);
     return { workspaceId: input.workspaceId, pullRequest: pullRequest(JSON.parse(result.stdout)), checks: checks.checks };
@@ -248,7 +278,7 @@ export class DesktopGithubService implements HostGitHubService {
 
   async checks(input: QueryInput<"github.pr.checks">): Promise<GitHubChecksReadModel> {
     const number = assertPrNumber(input.number);
-    const repo = await this.#repository(input.workspaceId, input.remote);
+    const repo = await this.#repository(input, input.remote);
     const result = await this.#run(["pr", "checks", String(number), "--repo", `${repo.host}/${repo.ownerRepo}`, "--json", "bucket,name,state,link,workflow"], { cwd: repo.cwd, allowedExitCodes: [8, 1] });
     if (result.exitCode === 1 && !result.stdout.trim() && !/no checks reported/iu.test(result.stderr)) throw clientError("INTERNAL_ERROR", result.stderr || "Unable to read PR checks");
     const rows = result.stdout.trim() ? JSON.parse(result.stdout) as unknown : [];
@@ -278,7 +308,7 @@ export class DesktopGithubService implements HostGitHubService {
         return { operation: operation.kind, message: "GitHub account signed out" };
       }
       if (input.workspaceId === undefined) throw clientError("INVALID_ARGUMENT", "workspaceId is required for PR operations");
-      const repo = await this.#repository(input.workspaceId, input.remote);
+      const repo = await this.#repository({ workspaceId: input.workspaceId, ...(input.repositoryPath === undefined ? {} : { repositoryPath: input.repositoryPath }) }, input.remote);
       const repoArg = `${repo.host}/${repo.ownerRepo}`;
       let args: string[];
       let stdin: string | undefined;

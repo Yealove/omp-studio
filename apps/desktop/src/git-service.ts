@@ -23,6 +23,7 @@ import type {
   GitRemoteRecord,
   GitRepositoryId,
   GitRepositoryReadModel,
+  GitRepositoryScope,
   GitToolchainReadModel,
   GitWorktreeId,
   GitWorktreeListReadModel,
@@ -60,11 +61,12 @@ const SWITCH_BLOCKED_FILE_LIMIT = 500;
 // submodules, vendored sources). The walk is bounded on depth, directories and
 // reported repositories so a huge tree cannot stall the panel; skipping
 // dependency caches keeps the scan on the user's own sources.
-const PROJECT_SCAN_DEPTH = 4;
+const PROJECT_SCAN_DEPTH = 2;
 const PROJECT_SCAN_DIRECTORY_LIMIT = 4_000;
-const PROJECT_SCAN_REPOSITORY_LIMIT = 48;
+const PROJECT_SCAN_REPOSITORY_LIMIT = 500;
 const PROJECT_SCAN_CONCURRENCY = 8;
 const PROJECT_SCAN_BRANCH_LIMIT = 40;
+const PROJECT_SCAN_CACHE_MS = 60_000;
 const PROJECT_SCAN_SKIPPED: Readonly<Record<string, true>> = {
   ".git": true, ".hg": true, ".svn": true, node_modules: true, ".venv": true, venv: true,
   __pycache__: true, ".cache": true, ".next": true, ".turbo": true, ".yarn": true,
@@ -80,8 +82,9 @@ interface RepositoryIdentity {
   readonly worktreeId: GitWorktreeId;
 }
 
-/** Per-workspace external-change watch state. Working-tree edits are not covered. */
+/** Per-scope external-change watch state. Working-tree edits are not covered. */
 interface RepositoryWatchEntry {
+  readonly scope: GitRepositoryScope;
   readonly gitDir: string;
   readonly commonDir: string;
   readonly handles: Set<FSWatcher>;
@@ -123,6 +126,26 @@ function normalizeRelativePath(value: string): string {
     throw clientError("INVALID_ARGUMENT", "Git path escapes the repository");
   }
   return parts.join("/");
+}
+
+/** Status reports an embedded repository as `dir/`; the trailing slash is a directory marker. */
+function normalizeStatusPath(value: string): string {
+  return normalizeRelativePath(value.replace(/\/+$/u, ""));
+}
+
+/** Empty or omitted means the project directory itself; other values stay repository-relative. */
+function normalizeRepositoryPath(value: string | undefined): string {
+  return value === undefined || value === "" ? "" : normalizeRelativePath(value);
+}
+
+/**
+ * Cache and watcher key for one repository scope. Normalization here is only
+ * canonical spelling (`./`, separators); the strict containment check runs
+ * when the scope is resolved, so an invalid path can never alias a valid one.
+ */
+function scopeKey(scope: GitRepositoryScope): string {
+  const path = (scope.repositoryPath ?? "").replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+  return `${scope.workspaceId}\0${path}`;
 }
 
 /** File operations accept filenames, not Git wildcard or magic expressions. */
@@ -319,13 +342,13 @@ function parseStatus(stdout: string): {
     }
     if (record.startsWith("# stash ")) { stashCount = Number(record.slice(8)) || 0; continue; }
     if (record.startsWith("? ")) {
-      changes.push({ path: normalizeRelativePath(record.slice(2)), index: "unmodified", worktree: "untracked", conflicted: false });
+      changes.push({ path: normalizeStatusPath(record.slice(2)), index: "unmodified", worktree: "untracked", conflicted: false });
       continue;
     }
     if (record.startsWith("1 ")) {
       const parsed = splitStatusFields(record, 8);
       const xy = parsed.fields[1] ?? "..";
-      changes.push({ path: normalizeRelativePath(parsed.path), index: stateFor(xy[0] ?? "."), worktree: stateFor(xy[1] ?? "."), conflicted: xy.includes("U") });
+      changes.push({ path: normalizeStatusPath(parsed.path), index: stateFor(xy[0] ?? "."), worktree: stateFor(xy[1] ?? "."), conflicted: xy.includes("U") });
       continue;
     }
     if (record.startsWith("2 ")) {
@@ -334,8 +357,8 @@ function parseStatus(stdout: string): {
       const originalPath = records[index + 1];
       if (originalPath !== undefined) index += 1;
       changes.push({
-        path: normalizeRelativePath(parsed.path),
-        ...(originalPath ? { originalPath: normalizeRelativePath(originalPath) } : {}),
+        path: normalizeStatusPath(parsed.path),
+        ...(originalPath ? { originalPath: normalizeStatusPath(originalPath) } : {}),
         index: stateFor(xy[0] ?? "."),
         worktree: stateFor(xy[1] ?? "."),
         conflicted: xy.includes("U"),
@@ -344,7 +367,7 @@ function parseStatus(stdout: string): {
     }
     if (record.startsWith("u ")) {
       const parsed = splitStatusFields(record, 10);
-      changes.push({ path: normalizeRelativePath(parsed.path), index: "conflicted", worktree: "conflicted", conflicted: true });
+      changes.push({ path: normalizeStatusPath(parsed.path), index: "conflicted", worktree: "conflicted", conflicted: true });
     }
   }
   return {
@@ -418,16 +441,19 @@ class GitPreferencesStore {
 }
 
 export class DesktopGitService implements HostGitService {
-  readonly #repositoryReads = new Map<WorkspaceId, Promise<GitRepositoryReadModel>>();
-  readonly #summaryReads = new Map<WorkspaceId, Promise<QueryResult<"git.repository.summary">>>();
-  readonly #identities = new Map<WorkspaceId, { cwd: string; expires: number; read: Promise<RepositoryIdentity> }>();
-  readonly #statuses = new Map<WorkspaceId, Promise<{ identity: RepositoryIdentity; stdout: string; parsed: ReturnType<typeof parseStatus> }>>();
+  readonly #repositoryReads = new Map<string, Promise<GitRepositoryReadModel>>();
+  readonly #summaryReads = new Map<string, Promise<QueryResult<"git.repository.summary">>>();
+  readonly #projectReads = new Map<WorkspaceId, Promise<GitProjectListReadModel>>();
+  readonly #projectCache = new Map<WorkspaceId, { at: number; value: GitProjectListReadModel }>();
+  readonly #identities = new Map<string, { cwd: string; expires: number; read: Promise<RepositoryIdentity> }>();
+  readonly #statuses = new Map<string, Promise<{ identity: RepositoryIdentity; stdout: string; parsed: ReturnType<typeof parseStatus> }>>();
   readonly #runner: HostProcessRunner;
   readonly #queue: GitWriteQueue;
   readonly #preferences: GitPreferencesStore;
-  readonly #externalListeners = new Set<(change: { workspaceId: WorkspaceId }) => void>();
-  readonly #repoWatches = new Map<WorkspaceId, RepositoryWatchEntry>();
-  readonly #externalSuppressUntil = new Map<WorkspaceId, number>();
+  readonly #externalListeners = new Set<(change: { workspaceId: WorkspaceId; repositoryPath?: string }) => void>();
+  readonly #repoWatches = new Map<string, RepositoryWatchEntry>();
+  readonly #externalSuppressUntil = new Map<string, number>();
+  readonly supportsRepositoryScope = true;
 
   constructor(readonly options: GitServiceOptions) {
     this.#runner = options.runner ?? new HostProcessRunner();
@@ -446,19 +472,19 @@ export class DesktopGitService implements HostGitService {
   }
 
   dispose(): void {
-    this.#identities.clear(); this.#statuses.clear(); this.#repositoryReads.clear(); this.#summaryReads.clear();
+    this.#identities.clear(); this.#statuses.clear(); this.#repositoryReads.clear(); this.#summaryReads.clear(); this.#projectReads.clear(); this.#projectCache.clear();
     for (const workspaceId of this.#repoWatches.keys()) this.#releaseRepositoryWatch(workspaceId);
     this.#externalSuppressUntil.clear();
   }
 
-  #releaseRepositoryWatch(workspaceId: WorkspaceId): void {
-    const entry = this.#repoWatches.get(workspaceId);
+  #releaseRepositoryWatch(key: string): void {
+    const entry = this.#repoWatches.get(key);
     if (entry !== undefined) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
       for (const handle of entry.handles) handle.close();
-      this.#repoWatches.delete(workspaceId);
+      this.#repoWatches.delete(key);
     }
-    this.#externalSuppressUntil.delete(workspaceId);
+    this.#externalSuppressUntil.delete(key);
   }
 
   /**
@@ -469,11 +495,12 @@ export class DesktopGitService implements HostGitService {
    * agent edits files constantly and each notification makes the Renderer
    * re-read the whole repository status.
    */
-  #watchRepository(workspaceId: WorkspaceId, identity: RepositoryIdentity): void {
-    const existing = this.#repoWatches.get(workspaceId);
+  #watchRepository(key: string, scope: GitRepositoryScope, identity: RepositoryIdentity): void {
+    const existing = this.#repoWatches.get(key);
     if (existing !== undefined && existing.gitDir === identity.gitDir && existing.commonDir === identity.commonDir) return;
-    if (existing !== undefined) this.#releaseRepositoryWatch(workspaceId);
+    if (existing !== undefined) this.#releaseRepositoryWatch(key);
     const entry: RepositoryWatchEntry = {
+      scope,
       gitDir: identity.gitDir,
       commonDir: identity.commonDir,
       handles: new Set(),
@@ -488,7 +515,7 @@ export class DesktopGitService implements HostGitService {
     for (const target of targets) {
       const attach = (recursive: boolean): FSWatcher | undefined => {
         try {
-          const handle = watch(target.path, { persistent: false, ...(recursive ? { recursive: true } : {}) }, () => this.#scheduleExternal(workspaceId));
+          const handle = watch(target.path, { persistent: false, ...(recursive ? { recursive: true } : {}) }, () => this.#scheduleExternal(key));
           entry.handles.add(handle);
           handle.on("error", () => {
             handle.close();
@@ -504,17 +531,21 @@ export class DesktopGitService implements HostGitService {
       if (target.recursive && attach(true) === undefined) attach(false);
       else if (!target.recursive) attach(false);
     }
-    this.#repoWatches.set(workspaceId, entry);
+    this.#repoWatches.set(key, entry);
   }
 
-  #scheduleExternal(workspaceId: WorkspaceId): void {
-    const entry = this.#repoWatches.get(workspaceId);
+  #scheduleExternal(key: string): void {
+    const entry = this.#repoWatches.get(key);
     if (entry === undefined) return;
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
-      if ((this.#externalSuppressUntil.get(workspaceId) ?? 0) > Date.now()) return;
-      for (const listener of this.#externalListeners) listener({ workspaceId });
+      if ((this.#externalSuppressUntil.get(key) ?? 0) > Date.now()) return;
+      const scope = entry.scope;
+      for (const listener of this.#externalListeners) listener({
+        workspaceId: scope.workspaceId,
+        ...(scope.repositoryPath === undefined ? {} : { repositoryPath: scope.repositoryPath }),
+      });
     }, EXTERNAL_DEBOUNCE_MS);
   }
 
@@ -545,21 +576,35 @@ export class DesktopGitService implements HostGitService {
     }
   }
 
-  async #identity(workspaceId: WorkspaceId): Promise<RepositoryIdentity> {
-    const cwd = this.#workspace(workspaceId).canonicalPath;
-    const cached = this.#identities.get(workspaceId);
+  /** Project directory or one repository below it; contained to the workspace root. */
+  async #scopeDirectory(scope: GitRepositoryScope): Promise<string> {
+    const root = await canonicalPath(this.#workspace(scope.workspaceId).canonicalPath);
+    const path = normalizeRepositoryPath(scope.repositoryPath);
+    if (!path) return root;
+    const target = await canonicalPath(resolve(root, ...path.split("/")));
+    const inside = relative(root, target);
+    if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      throw clientError("INVALID_ARGUMENT", "Repository path escapes the project");
+    }
+    return target;
+  }
+
+  async #identity(scope: GitRepositoryScope): Promise<RepositoryIdentity> {
+    const key = scopeKey(scope);
+    const cwd = await this.#scopeDirectory(scope);
+    const cached = this.#identities.get(key);
     if (cached?.cwd === cwd && cached.expires > Date.now()) {
-      this.#identities.delete(workspaceId); this.#identities.set(workspaceId, cached);
+      this.#identities.delete(key); this.#identities.set(key, cached);
       return cached.read;
     }
     const entry = { cwd, expires: Date.now() + 120_000, read: this.#resolveIdentity(cwd) };
     entry.read = entry.read.then(identity => {
       // An evicted or disposed read may finish later; it no longer owns native watchers.
-      if (this.#identities.get(workspaceId) === entry) this.#watchRepository(workspaceId, identity);
+      if (this.#identities.get(key) === entry) this.#watchRepository(key, scope, identity);
       return identity;
     });
     void entry.read.catch(() => { entry.expires = Date.now() + 2000; });
-    this.#identities.delete(workspaceId); this.#identities.set(workspaceId, entry);
+    this.#identities.delete(key); this.#identities.set(key, entry);
     while (this.#identities.size > IDENTITY_CACHE_LIMIT) {
       const oldest = this.#identities.keys().next().value!;
       this.#identities.delete(oldest); this.#releaseRepositoryWatch(oldest);
@@ -569,15 +614,14 @@ export class DesktopGitService implements HostGitService {
 
   /** Repository identity for any directory inside a worktree (a project or a nested repository). */
   async #resolveIdentity(cwd: string): Promise<RepositoryIdentity> {
-    const [top, common, gitDir] = await Promise.all([
-      this.#git(cwd, ["rev-parse", "--show-toplevel"], { readOnly: true }),
-      this.#git(cwd, ["rev-parse", "--git-common-dir"], { readOnly: true }),
-      this.#git(cwd, ["rev-parse", "--git-dir"], { readOnly: true }),
-    ]);
+    // One process for all three paths; this runs once per repository in the
+    // multi-repository scan and once per scoped read.
+    const output = (await this.#git(cwd, ["rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir"], { readOnly: true })).stdout;
+    const [top = "", common = "", gitDir = ""] = output.split(/\r?\n/u);
     const [topLevel, commonDir, resolvedGitDir, realWorkspace] = await Promise.all([
-      canonicalPath(resolveGitPath(cwd, top.stdout)),
-      canonicalPath(resolveGitPath(cwd, common.stdout)),
-      canonicalPath(resolveGitPath(cwd, gitDir.stdout)),
+      canonicalPath(resolveGitPath(cwd, top)),
+      canonicalPath(resolveGitPath(cwd, common)),
+      canonicalPath(resolveGitPath(cwd, gitDir)),
       canonicalPath(cwd),
     ]);
     const identity: RepositoryIdentity = {
@@ -593,11 +637,12 @@ export class DesktopGitService implements HostGitService {
     return identity;
   }
 
-  async repository(input: { readonly workspaceId: WorkspaceId }): Promise<GitRepositoryReadModel> {
-    const existing = this.#repositoryReads.get(input.workspaceId);
+  async repository(input: GitRepositoryScope): Promise<GitRepositoryReadModel> {
+    const key = scopeKey(input);
+    const existing = this.#repositoryReads.get(key);
     if (existing) return existing;
-    const read = this.#readRepository(input, true).finally(() => { if (this.#repositoryReads.get(input.workspaceId) === read) this.#repositoryReads.delete(input.workspaceId); });
-    this.#repositoryReads.set(input.workspaceId, read);
+    const read = this.#readRepository(input, true).finally(() => { if (this.#repositoryReads.get(key) === read) this.#repositoryReads.delete(key); });
+    this.#repositoryReads.set(key, read);
     return read;
   }
 
@@ -606,11 +651,28 @@ export class DesktopGitService implements HostGitService {
    * panel. The walk is depth- and budget-bounded, never follows VCS or
    * dependency directories, and reads each repository's status once.
    */
-  async projects(input: { readonly workspaceId: WorkspaceId }): Promise<GitProjectListReadModel> {
+  async projects(input: { readonly workspaceId: WorkspaceId; readonly refresh?: boolean }): Promise<GitProjectListReadModel> {
+    const cached = this.#projectCache.get(input.workspaceId);
+    if (input.refresh !== true && cached !== undefined && Date.now() - cached.at < PROJECT_SCAN_CACHE_MS) return cached.value;
+    const existing = this.#projectReads.get(input.workspaceId);
+    if (existing) return existing;
+    const read = this.#scanProjects(input).then(value => {
+      this.#projectCache.set(input.workspaceId, { at: Date.now(), value });
+      return value;
+    }).finally(() => {
+      if (this.#projectReads.get(input.workspaceId) === read) this.#projectReads.delete(input.workspaceId);
+    });
+    this.#projectReads.set(input.workspaceId, read);
+    return read;
+  }
+
+  /** The multi-repository scan; concurrent callers share one walk through `projects()`. */
+  async #scanProjects(input: { readonly workspaceId: WorkspaceId }): Promise<GitProjectListReadModel> {
     const workspace = this.#workspace(input.workspaceId);
     const root = await canonicalPath(workspace.canonicalPath);
     const registered = this.options.registry.list().filter(entry => !entry.managed && !entry.unavailable);
     const found: string[] = [];
+    let rootIsRepository = false;
     let directories = 0;
     let truncated = false;
     const walk = async (directory: string, depth: number): Promise<void> => {
@@ -628,13 +690,21 @@ export class DesktopGitService implements HostGitService {
       const childDirectories = entries.filter(entry => entry.isDirectory());
       // `.git` is a directory in a normal checkout and a file in a linked
       // worktree or submodule; both mark a repository root.
-      if (entries.some(entry => entry.name === ".git")) found.push(directory);
+      const isRepository = entries.some(entry => entry.name === ".git");
+      if (depth === 0) rootIsRepository = isRepository;
+      if (isRepository) {
+        if (found.length >= PROJECT_SCAN_REPOSITORY_LIMIT) { truncated = true; return; }
+        found.push(directory);
+      }
+      // A nested repository is a subproject, not a directory to keep walking:
+      // its internal packages belong to that repository.
+      if (isRepository && depth > 0) return;
       if (depth >= PROJECT_SCAN_DEPTH) {
         if (childDirectories.some(entry => !PROJECT_SCAN_SKIPPED[entry.name])) truncated = true;
         return;
       }
-      // A repository root is reported but still walked: nested packages and
-      // submodules are separate repositories the panel must list.
+      // The project root is reported but still walked, so sibling subprojects
+      // nested at the first two levels are listed.
       const children = childDirectories
         .filter(entry => !PROJECT_SCAN_SKIPPED[entry.name])
         .map(entry => join(directory, entry.name));
@@ -658,7 +728,7 @@ export class DesktopGitService implements HostGitService {
         // Not versioned at all: the empty-state message below is accurate.
       }
     }
-    const repositories = await Promise.all(found.map(async (directory): Promise<GitProjectRepositoryRecord> => {
+    const readRepositoryRecord = async (directory: string): Promise<GitProjectRepositoryRecord> => {
       const projectPath = relative(root, directory).replaceAll(sep, "/");
       const name = projectPath ? basename(directory) : workspace.name;
       try {
@@ -708,28 +778,40 @@ export class DesktopGitService implements HostGitService {
           unavailableReason: mapped.message,
         };
       }
+    };
+    // Repository reads spawn several Git processes each; bound the fan-out so
+    // a 100-repository project directory cannot flood the host.
+    const repositories: GitProjectRepositoryRecord[] = new Array(found.length);
+    let repositoryCursor = 0;
+    await Promise.all(Array.from({ length: Math.min(PROJECT_SCAN_CONCURRENCY, found.length) }, async () => {
+      while (repositoryCursor < found.length) {
+        const index = repositoryCursor++;
+        repositories[index] = await readRepositoryRecord(found[index]!);
+      }
     }));
     repositories.sort((left, right) => left.projectPath.localeCompare(right.projectPath));
     return {
       workspaceId: input.workspaceId,
       isRepository: repositories.some(entry => entry.projectPath === ""),
+      rootIsRepository,
       repositories,
       truncated: truncated || found.length >= PROJECT_SCAN_REPOSITORY_LIMIT,
       sampledAt: new Date().toISOString(),
     };
   }
 
-  async summary(input: { readonly workspaceId: WorkspaceId }): Promise<QueryResult<"git.repository.summary">> {
-    const existing = this.#summaryReads.get(input.workspaceId);
+  async summary(input: GitRepositoryScope): Promise<QueryResult<"git.repository.summary">> {
+    const key = scopeKey(input);
+    const existing = this.#summaryReads.get(key);
     if (existing) return existing;
-    const read = this.#readSummary(input).finally(() => { if (this.#summaryReads.get(input.workspaceId) === read) this.#summaryReads.delete(input.workspaceId); });
-    this.#summaryReads.set(input.workspaceId, read); return read;
+    const read = this.#readSummary(input).finally(() => { if (this.#summaryReads.get(key) === read) this.#summaryReads.delete(key); });
+    this.#summaryReads.set(key, read); return read;
   }
 
-  async #readSummary(input: { readonly workspaceId: WorkspaceId }): Promise<QueryResult<"git.repository.summary">> {
+  async #readSummary(input: GitRepositoryScope): Promise<QueryResult<"git.repository.summary">> {
     const workspace = this.#workspace(input.workspaceId);
     try {
-      const { identity, parsed } = await this.#status(input.workspaceId, true);
+      const { identity, parsed } = await this.#status(input, true);
       const prefix = identity.workspacePrefix;
       return { workspaceId: input.workspaceId, isRepository: true, repositoryId: identity.repositoryId,
         ...(prefix ? { workspacePrefix: prefix } : {}),
@@ -747,21 +829,22 @@ export class DesktopGitService implements HostGitService {
     return { stdout: result.stdout, parsed: parseStatus(result.stdout) };
   }
 
-  #status(workspaceId: WorkspaceId, share: boolean) {
-    const existing = share ? this.#statuses.get(workspaceId) : undefined;
+  #status(scope: GitRepositoryScope, share: boolean) {
+    const key = scopeKey(scope);
+    const existing = share ? this.#statuses.get(key) : undefined;
     if (existing) return existing;
-    const read = this.#identity(workspaceId).then(async identity => {
+    const read = this.#identity(scope).then(async identity => {
       const status = await this.#statusAt(identity.cwd);
       return { identity, ...status };
-    }).finally(() => { if (this.#statuses.get(workspaceId) === read) this.#statuses.delete(workspaceId); });
-    if (share) this.#statuses.set(workspaceId, read);
+    }).finally(() => { if (this.#statuses.get(key) === read) this.#statuses.delete(key); });
+    if (share) this.#statuses.set(key, read);
     return read;
   }
 
-  async #readRepository(input: { readonly workspaceId: WorkspaceId }, share = false): Promise<GitRepositoryReadModel> {
+  async #readRepository(input: GitRepositoryScope, share = false): Promise<GitRepositoryReadModel> {
     const workspace = this.#workspace(input.workspaceId);
     try {
-      const { identity, parsed, stdout } = await this.#status(input.workspaceId, share);
+      const { identity, parsed, stdout } = await this.#status(input, share);
       const operation = await this.#operation(identity);
       const revision = await this.#repositoryRevision(identity, stdout, parsed.changes, operation);
       const stats = await this.#uncommittedStats(identity, parsed.changes, parsed.unborn).catch(() => undefined);
@@ -904,8 +987,8 @@ export class DesktopGitService implements HostGitService {
     return `rev_${hash.digest("hex").slice(0, 24)}`;
   }
 
-  async diff(input: { readonly workspaceId: WorkspaceId; readonly path: string; readonly target: "working" | "staged" }): Promise<GitDiffReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async diff(input: GitRepositoryScope & { readonly path: string; readonly target: "working" | "staged" }): Promise<GitDiffReadModel> {
+    const identity = await this.#identity(input);
     const path = normalizeRelativePath(input.path);
     const args = ["diff", "--no-ext-diff", "--no-color", "--unified=3", ...(input.target === "staged" ? ["--cached"] : []), "--", literalPathspec(path)];
     const result = await this.#git(identity.cwd, args, { readOnly: true, outputLimit: DIFF_LIMIT + 1 });
@@ -913,8 +996,8 @@ export class DesktopGitService implements HostGitService {
     return { workspaceId: input.workspaceId, path, target: input.target, patch, binary: /Binary files|GIT binary patch/u.test(patch), truncated: result.stdout.length > DIFF_LIMIT, revision: opaqueId("rev", result.stdout) };
   }
 
-  async branches(input: { readonly workspaceId: WorkspaceId }): Promise<GitBranchListReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async branches(input: GitRepositoryScope): Promise<GitBranchListReadModel> {
+    const identity = await this.#identity(input);
     const worktrees = await this.worktrees(input);
     const worktreeByBranch = new Map(worktrees.worktrees.filter((entry) => entry.branch !== undefined).map((entry) => [entry.branch!, entry.worktreeId]));
     const format = "%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
@@ -983,15 +1066,15 @@ export class DesktopGitService implements HostGitService {
     }));
   }
 
-  async worktrees(input: { readonly workspaceId: WorkspaceId }): Promise<GitWorktreeListReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async worktrees(input: GitRepositoryScope): Promise<GitWorktreeListReadModel> {
+    const identity = await this.#identity(input);
     const entries = await this.#worktreeEntries(identity);
     const root = await this.#preferences.get(identity.repositoryId);
     return { workspaceId: input.workspaceId, rootConfigured: root !== undefined, worktrees: entries.map(({ internalPath: _internalPath, ...entry }) => entry) };
   }
 
-  async remotes(input: { readonly workspaceId: WorkspaceId }): Promise<GitRemoteListReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async remotes(input: GitRepositoryScope): Promise<GitRemoteListReadModel> {
+    const identity = await this.#identity(input);
     const names = (await this.#git(identity.cwd, ["remote"], { readOnly: true })).stdout.split(/\r?\n/u).filter(Boolean);
     const remotes: GitRemoteRecord[] = [];
     for (const name of names) {
@@ -1002,7 +1085,7 @@ export class DesktopGitService implements HostGitService {
     return { workspaceId: input.workspaceId, remotes };
   }
 
-  async log(input: { readonly workspaceId: WorkspaceId; readonly limit?: number; readonly skip?: number }): Promise<GitLogListReadModel> {
+  async log(input: GitRepositoryScope & { readonly limit?: number; readonly skip?: number }): Promise<GitLogListReadModel> {
     const empty = (repository?: GitRepositoryReadModel): GitLogListReadModel => ({
       workspaceId: input.workspaceId,
       commits: [],
@@ -1014,7 +1097,7 @@ export class DesktopGitService implements HostGitService {
     });
     const repository = await this.repository(input);
     if (!repository.isRepository || repository.unborn) return empty(repository);
-    const identity = await this.#identity(input.workspaceId);
+    const identity = await this.#identity(input);
     const limit = Math.min(200, Math.max(1, input.limit ?? 80));
     const skip = Math.max(0, input.skip ?? 0);
     const refs = ["HEAD", ...(repository.upstream === undefined ? [] : [assertRef(repository.upstream)])];
@@ -1071,16 +1154,16 @@ export class DesktopGitService implements HostGitService {
     };
   }
 
-  async commitChanges(input: { readonly workspaceId: WorkspaceId; readonly oid: string }): Promise<GitCommitChangesReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async commitChanges(input: GitRepositoryScope & { readonly oid: string }): Promise<GitCommitChangesReadModel> {
+    const identity = await this.#identity(input);
     const oid = assertRef(input.oid);
     const subject = sanitizeLogText((await this.#git(identity.cwd, ["log", "-1", "--format=%s", oid], { readOnly: true })).stdout, 200, "(no subject)");
     const listed = await this.#git(identity.cwd, ["show", "--name-status", "--pretty=format:", "--first-parent", "--find-renames", oid], { readOnly: true, outputLimit: 2 * 1024 * 1024 });
     return { workspaceId: input.workspaceId, oid, subject, files: parseNameStatus(listed.stdout) };
   }
 
-  async commitDiff(input: { readonly workspaceId: WorkspaceId; readonly oid: string; readonly path: string }): Promise<GitCommitDiffReadModel> {
-    const identity = await this.#identity(input.workspaceId);
+  async commitDiff(input: GitRepositoryScope & { readonly oid: string; readonly path: string }): Promise<GitCommitDiffReadModel> {
+    const identity = await this.#identity(input);
     const oid = assertRef(input.oid);
     const path = normalizeRelativePath(input.path);
     const result = await this.#git(identity.cwd, ["show", "--no-ext-diff", "--no-color", "--unified=3", "--format=", "--first-parent", oid, "--", literalPathspec(path)], { readOnly: true, outputLimit: DIFF_LIMIT + 1 });
@@ -1088,37 +1171,48 @@ export class DesktopGitService implements HostGitService {
     return { workspaceId: input.workspaceId, oid, path, patch, binary: /Binary files|GIT binary patch/u.test(patch), truncated: result.stdout.length > DIFF_LIMIT };
   }
 
-  async #assertRevision(workspaceId: WorkspaceId, expected: string): Promise<void> {
-    const current = await this.#readRepository({ workspaceId });
+  async #assertRevision(scope: GitRepositoryScope, expected: string): Promise<void> {
+    const current = await this.#readRepository(scope);
     if (current.revision !== expected) throw clientError("STATE_VERSION_CONFLICT", "Repository state changed; review the operation again");
   }
 
   async execute(input: GitExecuteInput, requestId: CommandRequestId): Promise<GitOperationResult> {
-    if (input.workspaceId) { this.#identities.delete(input.workspaceId); this.#repositoryReads.delete(input.workspaceId); this.#summaryReads.delete(input.workspaceId); this.#statuses.delete(input.workspaceId); }
+    const scope: GitRepositoryScope | undefined = input.workspaceId === undefined
+      ? undefined
+      : { workspaceId: input.workspaceId, ...(input.repositoryPath === undefined || input.repositoryPath === "" ? {} : { repositoryPath: input.repositoryPath }) };
+    const key = scope === undefined ? undefined : scopeKey(scope);
+    if (key !== undefined) {
+      this.#identities.delete(key); this.#repositoryReads.delete(key);
+      this.#summaryReads.delete(key); this.#statuses.delete(key);
+      // A command inside a nested repository does not change which
+      // repositories exist; keep the inventory so the next read does not
+      // rescan the whole project tree.
+      if (scope!.repositoryPath === undefined) this.#projectCache.delete(input.workspaceId!);
+    }
     const operation = input.operation;
     if (operation.kind === "cancel") {
       const cancelled = this.#runner.cancel(operation.requestId);
       return { operation: operation.kind, message: cancelled ? "Operation cancelled" : "Operation is no longer running" };
     }
     this.#runner.track(requestId);
-    if (input.workspaceId !== undefined) this.#externalSuppressUntil.set(input.workspaceId, Number.POSITIVE_INFINITY);
+    if (key !== undefined) this.#externalSuppressUntil.set(key, Number.POSITIVE_INFINITY);
     try {
       if (operation.kind === "clone") return await this.#clone(operation, requestId);
       if (input.workspaceId === undefined) throw clientError("INVALID_ARGUMENT", "workspaceId is required for this Git operation");
       if (operation.kind === "init") {
-        const workspace = this.#workspace(input.workspaceId);
-        await this.#git(workspace.canonicalPath, ["init"], { requestId, timeoutMs: WRITE_TIMEOUT, phase: "initializing" });
-        return { operation: operation.kind, message: "Repository initialized", repository: await this.#readRepository({ workspaceId: input.workspaceId }), workspaceId: input.workspaceId };
+        const cwd = await this.#scopeDirectory(scope!);
+        await this.#git(cwd, ["init"], { requestId, timeoutMs: WRITE_TIMEOUT, phase: "initializing" });
+        return { operation: operation.kind, message: "Repository initialized", repository: await this.#readRepository(scope!), workspaceId: scope!.workspaceId };
       }
-      const identity = await this.#identity(input.workspaceId);
+      const identity = await this.#identity(scope!);
       return await this.#queue.run(identity.commonDir, async () => {
         this.#runner.assertNotCancelled(requestId);
-        return await this.#executeQueued(identity, input.workspaceId!, operation, requestId);
+        return await this.#executeQueued(identity, scope!, operation, requestId);
       });
     } finally {
       this.#runner.untrack(requestId);
-      if (input.workspaceId) { this.#repositoryReads.delete(input.workspaceId); this.#summaryReads.delete(input.workspaceId); this.#statuses.delete(input.workspaceId); }
-      if (input.workspaceId !== undefined) this.#externalSuppressUntil.set(input.workspaceId, Date.now() + EXTERNAL_SUPPRESS_AFTER_COMMAND_MS);
+      if (key !== undefined) { this.#repositoryReads.delete(key); this.#summaryReads.delete(key); this.#statuses.delete(key); }
+      if (key !== undefined) this.#externalSuppressUntil.set(key, Date.now() + EXTERNAL_SUPPRESS_AFTER_COMMAND_MS);
     }
   }
 
@@ -1140,7 +1234,8 @@ export class DesktopGitService implements HostGitService {
     return { operation: operation.kind, message: "Repository cloned", createdWorkspaceId: workspaceId, workspaceId, repository: await this.#readRepository({ workspaceId }) };
   }
 
-  async #executeQueued(identity: RepositoryIdentity, workspaceId: WorkspaceId, operation: GitOperation, requestId: CommandRequestId): Promise<GitOperationResult> {
+  async #executeQueued(identity: RepositoryIdentity, scope: GitRepositoryScope, operation: GitOperation, requestId: CommandRequestId): Promise<GitOperationResult> {
+    const workspaceId = scope.workspaceId;
     let args: string[] = [];
     let stdin: string | undefined;
     let timeoutMs = WRITE_TIMEOUT;
@@ -1149,14 +1244,14 @@ export class DesktopGitService implements HostGitService {
       case "stage": args = ["add", "--", ...operation.paths.map(path => literalPathspec(normalizeRelativePath(path)))]; break;
       case "unstage": {
         const paths = operation.paths.map(normalizeRelativePath);
-        const current = await this.#readRepository({ workspaceId });
+        const current = await this.#readRepository(scope);
         args = current.unborn
           ? ["rm", "--cached", "-r", "--ignore-unmatch", "--", ...paths.map(literalPathspec)]
           : ["restore", "--staged", "--", ...paths.map(literalPathspec)];
         break;
       }
       case "discard": {
-        const current = await this.#readRepository({ workspaceId });
+        const current = await this.#readRepository(scope);
         if (current.revision !== operation.expectedRevision) throw clientError("STATE_VERSION_CONFLICT", "Repository state changed; review the operation again");
         const paths = operation.paths.map(normalizeRelativePath);
         const untrackedPaths = new Set(current.changes.filter((change) => change.worktree === "untracked").map((change) => change.path));
@@ -1164,7 +1259,7 @@ export class DesktopGitService implements HostGitService {
         const tracked = paths.filter((path) => !untrackedPaths.has(path));
         if (tracked.length > 0) await this.#git(identity.cwd, ["restore", "--worktree", "--", ...tracked.map(literalPathspec)], { requestId, timeoutMs, phase: operation.kind });
         if (untracked.length > 0) await this.#git(identity.cwd, ["clean", "-f", "--", ...untracked.map(literalPathspec)], { requestId, timeoutMs, phase: operation.kind });
-        return { operation: operation.kind, message: `${operation.kind} completed`, workspaceId, repository: await this.#readRepository({ workspaceId }) };
+        return { operation: operation.kind, message: `${operation.kind} completed`, workspaceId, repository: await this.#readRepository(scope) };
       }
       case "commit": {
         if (operation.paths !== undefined && operation.amend === true) throw clientError("INVALID_ARGUMENT", "Cannot combine amend with a path-limited commit");
@@ -1188,10 +1283,10 @@ export class DesktopGitService implements HostGitService {
           }
           throw clientError("INVALID_ARGUMENT", [SWITCH_BLOCKED_HEADER, ...lines].join("\n"));
         }
-        return { operation: operation.kind, message: "branch.switch completed", workspaceId, repository: await this.#readRepository({ workspaceId }) };
+        return { operation: operation.kind, message: "branch.switch completed", workspaceId, repository: await this.#readRepository(scope) };
       }
       case "branch.rename": args = ["branch", "-m", ...(operation.oldName ? [assertRef(operation.oldName)] : []), assertRef(operation.newName)]; break;
-      case "branch.delete": if (operation.force) { if (!operation.expectedRevision) throw clientError("INVALID_ARGUMENT", "Force delete requires a reviewed repository revision"); await this.#assertRevision(workspaceId, operation.expectedRevision); } args = ["branch", operation.force ? "-D" : "-d", assertRef(operation.name)]; break;
+      case "branch.delete": if (operation.force) { if (!operation.expectedRevision) throw clientError("INVALID_ARGUMENT", "Force delete requires a reviewed repository revision"); await this.#assertRevision(scope, operation.expectedRevision); } args = ["branch", operation.force ? "-D" : "-d", assertRef(operation.name)]; break;
       case "worktree.pickRoot": {
         const root = await this.options.pickDirectory();
         if (root === undefined) throw clientError("UNAVAILABLE", "Worktree root selection was cancelled");
@@ -1199,7 +1294,7 @@ export class DesktopGitService implements HostGitService {
         const inside = relative(identity.topLevel, canonical);
         if (!inside.startsWith("..") && !isAbsolute(inside)) throw clientError("INVALID_ARGUMENT", "Worktree root must be outside the current worktree");
         await this.#preferences.set(identity.repositoryId, canonical);
-        return { operation: operation.kind, message: "Worktree root saved", workspaceId, repository: await this.#readRepository({ workspaceId }) };
+        return { operation: operation.kind, message: "Worktree root saved", workspaceId, repository: await this.#readRepository(scope) };
       }
       case "worktree.create": {
         const root = await this.#preferences.get(identity.repositoryId);
@@ -1212,11 +1307,11 @@ export class DesktopGitService implements HostGitService {
         await this.#git(identity.cwd, args, { requestId, timeoutMs: WRITE_TIMEOUT, phase: "creating-worktree" });
         const stored = await this.options.registry.upsertByPath(target);
         createdWorkspaceId = stored.workspaceId as WorkspaceId;
-        return { operation: operation.kind, message: "Worktree created", workspaceId, createdWorkspaceId, repository: await this.#readRepository({ workspaceId }) };
+        return { operation: operation.kind, message: "Worktree created", workspaceId, createdWorkspaceId, repository: await this.#readRepository(scope) };
       }
       case "worktree.lock": { const target = await this.#resolveWorktree(identity, operation.worktreeId); args = ["worktree", "lock", ...(operation.reason ? ["--reason", operation.reason] : []), target]; break; }
       case "worktree.unlock": { const target = await this.#resolveWorktree(identity, operation.worktreeId); args = ["worktree", "unlock", target]; break; }
-      case "worktree.remove": { if (operation.force) { if (!operation.expectedRevision) throw clientError("INVALID_ARGUMENT", "Force removal requires a reviewed repository revision"); await this.#assertRevision(workspaceId, operation.expectedRevision); } const target = await this.#resolveWorktree(identity, operation.worktreeId); args = ["worktree", "remove", ...(operation.force ? ["--force"] : []), target]; break; }
+      case "worktree.remove": { if (operation.force) { if (!operation.expectedRevision) throw clientError("INVALID_ARGUMENT", "Force removal requires a reviewed repository revision"); await this.#assertRevision(scope, operation.expectedRevision); } const target = await this.#resolveWorktree(identity, operation.worktreeId); args = ["worktree", "remove", ...(operation.force ? ["--force"] : []), target]; break; }
       case "worktree.prune": args = ["worktree", "prune", ...(operation.dryRun ? ["--dry-run"] : [])]; break;
       case "remote.add": args = ["remote", "add", assertRef(operation.name), assertRemoteUrl(operation.url)]; break;
       case "remote.setUrl": args = ["remote", "set-url", ...(operation.push ? ["--push"] : []), assertRef(operation.name), assertRemoteUrl(operation.url)]; break;
@@ -1231,7 +1326,7 @@ export class DesktopGitService implements HostGitService {
       }
       case "stash.push": args = ["stash", "push", ...(operation.includeUntracked ? ["--include-untracked"] : []), ...(operation.message ? ["-m", operation.message] : [])]; break;
       case "stash.apply": args = ["stash", operation.pop ? "pop" : "apply", ...(operation.stash ? [assertRef(operation.stash)] : [])]; break;
-      case "stash.drop": await this.#assertRevision(workspaceId, operation.expectedRevision); args = ["stash", "drop", assertRef(operation.stash)]; break;
+      case "stash.drop": await this.#assertRevision(scope, operation.expectedRevision); args = ["stash", "drop", assertRef(operation.stash)]; break;
       case "tag.create": args = ["tag", ...(operation.message ? ["-a", "-F", "-"] : []), assertRef(operation.name), ...(operation.target ? [assertRef(operation.target)] : [])]; stdin = operation.message; break;
       case "tag.delete": args = ["tag", "-d", assertRef(operation.name)]; break;
       case "merge": args = ["merge", ...(operation.noFastForward ? ["--no-ff"] : []), assertRef(operation.ref)]; break;
@@ -1239,7 +1334,7 @@ export class DesktopGitService implements HostGitService {
       case "cherry-pick": args = ["cherry-pick", assertRef(operation.ref)]; break;
       case "revert": args = ["revert", "--no-edit", assertRef(operation.ref)]; break;
       case "checkout": args = ["switch", "--detach", assertRef(operation.ref)]; break;
-      case "reset": await this.#assertRevision(workspaceId, operation.expectedRevision); args = ["reset", `--${operation.mode}`, assertRef(operation.ref)]; break;
+      case "reset": await this.#assertRevision(scope, operation.expectedRevision); args = ["reset", `--${operation.mode}`, assertRef(operation.ref)]; break;
       case "continue": args = [operation.operation, "--continue"]; break;
       case "abort": args = [operation.operation, "--abort"]; break;
       case "init":
@@ -1247,7 +1342,7 @@ export class DesktopGitService implements HostGitService {
       case "cancel": throw clientError("INVALID_ARGUMENT", "Operation is not valid in this context");
     }
     await this.#git(identity.cwd, args, { requestId, ...(stdin === undefined ? {} : { stdin }), timeoutMs, phase: operation.kind });
-    return { operation: operation.kind, message: `${operation.kind} completed`, workspaceId, ...(createdWorkspaceId === undefined ? {} : { createdWorkspaceId }), repository: await this.#readRepository({ workspaceId }) };
+    return { operation: operation.kind, message: `${operation.kind} completed`, workspaceId, ...(createdWorkspaceId === undefined ? {} : { createdWorkspaceId }), repository: await this.#readRepository(scope) };
   }
 
   async #resolveWorktree(identity: RepositoryIdentity, worktreeId: GitWorktreeId): Promise<string> {

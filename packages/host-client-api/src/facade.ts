@@ -766,7 +766,11 @@ export class StudioHostClientFacade implements ClientTransport {
     this.#unsubscribeGitExternal = options.git?.onExternalRepositoryChange?.((change) => {
       this.#bus.emit({
         kind: "git.repository.changed",
-        repository: { workspaceId: change.workspaceId, reason: "external" },
+        repository: {
+          workspaceId: change.workspaceId,
+          ...(change.repositoryPath === undefined ? {} : { repositoryPath: change.repositoryPath }),
+          reason: "external",
+        },
       });
     });
     this.#unsubscribeGithubProgress = options.github?.onProgress?.((progress) => {
@@ -1170,71 +1174,71 @@ export class StudioHostClientFacade implements ClientTransport {
         return { ok: true, queryName: request.queryName, result } as ClientQueryResponse;
       }
       case "git.toolchain.get": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.toolchain() } as ClientQueryResponse;
       }
       case "git.repository.get": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.repository(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.projects.list": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         if (!service.projects) throw unavailableError(hostText("此 Host 不支持多仓库扫描，请更新 Host", "This Host cannot scan for multiple repositories; please update the Host"));
         return { ok: true, queryName: request.queryName, result: await service.projects(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.repository.summary": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         if (!service.summary) throw unavailableError("Git summary is unavailable on this Host");
         return { ok: true, queryName: request.queryName, result: await service.summary(request.input as { workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.diff.get": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.diff(request.input as never) } as ClientQueryResponse;
       }
       case "git.branches.list": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.branches(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.worktrees.list": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.worktrees(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.remotes.list": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.remotes(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.log.list": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.log(request.input as { readonly workspaceId: WorkspaceId; readonly limit?: number; readonly skip?: number }) } as ClientQueryResponse;
       }
       case "git.commit.changes": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.commitChanges(request.input as { readonly workspaceId: WorkspaceId; readonly oid: string }) } as ClientQueryResponse;
       }
       case "git.commit.diff": {
-        const service = this.#requireGit(request.queryName);
+        const service = this.#requireScopedGit(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.commitDiff(request.input as { readonly workspaceId: WorkspaceId; readonly oid: string; readonly path: string }) } as ClientQueryResponse;
       }
-      case "github.repositories.list": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).repositories(request.input as never) } as ClientQueryResponse;
-      case "github.items.list": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).items(request.input as never) } as ClientQueryResponse;
-      case "github.items.get": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).item(request.input as never) } as ClientQueryResponse;
-      case "github.discussion.list": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).discussion(request.input as never) } as ClientQueryResponse;
-      case "github.pr.files": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).files(request.input as never) } as ClientQueryResponse;
-      case "github.pr.diff": return { ok: true, queryName: request.queryName, result: await this.#requireGithub(request.queryName).fileDiff(request.input as never) } as ClientQueryResponse;
+      case "github.repositories.list": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).repositories(request.input as never) } as ClientQueryResponse;
+      case "github.items.list": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).items(request.input as never) } as ClientQueryResponse;
+      case "github.items.get": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).item(request.input as never) } as ClientQueryResponse;
+      case "github.discussion.list": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).discussion(request.input as never) } as ClientQueryResponse;
+      case "github.pr.files": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).files(request.input as never) } as ClientQueryResponse;
+      case "github.pr.diff": return { ok: true, queryName: request.queryName, result: await this.#requireScopedGithub(request.queryName, request.input).fileDiff(request.input as never) } as ClientQueryResponse;
       case "github.auth.get": {
-        const service = this.#requireGithub(request.queryName);
+        const service = this.#requireScopedGithub(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.auth(request.input as { readonly workspaceId?: WorkspaceId }) } as ClientQueryResponse;
       }
       case "github.pr.list": {
-        const service = this.#requireGithub(request.queryName);
+        const service = this.#requireScopedGithub(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.pullRequests(request.input as never) } as ClientQueryResponse;
       }
       case "github.pr.get": {
-        const service = this.#requireGithub(request.queryName);
+        const service = this.#requireScopedGithub(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.pullRequest(request.input as never) } as ClientQueryResponse;
       }
       case "github.pr.checks": {
-        const service = this.#requireGithub(request.queryName);
+        const service = this.#requireScopedGithub(request.queryName, request.input);
         return { ok: true, queryName: request.queryName, result: await service.checks(request.input as never) } as ClientQueryResponse;
       }
     }
@@ -1501,18 +1505,51 @@ export class StudioHostClientFacade implements ClientTransport {
     return service;
   }
 
+  /**
+   * A scoped read must never fall back to the project root on a Host that
+   * predates repository scopes: that would show (and, later, act on) the
+   * wrong repository. Reject it and let the panel keep the inventory view.
+   */
+  #requireScopedGit(name: string, input: unknown): HostGitService {
+    const service = this.#requireGit(name);
+    const path = input !== null && typeof input === "object" && "repositoryPath" in input
+      ? (input as { readonly repositoryPath?: unknown }).repositoryPath
+      : undefined;
+    if (typeof path === "string" && path !== "" && service.supportsRepositoryScope !== true) {
+      throw unavailableError(hostText("此 Host 不支持子仓库读取，请更新 Host", "This Host cannot read nested repositories; please update the Host"));
+    }
+    return service;
+  }
+
   #requireGithub(name: string): HostGitHubService {
     const service = this.#options.github;
     if (service === undefined) throw clientError("CAPABILITY_UNAVAILABLE", `${name} is not available: no GitHub adapter is wired`);
     return service;
   }
 
+  #requireScopedGithub(name: string, input: unknown): HostGitHubService {
+    const service = this.#requireGithub(name);
+    const path = input !== null && typeof input === "object" && "repositoryPath" in input
+      ? (input as { readonly repositoryPath?: unknown }).repositoryPath
+      : undefined;
+    if (typeof path === "string" && path !== "" && service.supportsRepositoryScope !== true) {
+      throw unavailableError(hostText("此 Host 不支持子仓库 GitHub 操作，请更新 Host", "This Host cannot use GitHub on nested repositories; please update the Host"));
+    }
+    return service;
+  }
+
   async #commandGit(request: ClientCommandRequest<"git.execute">): Promise<ClientCommandAccepted> {
-    return this.#commandHostOperation(request, this.#requireGit(request.commandName), "git");
+    const service = this.#requireGit(request.commandName);
+    const path = (request.input as GitExecuteInput).repositoryPath;
+    if (typeof path === "string" && path !== "" && service.supportsRepositoryScope !== true) {
+      throw unavailableError(hostText("此 Host 不支持子仓库操作，请更新 Host", "This Host cannot operate on nested repositories; please update the Host"));
+    }
+    return this.#commandHostOperation(request, service, "git");
   }
 
   async #commandGithub(request: ClientCommandRequest<"github.execute">): Promise<ClientCommandAccepted> {
-    return this.#commandHostOperation(request, this.#requireGithub(request.commandName), "github");
+    const service = this.#requireScopedGithub(request.commandName, request.input);
+    return this.#commandHostOperation(request, service, "github");
   }
 
   async #commandHostOperation(
@@ -1537,10 +1574,12 @@ export class StudioHostClientFacade implements ClientTransport {
         const changesLocalRepository = domain === "git" || (domain === "github" && request.input.operation.kind === "pr.checkout");
         if (changesLocalRepository && request.input.workspaceId !== undefined) {
           const repository = domain === "git" ? (result as GitOperationResult).repository : undefined;
+          const repositoryPath = domain === "git" ? (request.input as GitExecuteInput).repositoryPath : undefined;
           this.#bus.emit({
             kind: "git.repository.changed",
             repository: {
               workspaceId: request.input.workspaceId,
+              ...(repositoryPath === undefined || repositoryPath === "" ? {} : { repositoryPath }),
               ...(repository?.repositoryId === undefined ? {} : { repositoryId: repository.repositoryId }),
               ...(repository?.revision === undefined ? {} : { revision: repository.revision }),
               reason: "command",

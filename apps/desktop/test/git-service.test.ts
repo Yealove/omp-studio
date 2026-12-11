@@ -395,6 +395,72 @@ test("workspace identity eviction closes native Git watchers and a revisit recre
   } finally { service?.dispose(); context.mock.restoreAll(); syncBuiltinESMExports(); await removeGitFixture(root); }
 });
 
+test("DesktopGitService scans a non-repository project two levels deep and reads nested repositories", async (context) => {
+  if (!(await hasGit())) { context.skip("system Git is unavailable"); return; }
+  const root = await mkdtemp(join(tmpdir(), "omp-git-scoped-projects-"));
+  const project = join(root, "project");
+  const child = join(project, "apps", "one");
+  const sibling = join(project, "two");
+  const deep = join(child, "libs", "nested");
+  const registry = new WorkspaceRegistry(join(root, "registry.json"));
+  let service: ReturnType<typeof createDesktopGitService> | undefined;
+  try {
+    for (const directory of [child, sibling, deep]) await mkdir(directory, { recursive: true });
+    const stored = await registry.upsertByPath(project);
+    const workspaceId = stored.workspaceId as WorkspaceId;
+    service = createDesktopGitService({ registry, pickDirectory: async () => undefined, preferencesPath: join(root, "git-preferences.json") });
+    for (const directory of [child, sibling, deep]) {
+      await execFileAsync("git", ["init", "--quiet", directory]);
+      await execFileAsync("git", ["config", "user.name", "OMP Test"], { cwd: directory });
+      await execFileAsync("git", ["config", "user.email", "omp@example.invalid"], { cwd: directory });
+    }
+    await writeFile(join(child, "index.ts"), "export const value = 1;\n", "utf8");
+    await execFileAsync("git", ["add", "index.ts"], { cwd: child });
+    await execFileAsync("git", ["commit", "--quiet", "-m", "nested baseline"], { cwd: child });
+    await execFileAsync("git", ["switch", "-c", "nested-work"], { cwd: child });
+    await writeFile(join(child, "index.ts"), "export const value = 2;\n", "utf8");
+
+    const listed = await service.projects({ workspaceId });
+    assert.equal(listed.rootIsRepository, false);
+    assert.equal(listed.isRepository, false);
+    assert.deepEqual(listed.repositories.map(row => row.projectPath).sort(), ["apps/one", "two"]);
+    // The repository root stops the walk: its own nested repositories stay out.
+    assert.ok(!listed.repositories.some(row => row.projectPath === "apps/one/libs/nested"));
+
+    const scoped = await service.repository({ workspaceId, repositoryPath: "apps/one" });
+    assert.equal(scoped.isRepository, true, scoped.unavailableReason);
+    assert.equal(scoped.branch, "nested-work");
+    assert.ok(scoped.changes.some(change => change.path === "index.ts"));
+    // Nested repositories show up as a directory entry, not as a parse failure.
+    assert.ok(scoped.changes.some(change => change.path === "libs/nested"));
+    const diff = await service.diff({ workspaceId, repositoryPath: "apps/one", path: "index.ts", target: "working" });
+    assert.match(diff.patch, /value = 2/u);
+
+    // Scoped writes operate on the nested repository, not the project root.
+    await writeFile(join(child, "new.txt"), "nested\n", "utf8");
+    const staged = await service.execute({ workspaceId, repositoryPath: "apps/one", operation: { kind: "stage", paths: ["new.txt"] } }, "git-nested-stage" as CommandRequestId);
+    assert.equal(staged.workspaceId, workspaceId);
+    assert.ok(staged.repository?.changes.some(change => change.path === "new.txt" && change.index !== "unmodified"));
+    const committed = await service.execute({ workspaceId, repositoryPath: "apps/one", operation: { kind: "commit", message: "nested commit" } }, "git-nested-commit" as CommandRequestId);
+    assert.equal(committed.operation, "commit");
+    assert.equal(committed.repository?.isRepository, true);
+
+    const escaped = await service.repository({ workspaceId, repositoryPath: "../outside" });
+    assert.equal(escaped.isRepository, false);
+    assert.match(escaped.unavailableReason ?? "", /escapes the repository|repository-relative/u);
+    await assert.rejects(
+      () => service!.diff({ workspaceId, repositoryPath: "../outside", path: "index.ts", target: "working" }),
+      (error: { code?: string; message?: string }) => error.code === "INVALID_ARGUMENT" && /escapes the repository|repository-relative/u.test(error.message ?? ""),
+    );
+    const absolute = await service.repository({ workspaceId, repositoryPath: join(root, "elsewhere") });
+    assert.equal(absolute.isRepository, false);
+    assert.match(absolute.unavailableReason ?? "", /repository-relative/u);
+  } finally {
+    service?.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("DesktopGitService reports external repository changes and stays quiet for its own commands", async (context) => {
   if (!(await hasGit())) { context.skip("system Git is unavailable"); return; }
   const root = await mkdtemp(join(tmpdir(), "omp-git-external-"));
@@ -618,6 +684,7 @@ test("DesktopGitService lists every repository under one project without exposin
     const listed = await service.projects({ workspaceId });
     const json = JSON.stringify(listed);
     assert.equal(listed.isRepository, true);
+    assert.equal(listed.rootIsRepository, true);
     assert.equal(listed.truncated, false);
     assert.deepEqual(listed.repositories.map(row => row.projectPath).sort(), ["", "packages/inner", "vendor/vendored"]);
     const inner = listed.repositories.find(row => row.projectPath === "packages/inner")!;

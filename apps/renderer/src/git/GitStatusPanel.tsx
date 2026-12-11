@@ -93,6 +93,10 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
   const { syncRevision } = useExecutionTarget();
   const repositoryHook = useGitWorkspace();
   const repository = repositoryHook.repository;
+  const repositoryPath = repositoryHook.repositoryPath;
+  const scopeInput = useMemo(() => workspaceId === undefined
+    ? undefined
+    : { workspaceId, ...(repositoryPath ? { repositoryPath } : {}) }, [workspaceId, repositoryPath]);
   const [branches, setBranches] = useState<GitBranchListReadModel>();
   const [worktrees, setWorktrees] = useState<GitWorktreeListReadModel>();
   const [remotes, setRemotes] = useState<GitRemoteListReadModel>();
@@ -129,9 +133,9 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
       return;
     }
     const results = await Promise.allSettled([
-      client.query("git.branches.list", { workspaceId }),
-      client.query("git.worktrees.list", { workspaceId }),
-      client.query("git.remotes.list", { workspaceId }),
+      client.query("git.branches.list", scopeInput!),
+      client.query("git.worktrees.list", scopeInput!),
+      client.query("git.remotes.list", scopeInput!),
       client.query("github.auth.get", { workspaceId }),
     ]);
     if (requestGeneration !== detailsGeneration.current) return;
@@ -143,7 +147,7 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
     else setRemotes(undefined);
     if (results[3].status === "fulfilled") setGithubAuth(results[3].value);
     else setGithubAuth(undefined);
-  }, [client, workspaceId]);
+  }, [client, scopeInput, workspaceId]);
 
   const persistGraphLayout = useCallback((next: typeof graphLayout) => {
     setGraphLayout(next);
@@ -160,7 +164,7 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
     }
     setLogLoading(true);
     try {
-      const value = await client.query("git.log.list", { workspaceId, limit: logLimit });
+      const value = await client.query("git.log.list", { ...scopeInput!, limit: logLimit });
       if (requestGeneration !== logGeneration.current) return;
       setLog(value);
       setLogError(undefined);
@@ -170,7 +174,7 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
     } finally {
       if (requestGeneration === logGeneration.current) setLogLoading(false);
     }
-  }, [client, logLimit, workspaceId]);
+  }, [client, logLimit, scopeInput]);
 
   const refreshAll = repositoryHook.refresh;
 
@@ -212,13 +216,14 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
   }, [active, refreshDetails, syncRevision, repositoryHook.revision, repository?.revision]);
 
   useEffect(() => {
-    if (!historyActive || workspaceId === undefined) return;
+    if (!historyActive || scopeInput === undefined) return;
     if (logDirty.current || log === undefined) {
       logDirty.current = false;
       void refreshLog();
     }
     const unsubscribe = client.subscribe({ scope: "all" }, (event) => {
-      if (event.kind === "git.repository.changed" && event.repository.workspaceId === workspaceId) {
+      if (event.kind === "git.repository.changed" && event.repository.workspaceId === workspaceId
+        && (event.repository.repositoryPath ?? "") === (repositoryPath ?? "")) {
         logDirty.current = false;
         void refreshLog();
       }
@@ -227,35 +232,35 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
       logGeneration.current += 1;
       unsubscribe();
     };
-  }, [client, historyActive, log === undefined, refreshLog, workspaceId, syncRevision, repositoryHook.revision, repository?.revision, repository?.headOid, logLimit]);
+  }, [client, historyActive, log === undefined, refreshLog, workspaceId, repositoryPath, scopeInput, syncRevision, repositoryHook.revision, repository?.revision, repository?.headOid, logLimit]);
 
   useEffect(() => {
-    if (!active || workspaceId === undefined || selectedCommit === undefined) {
-      if (selectedCommit === undefined || workspaceId === undefined) setCommitChanges(undefined);
+    if (!active || scopeInput === undefined || selectedCommit === undefined) {
+      if (selectedCommit === undefined || scopeInput === undefined) setCommitChanges(undefined);
       return;
     }
     let cancelled = false;
     setChangesLoading(true);
-    void client.query("git.commit.changes", { workspaceId, oid: selectedCommit }).then(
+    void client.query("git.commit.changes", { ...scopeInput, oid: selectedCommit }).then(
       (value) => { if (!cancelled) { setCommitChanges(value); setChangesLoading(false); } },
       (cause) => { if (!cancelled) { setCommitChanges(undefined); setChangesLoading(false); setNotice(hostErrorMessage(cause, zhRef.current ? "无法读取提交文件" : "Cannot read commit files")); } },
     );
     return () => { cancelled = true; };
-  }, [active, client, selectedCommit, workspaceId]);
+  }, [active, client, selectedCommit, scopeInput]);
 
   useEffect(() => {
-    if (!active || workspaceId === undefined || selectedCommit === undefined || selectedCommitPath === undefined) {
-      if (selectedCommit === undefined || selectedCommitPath === undefined || workspaceId === undefined) setCommitDiff(undefined);
+    if (!active || scopeInput === undefined || selectedCommit === undefined || selectedCommitPath === undefined) {
+      if (selectedCommit === undefined || selectedCommitPath === undefined || scopeInput === undefined) setCommitDiff(undefined);
       return;
     }
     let cancelled = false;
     setCommitDiff(undefined);
-    void client.query("git.commit.diff", { workspaceId, oid: selectedCommit, path: selectedCommitPath }).then(
+    void client.query("git.commit.diff", { ...scopeInput, oid: selectedCommit, path: selectedCommitPath }).then(
       (value) => { if (!cancelled) setCommitDiff(value); },
       (cause) => { if (!cancelled) { setCommitDiff(undefined); setNotice(hostErrorMessage(cause, zhRef.current ? "无法读取提交 Diff" : "Cannot read commit diff")); } },
     );
     return () => { cancelled = true; };
-  }, [active, client, selectedCommit, selectedCommitPath, workspaceId]);
+  }, [active, client, selectedCommit, selectedCommitPath, scopeInput]);
 
   useEffect(() => {
     if (!selected || !repository) return;
@@ -269,19 +274,19 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
   }, [repository, selected]);
 
   useEffect(() => {
-    if (workspaceId === undefined || selected === undefined) {
+    if (scopeInput === undefined || selected === undefined) {
       setDiff(undefined);
       return;
     }
     if (!active) return;
     let cancelled = false;
     setDiff(undefined);
-    void client.query("git.diff.get", { workspaceId, path: selected.path, target: selected.target }).then(
+    void client.query("git.diff.get", { ...scopeInput, path: selected.path, target: selected.target }).then(
       (value) => { if (!cancelled) setDiff(value); },
       (cause) => { if (!cancelled) { setDiff(undefined); setNotice(hostErrorMessage(cause, zhRef.current ? "无法读取 Diff" : "Cannot read diff")); } },
     );
     return () => { cancelled = true; };
-  }, [active, client, selected, workspaceId, syncRevision, repositoryHook.revision, repository?.revision]);
+  }, [active, client, selected, scopeInput, syncRevision, repositoryHook.revision, repository?.revision]);
 
   const runAdvanced = (value: string) => {
     if (!repository) return;
@@ -383,7 +388,9 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
   if (workspaceId === undefined) return wrap(<div className="empty" style={{ padding: 18 }}>{zh ? "请先选择项目" : "Select a project first"}</div>);
   if (repositoryHook.loading && repository === undefined) return wrap(<div className="empty" style={{ padding: 18 }}>{zh ? "正在读取 Git 状态…" : "Reading Git status…"}</div>);
   if (repositoryHook.error) return wrap(<div className="empty" style={{ padding: 18 }}><p>{repositoryHook.error}</p><button className="btn small outline" onClick={() => void repositoryHook.refresh()}>{zh ? "重试" : "Retry"}</button></div>);
-  if (!repository?.isRepository) return wrap(<div className="empty" style={{ padding: 18 }}><p>{repository?.unavailableReason ?? (zh ? "当前项目还不是 Git 仓库" : "This project is not a Git repository")}</p><button className="btn small primary" disabled={busy} onClick={() => void execute({ kind: "init" })}>{zh ? "初始化仓库" : "Initialize repository"}</button></div>);
+  // The grouped subproject view lives in GitWorkbench; here a non-repository
+  // scope only reports why this particular directory cannot be read.
+  if (!repository?.isRepository) return wrap(<div className="empty" style={{ padding: 18 }}><p>{repository?.unavailableReason ?? (zh ? "当前项目还不是 Git 仓库" : "This project is not a Git repository")}</p>{repositoryPath === undefined ? <button className="btn small primary" disabled={busy} onClick={() => void execute({ kind: "init" })}>{zh ? "初始化仓库" : "Initialize repository"}</button> : null}</div>);
 
   const rows = (title: string, changes: typeof staged, target: GitDiffTarget) => (
     <div className="ch-group">
@@ -449,7 +456,7 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
     {notice ? <div className="git-notice" role="status">{notice}</div> : null}
     {repository.operation ? <div className="git-operation"><b>{repository.operation}</b> {t("git.inProgress")} <span className="spacer" /><button className="btn small outline" disabled={busy} onClick={() => void execute({ kind: "continue", operation: repository.operation! })}>{t("git.continue")}</button><button className="btn small danger" disabled={busy} onClick={() => void execute({ kind: "abort", operation: repository.operation! })}>{t("git.abort")}</button></div> : null}
     <div className="git-actions">
-      <GitMoreActionsMenu disabled={busy} githubDisabled={githubAuth?.available === false} onPick={runAdvanced} />
+      <GitMoreActionsMenu disabled={busy} githubDisabled={repositoryPath !== undefined || githubAuth?.available === false} onPick={runAdvanced} />
       <span className="tiny muted">{branches ? branches.branches.length : "—"} branches · {worktrees ? worktrees.worktrees.length : "—"} worktrees · {repository.stashCount} stash{githubAuth?.available === false ? ` · ${githubAuth.unavailableReason ?? (zh ? "GitHub CLI 不可用" : "GitHub CLI unavailable")}` : ""}</span>
     </div>
     <div className="ch-list">
@@ -461,7 +468,7 @@ export function GitStatusPanel({ client, workspaceId, focusPath, focusTarget, fo
     <div className="git-commit-box">
       <textarea value={commitMessage} placeholder="Commit message" rows={1} onChange={(event) => setCommitMessage(event.target.value)} />
       <button className="btn small primary" disabled={busy || staged.length === 0 || !commitMessage.trim()} onClick={() => { const submitted = commitMessage; const message = submitted.trim(); if (!message) return; void execute({ kind: "commit", message }).then((completed) => { if (completed) setCommitMessage(current => current === submitted ? "" : current); }); }}>Commit</button>
-      {repository.changes.length > 0 ? <SelectiveCommitButton variant="icon" /> : null}
+      {repositoryPath === undefined && repository.changes.length > 0 ? <SelectiveCommitButton variant="icon" /> : null}
     </div>
     {selected ? (
       <>

@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.25** 侧栏环境保持手动顺序，其他环境同样显示运行中的会话与「展开 +N」；时间旅行请求文本改由 Host 按整条分支解析。内置 Runtime 仍为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.25)
+> **0.2.26** 多仓库项目会把最近两层子仓库分组展示，子项目可直接使用完整 Git 面板完成暂存、提交、分支与 Worktree 操作。内置 Runtime 仍为 `19.4.9-studio.14`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.26)
 
 <table>
 <tr>

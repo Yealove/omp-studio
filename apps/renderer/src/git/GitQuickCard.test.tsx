@@ -84,8 +84,9 @@ it("remembers quick tabs per workspace and isolates preview from real views", as
   app.unmount();
   window.history.replaceState({}, "", "/?preview=0");
   render(<Surface workspace={first} />);
-  await screen.findByText("Not a Git repository");
-  expect(screen.getByRole("tab", { name: "Changes" }).getAttribute("aria-selected")).toBe("true");
+  await screen.findByText("No Git repositories in this project");
+  // Multi-project mode drops the quick-card header and tabs entirely.
+  expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add Issue #42 to composer" })).toBeNull();
 });
 
@@ -253,4 +254,35 @@ it("does not clear the next workspace draft when an earlier commit finishes", as
   fireEvent.change(message(), { target: { value: "same draft" } });
   await act(async () => { finish({ requestId: "request-1" }); await Promise.resolve(); await Promise.resolve(); });
   expect(message().value).toBe("same draft");
+});
+
+
+it("expands a subproject repository inside the quick card", async () => {
+  window.history.replaceState({}, "", "/?preview=0");
+  const workspace = "quick-subprojects" as WorkspaceId;
+  const client = {
+    query: vi.fn(async (name: string, input: { repositoryPath?: string }) => {
+      if (name === "git.repository.get") return input.repositoryPath === undefined
+        ? { workspaceId: workspace, isRepository: false, detached: false, unborn: false, ahead: 0, behind: 0, stashCount: 0, changes: [] }
+        : { workspaceId: workspace, isRepository: true, branch: "main", detached: false, unborn: false, ahead: 0, behind: 0, stashCount: 0, changes: [{ path: "src/a.ts", index: "unmodified", worktree: "modified", conflicted: false }] };
+      if (name === "git.projects.list") return { workspaceId: workspace, isRepository: false, rootIsRepository: false, truncated: false, sampledAt: "2026-12-10T00:00:00Z", repositories: [{
+        repositoryId: "repo_inner" as never, projectPath: "apps/one", name: "one", branch: "main", detached: false, unborn: false, ahead: 0, behind: 0,
+        stashCount: 0, changedFiles: 1, conflictedFiles: 0, localBranches: ["main"], branchesTruncated: false, registered: false,
+      }] };
+      if (name === "git.diff.get") return { workspaceId: workspace, path: "src/a.ts", target: "working", patch: "", binary: false, truncated: false, revision: "rev" };
+      if (name === "git.log.list") return { workspaceId: workspace, commits: [], truncated: false, ahead: 0, behind: 0 };
+      if (name === "github.repositories.list") return { workspaceId: workspace, repositories: [] };
+      throw new Error(`unexpected query ${name}`);
+    }),
+    command: vi.fn(),
+    subscribe: vi.fn(() => () => {}),
+  } as unknown as StudioClient;
+  render(<I18nProvider forcedLanguage="en"><PreviewModeProvider><GitWorkspaceProvider client={client} workspaceId={workspace}>
+    <GitQuickCard client={client} workspaceId={workspace} visible worktrees={null} onOpen={vi.fn()} onReference={vi.fn()} onCommitReference={vi.fn()} />
+  </GitWorkspaceProvider></PreviewModeProvider></I18nProvider>);
+  const row = await screen.findByRole("button", { name: /one/ });
+  fireEvent.click(row);
+  await waitFor(() => expect(client.query).toHaveBeenCalledWith("git.repository.get", { workspaceId: workspace, repositoryPath: "apps/one" }));
+  // The nested quick card renders the scoped branch/groups/commit form.
+  expect(await screen.findByPlaceholderText(/Commit message/u)).toBeTruthy();
 });

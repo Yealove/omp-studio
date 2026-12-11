@@ -3077,7 +3077,14 @@ const zhRaw = {
     "empty": "项目内没有 Git 仓库",
     "emptyDetail": "该目录及其子目录（含依赖与缓存目录之外）都不在 Git 工作树中。",
     "summary": "{count} 个仓库 · {changed} 个改动文件 · {conflicted} 个冲突",
-    "truncated": "目录过多，只扫描了部分子目录；结果可能不完整。"
+    "truncated": "目录过多，只扫描了部分子目录；结果可能不完整。",
+    "changes": "变更",
+    "history": "历史",
+    "filesChanged": "{count} 个改动文件",
+    "noCommits": "尚无提交",
+    "loading": "读取中…",
+    "readOnly": "只读视图；切换为该项目后可编辑。",
+    "hostNeedsRestart": "当前 Host 不支持子仓库 Git 读取。请重启应用或重新连接远程环境以部署新 Host。"
   },
   "git": {
     "title": "Git 版本控制",

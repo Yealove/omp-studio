@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.25** keeps sidebar environments in their arranged order, shows running conversations and "Show more +N" under every environment, and resolves time-travel request text on the Host across the whole branch. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.25)
+> **0.2.26** groups repositories found within two levels of a multi-repository project, and each subproject can use the full Git panel for staging, commits, branches and worktrees. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.26)
 
 <table>
 <tr>

@@ -17,12 +17,15 @@ type QuickRead = {
 };
 
 /** Only the visible quick view reads data; cleanup discards old remote/workspace requests. */
-export function useGitQuickReads(client: StudioClient, workspaceId: WorkspaceId | undefined, preview: boolean, visible: boolean, view: GitQuickView, zh: boolean) {
+export function useGitQuickReads(client: StudioClient, workspaceId: WorkspaceId | undefined, repositoryPath: string | undefined, preview: boolean, visible: boolean, view: GitQuickView, zh: boolean) {
   const { repository, remote, setRemote, revision, githubRevision } = useGitWorkspace();
   const zhRef = useRef(zh);
   zhRef.current = zh;
   const source = useMemo(() => preview ? previewGithubSource : githubSource(client), [preview, client]);
   const target = preview ? "preview-git" as WorkspaceId : workspaceId;
+  const scope = useMemo(() => target === undefined
+    ? undefined
+    : { workspaceId: target, ...(repositoryPath ? { repositoryPath } : {}) }, [target, repositoryPath]);
   const [directoryState, setDirectoryState] = useState<{ target: WorkspaceId; repositories?: readonly GitHubRepository[]; error?: string }>();
   const directory = target !== undefined && directoryState !== undefined && directoryState.target === target ? directoryState : undefined;
   const [readState, setReadState] = useState<{ target?: WorkspaceId | undefined; view: GitQuickView; remote: string; value: QuickRead }>({ target, view, remote, value: { loading: true } });
@@ -30,23 +33,23 @@ export function useGitQuickReads(client: StudioClient, workspaceId: WorkspaceId 
   const githubVisible = visible && view !== "history";
 
   useEffect(() => {
-    if (!githubVisible || !target) return;
+    if (!githubVisible || !target || repository?.isRepository === false) return;
     const requestedTarget = target;
     let current = true;
     setDirectoryState(undefined);
-    void source.query("github.repositories.list", { workspaceId: requestedTarget }).then(value => {
+    void source.query("github.repositories.list", { ...scope!, workspaceId: requestedTarget }).then(value => {
       if (!current) return;
       setDirectoryState({ target: requestedTarget, repositories: value.repositories });
       setRemote(previous => value.repositories.some(repo => repo.remote === previous) ? previous : (value.repositories.find(repo => repo.remote === "origin") ?? value.repositories[0])?.remote ?? "");
     }, cause => { if (current) setDirectoryState({ target: requestedTarget, error: hostErrorMessage(cause, zhRef.current ? "无法读取 GitHub 仓库" : "Cannot read GitHub remotes") }); });
     return () => { current = false; };
-  }, [source, target, githubVisible, githubRevision, setRemote]);
+  }, [source, target, scope, githubVisible, githubRevision, repository?.isRepository, setRemote]);
 
   const selectedRepository = directory?.repositories?.find(value => value.remote === remote);
   // Local staging should not reload GitHub, but a completed commit refreshes history.
   const localRevision = view === "history" ? revision : 0;
   useEffect(() => {
-    if (!visible || !target) return;
+    if (!visible || !target || (view !== "history" && repository?.isRepository === false)) return;
     const requestedTarget = target;
     const requestedRemote = remote;
     let current = true;
@@ -55,13 +58,13 @@ export function useGitQuickReads(client: StudioClient, workspaceId: WorkspaceId 
       if (view === "history") {
         const log: GitLogListReadModel = preview
           ? { ...PREVIEW_GIT_LOG, workspaceId: requestedTarget, truncated: false }
-          : await client.query("git.log.list", { workspaceId: requestedTarget, limit: 5 });
+          : await client.query("git.log.list", { ...scope!, workspaceId: requestedTarget, limit: 5 });
         return { loading: false, log: { ...log, commits: log.commits.slice(0, 5) } };
       }
       if (directory?.error) return { loading: false, error: directory.error };
       if (!directory?.repositories) return { loading: true };
       if (!selectedRepository) return { loading: false, error: zhRef.current ? "没有 GitHub 远端" : "No GitHub remote" };
-      const input = { workspaceId: requestedTarget, remote: selectedRepository.remote };
+      const input = { ...scope!, workspaceId: requestedTarget, remote: selectedRepository.remote };
       const auth = await source.query("github.auth.get", input);
       if (!auth.available || !auth.authenticated) throw new Error(auth.unavailableReason || (auth.available ? zhRef.current ? "尚未登录 GitHub" : "GitHub sign-in required" : zhRef.current ? "未找到 GitHub CLI" : "GitHub CLI unavailable"));
       if (!current) return { loading: false };
@@ -81,7 +84,7 @@ export function useGitQuickReads(client: StudioClient, workspaceId: WorkspaceId 
       if (current) setReadState({ target: requestedTarget, view, remote: requestedRemote, value: { loading: false, error: hostErrorMessage(cause, zhRef.current ? "读取失败" : "Could not load Git data") } });
     });
     return () => { current = false; };
-  }, [client, source, target, remote, preview, visible, view, directory, selectedRepository, repository?.branch, repository?.headOid, localRevision, githubRevision, preview ? zh : false]);
+  }, [client, source, target, scope, remote, preview, visible, view, directory, selectedRepository, repository?.branch, repository?.headOid, repository?.isRepository, localRevision, githubRevision, preview ? zh : false]);
   return { read, source, target };
 }
 

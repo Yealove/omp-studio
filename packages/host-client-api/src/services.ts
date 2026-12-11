@@ -642,15 +642,21 @@ export interface HostGitService {
    * as unavailable instead of guessing a single repository.
    */
   projects?(input: QueryInput<"git.projects.list">): GitProjectListReadModel | Promise<GitProjectListReadModel>;
+  /**
+   * Optional: Git reads and `execute` accept `repositoryPath` and resolve a
+   * repository nested under the project. Older Hosts ignore that field, so
+   * the facade rejects scoped requests instead of silently using the root.
+   */
+  readonly supportsRepositoryScope?: boolean;
   toolchain(): GitToolchainReadModel | Promise<GitToolchainReadModel>;
-  repository(input: { readonly workspaceId: WorkspaceId }): GitRepositoryReadModel | Promise<GitRepositoryReadModel>;
-  diff(input: { readonly workspaceId: WorkspaceId; readonly path: string; readonly target: "working" | "staged" }): GitDiffReadModel | Promise<GitDiffReadModel>;
-  branches(input: { readonly workspaceId: WorkspaceId }): GitBranchListReadModel | Promise<GitBranchListReadModel>;
-  worktrees(input: { readonly workspaceId: WorkspaceId }): GitWorktreeListReadModel | Promise<GitWorktreeListReadModel>;
-  remotes(input: { readonly workspaceId: WorkspaceId }): GitRemoteListReadModel | Promise<GitRemoteListReadModel>;
-  log(input: { readonly workspaceId: WorkspaceId; readonly limit?: number; readonly skip?: number }): GitLogListReadModel | Promise<GitLogListReadModel>;
-  commitChanges(input: { readonly workspaceId: WorkspaceId; readonly oid: string }): GitCommitChangesReadModel | Promise<GitCommitChangesReadModel>;
-  commitDiff(input: { readonly workspaceId: WorkspaceId; readonly oid: string; readonly path: string }): GitCommitDiffReadModel | Promise<GitCommitDiffReadModel>;
+  repository(input: QueryInput<"git.repository.get">): GitRepositoryReadModel | Promise<GitRepositoryReadModel>;
+  diff(input: QueryInput<"git.diff.get">): GitDiffReadModel | Promise<GitDiffReadModel>;
+  branches(input: QueryInput<"git.branches.list">): GitBranchListReadModel | Promise<GitBranchListReadModel>;
+  worktrees(input: QueryInput<"git.worktrees.list">): GitWorktreeListReadModel | Promise<GitWorktreeListReadModel>;
+  remotes(input: QueryInput<"git.remotes.list">): GitRemoteListReadModel | Promise<GitRemoteListReadModel>;
+  log(input: QueryInput<"git.log.list">): GitLogListReadModel | Promise<GitLogListReadModel>;
+  commitChanges(input: QueryInput<"git.commit.changes">): GitCommitChangesReadModel | Promise<GitCommitChangesReadModel>;
+  commitDiff(input: QueryInput<"git.commit.diff">): GitCommitDiffReadModel | Promise<GitCommitDiffReadModel>;
   execute(input: GitExecuteInput, requestId: CommandRequestId): GitOperationResult | Promise<GitOperationResult>;
   cancelAll?(): void | Promise<void>;
   onProgress?(listener: (progress: OperationProgress) => void): () => void;
@@ -659,13 +665,15 @@ export interface HostGitService {
    * (the agent or an external tool ran git). The facade forwards these as
    * `git.repository.changed` with reason "external".
    */
-  onExternalRepositoryChange?(listener: (change: { readonly workspaceId: WorkspaceId }) => void): () => void;
+  onExternalRepositoryChange?(listener: (change: { readonly workspaceId: WorkspaceId; readonly repositoryPath?: string }) => void): () => void;
   /** Optional: release Host-side resources (watchers, timers). */
   dispose?(): void;
 }
 
 /** Host-owned GitHub CLI adapter. Tokens and gh configuration never cross this port. */
 export interface HostGitHubService {
+  /** Optional: GitHub reads and commands accept `repositoryPath` for nested repositories. */
+  readonly supportsRepositoryScope?: boolean;
   auth(input: QueryInput<"github.auth.get">): QueryResult<"github.auth.get"> | Promise<QueryResult<"github.auth.get">>;
   pullRequests(input: QueryInput<"github.pr.list">): QueryResult<"github.pr.list"> | Promise<QueryResult<"github.pr.list">>;
   pullRequest(input: QueryInput<"github.pr.get">): QueryResult<"github.pr.get"> | Promise<QueryResult<"github.pr.get">>;

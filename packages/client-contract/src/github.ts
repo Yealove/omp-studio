@@ -1,7 +1,12 @@
 import type { WorkspaceId } from "./ids.js";
 import type { GitHubCheckRecord } from "./git.js";
 
-export interface GitHubTarget { readonly workspaceId: WorkspaceId; readonly remote?: string }
+export interface GitHubTarget {
+  readonly workspaceId: WorkspaceId;
+  /** Project-relative repository directory when acting on a nested repository. */
+  readonly repositoryPath?: string;
+  readonly remote?: string;
+}
 export interface GitHubRepository { readonly remote: string; readonly host: string; readonly ownerRepo: string; readonly url: string }
 export interface GitHubRepositories { readonly workspaceId: WorkspaceId; readonly repositories: readonly GitHubRepository[] }
 export type GitHubItemKind = "issue" | "pr";

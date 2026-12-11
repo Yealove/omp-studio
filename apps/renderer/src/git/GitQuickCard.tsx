@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { GitFileState, GitHubItem, GitHubReference, GitHubRepository, GitLogCommitRecord, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
+import type { GitFileState, GitHubItem, GitHubReference, GitHubRepository, GitLogCommitRecord, GitProjectListReadModel, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 import { gitCommitReferenceSnapshot, type GitCommitReferenceSnapshot } from "../composer/gitCommitReference";
 import { useSurfaceDocument } from "../dock/SurfaceContext";
 import { hostErrorMessage } from "../hostError";
@@ -13,6 +13,7 @@ import type { GitOpenIntent } from "./GitWorkbench";
 import { GitGraphSvg, gitRefClass } from "./GitCommitGraph";
 import { buildGitGraphRows } from "./gitGraphLayout";
 import { useGitWorkspace } from "./GitWorkspaceContext";
+import { GitWorkspaceProvider } from "./GitWorkspaceContext";
 import { useGitQuickReads, type GitQuickView } from "./useGitQuickReads";
 import "./gitQuickCard.css";
 
@@ -23,7 +24,7 @@ function statusMark(state: GitFileState): string {
 }
 
 type Props = {
-  client: StudioClient; workspaceId?: WorkspaceId | undefined; workspaceName?: string | undefined; visible: boolean; worktrees: ReactNode;
+  client: StudioClient; workspaceId?: WorkspaceId | undefined; repositoryPath?: string | undefined; workspaceName?: string | undefined; visible: boolean; worktrees: ReactNode;
   onOpen(target: OpenTarget): void; onReference(reference: GitHubReference): void;
   onCommitReference(reference: GitCommitReferenceSnapshot): void;
 };
@@ -31,11 +32,12 @@ type Props = {
 export function GitQuickCard(props: Props) {
   const { preview } = usePreviewMode();
   const { id } = useExecutionTarget();
-  const scope = JSON.stringify([id, props.workspaceId ?? "none", preview]);
+  const scope = JSON.stringify([id, props.workspaceId ?? "none", props.repositoryPath ?? "", preview]);
   return <GitQuickCardBody key={scope} {...props} storage={`omp.git.quick.view:${scope}`} />;
 }
 
-function GitQuickCardBody({ client, workspaceId, workspaceName, visible, worktrees, onOpen, onReference, onCommitReference, storage }: Props & { storage: string }) {
+function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, workspaceName, visible, worktrees, onOpen, onReference, onCommitReference, storage }: Props & { storage: string }) {
+  const repositoryPath = scopePath === "" ? undefined : scopePath;
   const { resolvedLanguage, t } = useI18n();
   const zh = resolvedLanguage === "zh";
   const { preview, marks } = usePreviewMode();
@@ -46,7 +48,27 @@ function GitQuickCardBody({ client, workspaceId, workspaceName, visible, worktre
     const saved = localStorage.getItem(storage);
     return saved === "history" || saved === "issue" || saved === "pr" ? saved : "changes";
   });
-  const { read, source, target } = useGitQuickReads(client, workspaceId, preview, visible, view, zh);
+  const { read, source, target } = useGitQuickReads(client, workspaceId, repositoryPath, preview, visible, view, zh);
+  const [projects, setProjects] = useState<GitProjectListReadModel>();
+  const [projectsError, setProjectsError] = useState<string>();
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set());
+  const notRepository = !preview && repository !== undefined && !repository.isRepository;
+  useEffect(() => {
+    if (preview || !notRepository || target === undefined) return;
+    let current = true;
+    setProjectsLoading(true);
+    void client.query("git.projects.list", { workspaceId: target }).then(
+      value => { if (current) { setProjects(value); setProjectsError(undefined); setProjectsLoading(false); } },
+      cause => {
+        if (!current) return;
+        setProjects(undefined);
+        setProjectsError(hostErrorMessage(cause, zh ? "无法扫描项目内的 Git 仓库" : "Cannot scan Git repositories in this project"));
+        setProjectsLoading(false);
+      },
+    );
+    return () => { current = false; };
+  }, [client, notRepository, preview, target, zh]);
   const tabsId = useId();
   const [historyLayout, setHistoryLayout] = useState<"list" | "graph">(() => localStorage.getItem(`${storage}:history-layout`) === "graph" ? "graph" : "list");
   const graphRows = useMemo(() => read.log ? buildGitGraphRows(read.log) : [], [read.log]);
@@ -150,7 +172,7 @@ function GitQuickCardBody({ client, workspaceId, workspaceName, visible, worktre
   const commitReferenceButton = (commit: GitLogCommitRecord) => <button type="button" className="icon-btn small git-quick-commit-at" aria-label={zh ? `将提交 ${commit.oid.slice(0, 7)} 加入输入框` : `Add commit ${commit.oid.slice(0, 7)} to composer`} data-tip={zh ? "加入输入框" : "Add to composer"} disabled={adding} onClick={() => void addCommitReference(commit)}><Icon name="at" extra="sm" /></button>;
 
   return <section className="git-quick" aria-label={zh ? "Git 快捷卡" : "Git quick card"}>
-    <div className="git-quick-head">
+    {notRepository ? null : <div className="git-quick-head">
       <Icon name="branch" extra="sm" /><span className="git-quick-branch" data-tip={repository?.branch ?? "detached HEAD"}>{repository?.branch ?? (repository?.detached ? "detached HEAD" : "Git")}</span>
       <div className="git-quick-tabs" role="tablist" aria-label={zh ? "Git 视图" : "Git views"}>
       {tabs.map(tab => <button type="button" key={tab.view} id={`${tabsId}-${tab.view}`} role="tab" aria-label={tab.label} data-tip={tab.label} aria-controls={`${tabsId}-panel`} aria-selected={view === tab.view} tabIndex={view === tab.view ? 0 : -1} onClick={() => chooseView(tab.view)} onKeyDown={event => {
@@ -160,7 +182,7 @@ function GitQuickCardBody({ client, workspaceId, workspaceName, visible, worktre
         event.preventDefault(); chooseView(tabs[next]!.view); doc.getElementById(`${tabsId}-${tabs[next]!.view}`)?.focus();
       }}><Icon name={tab.icon} extra="sm" /></button>)}
       </div>
-    </div>
+    </div>}
     {menu || worktrees ? createPortal(
       <div
         ref={menuRoot}
@@ -180,8 +202,40 @@ function GitQuickCardBody({ client, workspaceId, workspaceName, visible, worktre
       doc.body,
     ) : null}
     {preview && marks ? <span className="git-quick-demo">{zh ? "演示" : "Demo"}</span> : null}
-    <div className="git-quick-body" role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${view}`}>
-    {!target && !preview ? <p className="git-quick-empty">{zh ? "请先选择项目" : "Choose a project"}</p> : shared.loading && !repository ? <p className="git-quick-empty" role="status">{zh ? "正在读取 Git…" : "Loading Git…"}</p> : shared.error || !repository?.isRepository ? <p className="git-quick-empty" role="status">{shared.error ?? repository?.unavailableReason ?? (zh ? "当前项目不是 Git 仓库" : "Not a Git repository")}</p> : <>
+    <div className="git-quick-body" {...(notRepository ? {} : { role: "tabpanel", id: `${tabsId}-panel`, "aria-labelledby": `${tabsId}-${view}` })}>
+    {!target && !preview ? <p className="git-quick-empty">{zh ? "请先选择项目" : "Choose a project"}</p> : shared.loading && !repository ? <p className="git-quick-empty" role="status">{zh ? "正在读取 Git…" : "Loading Git…"}</p> : shared.error || !repository?.isRepository ? <div className="git-quick-empty" role="status">
+      {shared.error !== undefined ? <p>{shared.error}</p> : null}
+      {projectsLoading ? <p>{zh ? "正在扫描子项目…" : "Scanning subprojects…"}</p> : null}
+      {projectsError !== undefined ? <p>{projectsError}</p> : null}
+      {projects !== undefined && projects.repositories.length > 0 ? <>
+        <ul className="git-quick-projects">
+          {projects.repositories.map(row => {
+            const key = `${row.repositoryId}:${row.projectPath}`;
+            const open = expandedProjects.has(key);
+            return <li key={key} data-unavailable={row.unavailableReason === undefined ? undefined : true}>
+              <button type="button" className="git-quick-project-row" aria-expanded={open} onClick={() => setExpandedProjects(previous => {
+                const next = new Set(previous);
+                if (next.has(key)) next.delete(key); else next.add(key);
+                return next;
+              })}>
+                <Icon name={open ? "chevron-d" : "chevron-r"} extra="sm" />
+                <span className="git-quick-projects-name" data-tip={row.projectPath || row.name}>{row.name}</span>
+                <span className="git-quick-projects-branch">{row.branch ?? (row.detached ? (zh ? "分离 HEAD" : "detached") : "—")}</span>
+                <span className="git-quick-projects-count" data-tone={row.conflictedFiles > 0 ? "danger" : row.changedFiles === 0 ? "normal" : "warning"}>{row.unavailableReason !== undefined ? (zh ? "不可用" : "Unavailable") : row.changedFiles === 0 ? (zh ? "干净" : "Clean") : row.changedFiles}</span>
+              </button>
+              {open && target !== undefined ? <div className="git-quick-project-detail">
+                {projects.rootIsRepository === undefined
+                  ? <p>{zh ? "当前 Host 不支持子仓库 Git 操作，请重启或重连。" : "This Host cannot operate on subproject repositories; restart or reconnect."}</p>
+                  : <GitWorkspaceProvider client={client} workspaceId={target} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
+                    <GitQuickCard client={client} workspaceId={target} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})} workspaceName={row.name} visible worktrees={null} onOpen={onOpen} onReference={onReference} onCommitReference={onCommitReference} />
+                  </GitWorkspaceProvider>}
+              </div> : null}
+            </li>;
+          })}
+        </ul>
+      </> : null}
+      {projects !== undefined && projects.repositories.length === 0 ? <p>{zh ? "项目内没有 Git 仓库" : "No Git repositories in this project"}</p> : null}
+    </div> : <>
       {repository.operation || repository.changes.some(row => row.conflicted) ? <button className="git-quick-warning" type="button" onClick={() => navigate({ view: "changes" })}><Icon name="alert" extra="sm" />{repository.operation ? `${repository.operation} · ${zh ? "进行中" : "in progress"}` : zh ? "存在冲突，打开 Git 处理" : "Conflicts need attention"}</button> : null}
       {view === "changes" ? <>
       <div className="git-quick-groups" role="group" aria-label={zh ? "文件分组" : "File groups"}>
