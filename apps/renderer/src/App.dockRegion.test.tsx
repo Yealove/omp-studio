@@ -236,6 +236,16 @@ it("keeps left card headers grip-free, including tools moved into the sidebar", 
   expect(git.querySelector(".dock-card-title")?.textContent).toBe("Git");
   expect(git.querySelector(".dock-grip")).toBeNull();
   expect(git.querySelector("[data-dock-drag]")).not.toBeNull();
+
+  // Two tools in the left region share one slot: only the selected tab is laid out.
+  const region = files.closest(".dock-card-region-left");
+  expect(region?.classList.contains("is-tabbed")).toBe(true);
+  fireEvent.click(within(document.querySelector<HTMLElement>("#sidebar")!).getByRole("tab", { name: "Git" }));
+  expect(files.hasAttribute("data-left-active")).toBe(false);
+  expect(git.hasAttribute("data-left-active")).toBe(true);
+  fireEvent.click(within(document.querySelector<HTMLElement>("#sidebar")!).getByRole("tab", { name: "Explorer" }));
+  expect(files.hasAttribute("data-left-active")).toBe(true);
+  expect(git.hasAttribute("data-left-active")).toBe(false);
 });
 
 it("keeps the right sidebar to one tab row and puts add next to the last tab", async () => {
