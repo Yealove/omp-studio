@@ -13,6 +13,7 @@ import { quotaResetLabel, quotaWindowLabel } from "../models/quotaLabels";
 import "./tokenUsagePanel.css";
 
 type UsageRow = { label: string; value: string };
+const QUOTA_TTL_MS = 5 * 60_000;
 export interface TokenUsageData {
   total: string;
   turn: string;
@@ -131,30 +132,63 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
   const [quotaError, setQuotaError] = useState("");
   const quotaGeneration = useRef(0);
   const canQuota = preview || (client !== undefined && capabilities?.capabilities.some(row => row.id === "accounts.status" && row.grade !== "unavailable") === true);
-  const loadQuota = useCallback(async (refresh: boolean) => {
-    if (preview) { setQuota(PREVIEW_ACCOUNT_STATUS); return; }
-    if (!client || !canQuota) return;
+  const loadQuota = useCallback(async (refresh: boolean): Promise<AccountStatusResult | undefined> => {
+    if (preview) { setQuota(PREVIEW_ACCOUNT_STATUS); return PREVIEW_ACCOUNT_STATUS; }
+    if (!client || !canQuota) return undefined;
     const generation = ++quotaGeneration.current;
     setQuotaBusy(true);
     setQuotaError("");
     try {
       const handle = await client.command("accounts.status", { refresh });
       const result = await waitReceipt<{ result: AccountStatusResult }>(client, handle.requestId, 45_000);
-      if (generation === quotaGeneration.current) setQuota(result.result);
+      if (generation === quotaGeneration.current) {
+        setQuota(result.result);
+        return result.result;
+      }
     } catch (cause) {
       if (generation === quotaGeneration.current) setQuotaError(hostErrorMessage(cause, zh ? "额度读取失败" : "Quota lookup failed"));
     } finally {
       if (generation === quotaGeneration.current) setQuotaBusy(false);
     }
+    return undefined;
   }, [canQuota, client, preview, zh]);
   useEffect(() => {
     quotaGeneration.current += 1;
     if (!canQuota) return;
     if (preview) { setQuota(PREVIEW_ACCOUNT_STATUS); return; }
-    // The popup opens on demand: invalidate last-good usage so a key that was
-    // just updated is probed instead of serving the previous empty snapshot.
-    void loadQuota(true);
-    return () => { quotaGeneration.current += 1; };
+    let alive = true;
+    let timer: number | undefined;
+    const arm = (refreshedAt: number | undefined) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      const age = refreshedAt === undefined ? QUOTA_TTL_MS : Date.now() - refreshedAt;
+      const delay = refreshedAt !== undefined && age >= 0 && age < QUOTA_TTL_MS ? QUOTA_TTL_MS - age : QUOTA_TTL_MS;
+      timer = window.setTimeout(() => { void tick(); }, Math.max(1_000, delay));
+    };
+    const tick = async () => {
+      if (!alive) return;
+      const result = await loadQuota(true);
+      if (!alive) return;
+      arm(result?.refreshedAt);
+    };
+    const start = async () => {
+      // Serve the Runtime's last report first: opening the popup must not
+      // force a network probe when the five-minute window is still fresh.
+      const cached = await loadQuota(false);
+      if (!alive) return;
+      if (cached?.refreshedAt !== undefined && Date.now() - cached.refreshedAt < QUOTA_TTL_MS) {
+        arm(cached.refreshedAt);
+        return;
+      }
+      const result = await loadQuota(true);
+      if (!alive) return;
+      arm(result?.refreshedAt);
+    };
+    void start();
+    return () => {
+      alive = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      quotaGeneration.current += 1;
+    };
   }, [canQuota, loadQuota, preview]);
   const quotaRows = quota ? [
     ...quota.accounts.map(account => ({ id: account.id, provider: account.provider, label: account.label, plan: account.subscriptionPlan, active: account.active, limits: account.limits })),
