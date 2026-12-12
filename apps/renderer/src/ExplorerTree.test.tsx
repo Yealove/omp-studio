@@ -77,6 +77,24 @@ describe("RealFileTree", () => {
     expect(document.activeElement).toBe(src);
   });
 
+  it("auto-expands a folder whose only child is another folder", async () => {
+    const query = vi.fn(async (_name: string, input: { path?: string }) => input.path === "src"
+      ? tree([{ type: "dir", name: "components", path: "src/components" }])
+      : input.path === "src/components"
+        ? tree([{ type: "file", name: "Button.tsx", path: "src/components/Button.tsx" }])
+        : tree([{ type: "dir", name: "src", path: "src" }]));
+    const client = { query } as unknown as StudioClient;
+
+    render(<RealFileTree client={client} workspaceId={workspaceId} label="OMP Studio" refreshToken={0} search="" {...noCreation} />);
+    fireEvent.click(await screen.findByRole("treeitem", { name: "src 文件夹" }));
+
+    const components = await screen.findByRole("treeitem", { name: "components 文件夹" });
+    expect(components.getAttribute("aria-expanded")).toBe("true");
+    expect(await screen.findByText("Button.tsx")).toBeTruthy();
+    await waitFor(() => expect(query).toHaveBeenCalledWith("workspace.fileTree", { workspaceId, path: "src/components" }));
+    expect(readExplorerExpansion(String(workspaceId)).has("src/components")).toBe(true);
+  });
+
   it("does not issue duplicate folder reads while a directory is loading", async () => {
     let release: ((value: WorkspaceFileTreeReadModel) => void) | undefined;
     const pending = new Promise<WorkspaceFileTreeReadModel>((resolve) => { release = resolve; });

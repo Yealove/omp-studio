@@ -381,27 +381,48 @@ export function RealFileTree({ client, workspaceId, label, refreshToken, search,
   useEffect(() => () => {
     if (typeaheadRef.current.timeout !== undefined) clearTimeout(typeaheadRef.current.timeout);
   }, []);
-  const loadDirectory = useCallback(async (path: string) => {
-    if (loadingPathsRef.current.has(path)) return;
+  const loadDirectory = useCallback(async (startPath: string) => {
+    if (loadingPathsRef.current.has(startPath)) return;
     const generation = generationRef.current;
-    loadingPathsRef.current.add(path);
-    setLoadingPaths(new Set(loadingPathsRef.current));
-    try {
-      const next = await client.query("workspace.fileTree", { workspaceId, path });
-      if (generation !== generationRef.current) return;
-      setModel((current) => current === null ? current : { ...current, nodes: replaceWorkspaceChildren(current.nodes, path, next.nodes) });
-      setMessage(undefined);
-    } catch (error) {
-      if (generation === generationRef.current) {
-        const next = new Set(expandedRef.current);
-        next.delete(path);
-        expandedRef.current = next;
-        setExpanded(next);
-        setMessage(hostErrorMessage(error, zhRef.current ? `无法展开 ${path}` : `Failed to expand ${path}`));
+    let path: string | undefined = startPath;
+    while (path !== undefined) {
+      const currentPath: string = path;
+      if (loadingPathsRef.current.has(currentPath)) return;
+      loadingPathsRef.current.add(currentPath);
+      setLoadingPaths(new Set(loadingPathsRef.current));
+      let nextPath: string | undefined;
+      try {
+        const next: WorkspaceFileTreeReadModel = await client.query("workspace.fileTree", { workspaceId, path: currentPath });
+        if (generation !== generationRef.current) return;
+        setModel((current) => current === null ? current : { ...current, nodes: replaceWorkspaceChildren(current.nodes, currentPath, next.nodes) });
+        setMessage(undefined);
+        /* A directory whose only child is another directory walks down with it:
+           one click opens the whole single-child chain instead of one level. */
+        const only: WorkspaceFileNode | undefined = next.nodes.length === 1 && next.nodes[0]?.type === "dir" ? next.nodes[0] : undefined;
+        if (only !== undefined) {
+          const expandedNext = new Set(expandedRef.current);
+          if (!expandedNext.has(only.path)) {
+            expandedNext.add(only.path);
+            expandedRef.current = expandedNext;
+            setExpanded(expandedNext);
+            writeExplorerExpansion(String(workspaceId), expandedNext);
+          }
+          nextPath = only.children === undefined ? only.path : undefined;
+        }
+      } catch (error) {
+        if (generation === generationRef.current) {
+          const next = new Set(expandedRef.current);
+          next.delete(currentPath);
+          expandedRef.current = next;
+          setExpanded(next);
+          setMessage(hostErrorMessage(error, zhRef.current ? `无法展开 ${currentPath}` : `Failed to expand ${currentPath}`));
+        }
+        return;
+      } finally {
+        loadingPathsRef.current.delete(currentPath);
+        if (generation === generationRef.current) setLoadingPaths(new Set(loadingPathsRef.current));
       }
-    } finally {
-      loadingPathsRef.current.delete(path);
-      if (generation === generationRef.current) setLoadingPaths(new Set(loadingPathsRef.current));
+      path = nextPath;
     }
   }, [client, workspaceId]);
   /* 启动 / 刷新后恢复记忆的目录展开：目录 children 懒加载，路径逐级可见，
