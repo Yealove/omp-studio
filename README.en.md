@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.26** groups repositories found within two levels of a multi-repository project, and each subproject can use the full Git panel for staging, commits, branches and worktrees. Bundled Runtime stays `19.4.9-studio.14`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.26)
+> **0.2.27** shows plan quotas in the token usage popup, replaces the provider key when saving an API key in Accounts, and turns the left sidebar into switchable tabs. Bundled Runtime is now `19.4.9-studio.15`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.27)
 
 <table>
 <tr>

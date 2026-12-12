@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-12
+
+### Added
+
+- Token 用量弹窗新增「套餐额度」：按账户显示 5 小时、每周等额度窗口、重置时间与剩余 Credit；打开弹窗自动刷新，刷新按钮在查询期间旋转并保持禁用，返回后恢复。
+- The token usage popup now shows plan quotas: per-account windows such as 5-hour and weekly limits, reset times and remaining credits. Opening the popup refreshes in the background, and the refresh button spins while disabled until the request settles.
+- 左侧栏改为可切换的多 Tab 布局：「项目与对话」固定为第一个 Tab，其他工具面板排在后面并可独占整个左侧区域。
+- The left sidebar is now a switchable tab layout: Projects & chats stays first, other tool panels follow, and the active tab uses the full sidebar region.
+- 侧栏 Explorer 会自动展开只有一个子文件夹的目录链，减少逐层点击。
+- The sidebar Explorer now auto-expands single-child folder chains, avoiding one click per level.
+
+### Fixed
+
+- 在账户页保存 API Key 现在替换该 Provider 的现有 Key，不再追加第二条凭据；同时同步模型配置与账户数据库，避免同一 Provider 出现新旧两把 Key。
+- Saving an API Key in Accounts now replaces the provider's existing key instead of appending another credential, and updates both the model configuration and credential database so one provider cannot keep stale and current keys side by side.
+- 套餐额度改为逐条凭据探测：某一把已失效的 Key 返回 401 时，不再让整个批量请求失败并隐藏其他有效 Key 的额度。
+- Quota probes now fall back to one credential at a time, so a revoked key returning 401 no longer rejects the whole batch and hides healthy siblings' quotas.
+- 多仓库 Git 面板增加手动刷新，仓库变化后无需重新打开项目。
+- The multi-repository Git panel gains a manual refresh, so repository changes appear without reopening the project.
+- 修复左侧栏超过两个 Tab 时后续面板叠加显示、未独占侧栏的问题。
+- Fixed later sidebar tabs stacking on top of earlier panels instead of taking over the full sidebar when more than two tabs exist.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.4.9-studio.15`：账户额度与 API Key 更新逻辑随 Runtime 发布。
+- Bundled Runtime is now `19.4.9-studio.15`, carrying the account quota and API key update changes.
+
 ## [0.2.26] - 2026-12-11
 
 ### Added
