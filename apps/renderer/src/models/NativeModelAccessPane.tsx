@@ -137,15 +137,15 @@ export function NativeModelAccessPane({ context, auth, visible, selected, onSele
       {!openCode ? <button className="btn small outline" disabled={!auth.canLogin || !provider?.available || !!auth.busyProvider || busy} onClick={() => void login()}><Icon name="key" extra="sm" />{tr("原生登录", "Native sign-in")}</button> : null}
       {!openCode && !accounts ? <button className="btn small outline" disabled={!provider || !canRefresh || busy || !!auth.busyProvider} onClick={() => void refresh()}><Icon name="refresh" extra="sm" />{tr("刷新授权目录", "Refresh authorized roster")}</button> : null}
     </div>
-    {openCode && provider ? <form className="model-native-key" onSubmit={event => void saveOpenCodeKey(event)}>
+    {provider?.kind === "api-key" ? <form className="model-native-key" onSubmit={event => void saveOpenCodeKey(event)}>
       <div className="model-native-key-heading">
         <div>
-          <h4>{t("modelConfig.openCode.configure")}</h4>
-          <p>{t("modelConfig.openCode.instructions", { provider: provider.name })}</p>
+          <h4>{openCode ? t("modelConfig.openCode.configure") : tr("API Key 凭据", "API Key credential")}</h4>
+          <p>{openCode ? t("modelConfig.openCode.instructions", { provider: provider.name }) : tr("保存后会写入本地凭据库 agent.db，并刷新该供应商的模型。", "Saves to the local credential store (agent.db) and refreshes this provider's models.")}</p>
         </div>
-        <a className="btn outline" href={OPENCODE_CONSOLE} target="_blank" rel="noopener noreferrer">
+        {openCode ? <a className="btn outline" href={OPENCODE_CONSOLE} target="_blank" rel="noopener noreferrer">
           {t("modelConfig.openCode.console")}<Icon name="external" extra="sm" />
-        </a>
+        </a> : null}
       </div>
       <div className="model-native-key-controls">
         <div className="field">
@@ -153,25 +153,25 @@ export function NativeModelAccessPane({ context, auth, visible, selected, onSele
           <input id={keyField} className="input mono" type="password" autoComplete="new-password" spellCheck={false}
             value={apiKey} disabled={!canSaveKey} onChange={event => { setApiKey(event.target.value); setKeyStatus("draft"); }} />
         </div>
-        <button className="btn lg primary" type="submit" disabled={!canSaveKey || !apiKey.trim()}>{t("modelConfig.openCode.save")}</button>
+        <button className="btn lg primary" type="submit" disabled={!canSaveKey || !apiKey.trim()}>{openCode ? t("modelConfig.openCode.save") : tr("保存 Key", "Save key")}</button>
       </div>
-      {!keyAvailable && !provider.paused ? <p className="small muted">{t("modelConfig.openCode.unavailable")}</p> : null}
+      {!keyAvailable && !provider.paused ? <p className="small muted">{openCode ? t("modelConfig.openCode.unavailable") : tr("当前 Runtime 不能编辑此供应商的 API Key。", "This Runtime cannot edit this provider's API key.")}</p> : null}
       {keyStatus === "unconfirmed" ? <p className="model-native-key-error" role="alert">
-        {t("modelConfig.openCode.unconfirmed")}{auth.error ? <small>{auth.error}</small> : null}
+        {openCode ? t("modelConfig.openCode.unconfirmed") : tr("Key 已提交但未能确认保存。", "The key was submitted but saving could not be confirmed.")}{auth.error ? <small>{auth.error}</small> : null}
       </p> : null}
       <div className="model-native-key-feedback" role="status">
-        {keyStatus === "saving" ? <p><span className="spinner" aria-hidden="true" />{t("modelConfig.openCode.saving")}</p> : null}
-        {keyStatus === "saved" ? <p className="model-native-key-saved"><Icon name="check" extra="sm" />{t("modelConfig.openCode.saved")}</p> : null}
-        {busy ? <p>{t("modelConfig.openCode.catalogLoading")}</p> : null}
-        {keyStatus === "saved" && !canRefresh ? <p>{t("modelConfig.openCode.catalogUnavailable")}</p> : null}
-        {roster && !catalogFailed ? <p>{roster.models.length > 0
+        {keyStatus === "saving" ? <p><span className="spinner" aria-hidden="true" />{openCode ? t("modelConfig.openCode.saving") : tr("正在保存 Key…", "Saving key…")}</p> : null}
+        {keyStatus === "saved" ? <p className="model-native-key-saved"><Icon name="check" extra="sm" />{openCode ? t("modelConfig.openCode.saved") : tr("Key 已保存到本地凭据库", "Key saved to the local credential store")}</p> : null}
+        {openCode && busy ? <p>{t("modelConfig.openCode.catalogLoading")}</p> : null}
+        {openCode && keyStatus === "saved" && !canRefresh ? <p>{t("modelConfig.openCode.catalogUnavailable")}</p> : null}
+        {openCode && roster && !catalogFailed ? <p>{roster.models.length > 0
           ? t("modelConfig.openCode.catalogReady", { count: roster.total ?? roster.models.length })
           : t("modelConfig.openCode.catalogEmpty")}</p> : null}
       </div>
-      {catalogFailed ? <p className="model-native-key-error" role="alert">
+      {openCode && catalogFailed ? <p className="model-native-key-error" role="alert">
         {t("modelConfig.openCode.catalogError")}{catalogDetail ? <small>{catalogDetail}</small> : null}
       </p> : null}
-      {canCheckOpenCode ? <button className="btn small outline model-native-key-check" type="button" disabled={busy || !!auth.busyProvider} onClick={() => void refresh()}>
+      {openCode && canCheckOpenCode ? <button className="btn small outline model-native-key-check" type="button" disabled={busy || !!auth.busyProvider} onClick={() => void refresh()}>
         <Icon name="refresh" extra="sm" />{t("modelConfig.openCode.catalogCheck")}
       </button> : null}
     </form> : null}

@@ -1739,6 +1739,7 @@ const zhRaw = {
     "demoUpdatedList": "演示：已更新列表",
     "savedAndRolesUpdated": "已保存并更新角色路由",
     "saved": "已保存",
+    "credentialSyncFailed": "供应商已保存，但 API Key 未能同步到凭据库",
     "demoOkMessage": "操作成功（演示）",
     "demoRemoved": "演示：已从列表移除",
     "deletedFromModelsYml": "已从 models.yml 删除",

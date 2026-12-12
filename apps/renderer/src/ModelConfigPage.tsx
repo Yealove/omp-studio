@@ -683,6 +683,21 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     }
   };
 
+  const syncProviderCredential = async (draft: { readonly id: string; readonly authType: string; readonly apiKey: string }): Promise<boolean> => {
+    if (preview || !sessionId || draft.authType !== "api-key") return true;
+    const key = draft.apiKey.trim();
+    if (!key || key.includes("*") || key.startsWith("!")) return true;
+    if (capabilities?.capabilities.some(row => row.id === "models.auth.key.set" && row.grade !== "unavailable") !== true) return true;
+    if (!nativeAuth.providers?.some(row => row.id === draft.id && row.kind === "api-key")) return true;
+    try {
+      const handle = await client.command("models.auth.key.set", { sessionId, providerId: draft.id, apiKey: key });
+      await waitReceipt(client, handle.requestId, 45_000);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const saveProvider = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!editorState) return;
@@ -746,7 +761,9 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
       await applyRolePrimaryUpdates(roleUpdates, { announce: false, refreshAfter: false });
       setRoleAssignDraft({});
       mergeContentHash(result.contentHash);
-      toast(roleUpdates.length > 0 ? t("modelConfig.savedAndRolesUpdated", { message: result.message ?? t("modelConfig.saved"), count: roleUpdates.length }) : (result.message ?? t("modelConfig.saved")));
+      const synced = await syncProviderCredential(editorState);
+      const savedMessage = `${result.message ?? t("modelConfig.saved")}${synced ? "" : ` · ${t("modelConfig.credentialSyncFailed")}`}`;
+      toast(roleUpdates.length > 0 ? t("modelConfig.savedAndRolesUpdated", { message: savedMessage, count: roleUpdates.length }) : savedMessage);
       setEditor(null);
       await refresh();
     } catch (error) {
@@ -777,7 +794,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     try {
       const result = await runWrite(client, "models.provider.upsert", providerUpsertFromDraft(draft, data?.contentHash));
       mergeContentHash(result.contentHash);
-      toast(result.message ?? okMessage);
+      const synced = await syncProviderCredential(draft);
+      toast(`${result.message ?? okMessage}${synced ? "" : ` · ${t("modelConfig.credentialSyncFailed")}`}`);
       await refresh();
     } catch (error) {
       toast(hostErrorMessage(error, t("modelConfig.saveFailed")));

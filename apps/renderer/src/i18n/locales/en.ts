@@ -1739,6 +1739,7 @@ export const en: LocaleDictionary = {
     "demoUpdatedList": "Demo: Updated list",
     "savedAndRolesUpdated": "Saved and updated role routing",
     "saved": "Saved",
+    "credentialSyncFailed": "Provider saved, but the API key could not be synced to the credential store",
     "demoOkMessage": "Operation successful (demo)",
     "demoRemoved": "Demo: Removed from list",
     "deletedFromModelsYml": "Deleted from models.yml",
