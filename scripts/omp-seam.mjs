@@ -94,6 +94,7 @@ export const SEAM_GROUPS = Object.freeze([
       "packages/coding-agent/src/session/prewalk.ts",
       "packages/coding-agent/src/session/session-entries.ts",
       "packages/coding-agent/src/session/session-manager.ts",
+      "packages/coding-agent/src/session/session-storage.ts",
       "packages/coding-agent/src/session/session-db-purge.ts",
       "packages/coding-agent/src/session/history-storage.ts",
       "packages/coding-agent/src/session/session-transfer.ts",
