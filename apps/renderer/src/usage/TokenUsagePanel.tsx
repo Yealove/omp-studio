@@ -78,7 +78,8 @@ function formatResetCountdown(resetsAt: number, zh: boolean): string {
   const parts = [
     days > 0 ? (zh ? `${days} 天` : `${days}d`) : "",
     hours > 0 ? (zh ? `${hours} 小时` : `${hours}h`) : "",
-    minutes > 0 ? (zh ? `${minutes} 分` : `${minutes}m`) : "",
+    // Day-scale windows (weekly quotas) round to hours; minutes are noise there.
+    days === 0 && minutes > 0 ? (zh ? `${minutes} 分` : `${minutes}m`) : "",
   ].filter(Boolean);
   return zh ? `${parts.join(" ")}后` : `in ${parts.join(" ")}`;
 }
