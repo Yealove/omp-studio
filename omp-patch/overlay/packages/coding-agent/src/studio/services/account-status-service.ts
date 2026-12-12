@@ -4,7 +4,7 @@ import { computePolicyDiagnostics } from "../../cli/usage-cli";
 import { cfgRetryUsageReservePct, resetWindowSettings } from "../../session/settings";
 import { logoutCredential } from "../../slash-commands/helpers/logout";
 import { createHash } from "node:crypto";
-import type { OAuthAccountSummary, ResetCreditAccountStatus, UsageReport } from "@oh-my-pi/pi-ai";
+import type { AuthStorage, OAuthAccountSummary, ResetCreditAccountStatus, UsageReport } from "@oh-my-pi/pi-ai";
 import { resolveUsedFraction, usageSubscriptionPlan } from "@oh-my-pi/pi-ai/usage";
 import type { AgentSession } from "../../session/agent-session";
 import type {
@@ -164,6 +164,28 @@ export class StudioAccountStatusService {
 		}
 		throw new SessionControlError("INVALID_ARGUMENT", "The selected OAuth account is no longer available");
 	}
+	/**
+	 * One revoked stored key rejects the batch probe, which would hide every
+	 * healthy sibling report. Retry the same cached probes per credential so a
+	 * stale row can only suppress itself.
+	 */
+	async #reportsOrCredentialFallback(auth: AuthStorage, signal: AbortSignal): Promise<UsageReport[]> {
+		try {
+			return (await auth.usage.reports({ signal })) ?? [];
+		} catch {
+			const reports: UsageReport[] = [];
+			const providers = [...new Set(auth.credentials.list().map(row => row.provider))];
+			for (const provider of providers) {
+				const rows = auth.credentials.list(provider);
+				const settled = await Promise.allSettled(
+					rows.map(row => auth.usage.report(provider, row.credential, { signal })),
+				);
+				for (const item of settled) if (item.status === "fulfilled" && item.value !== null) reports.push(item.value);
+			}
+			return reports;
+		}
+	}
+
 	async get(refresh = false, details = false): Promise<AccountStatusResult> {
 		const auth = this.session.modelRegistry.authStorage;
 		if (refresh) {
@@ -175,7 +197,7 @@ export class StudioAccountStatusService {
 				try {
 					const reports = auth.usage
 						.invalidate(undefined, controller.signal)
-						.then(() => auth.usage.reports({ signal: controller.signal }));
+						.then(() => this.#reportsOrCredentialFallback(auth, controller.signal));
 					const resets = Promise.all(
 						["anthropic", "openai-codex"].map(provider =>
 							auth.oauth.accounts(provider).length

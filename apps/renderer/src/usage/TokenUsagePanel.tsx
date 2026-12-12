@@ -150,7 +150,9 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
     quotaGeneration.current += 1;
     if (!canQuota) return;
     if (preview) { setQuota(PREVIEW_ACCOUNT_STATUS); return; }
-    void loadQuota(false);
+    // The popup opens on demand: invalidate last-good usage so a key that was
+    // just updated is probed instead of serving the previous empty snapshot.
+    void loadQuota(true);
     return () => { quotaGeneration.current += 1; };
   }, [canQuota, loadQuota, preview]);
   const quotaRows = quota ? [
