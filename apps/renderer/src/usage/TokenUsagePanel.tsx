@@ -211,6 +211,39 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
           <div><span className="usage-label">{t("shell.totalTokens")}</span><strong>{data.total}</strong><span className="usage-sub">{zh ? "本轮" : "This turn"} <b>{data.turn}</b></span></div>
           <div><span className="usage-label">{t("shell.cost")}</span><strong>{data.cost}</strong><span className="usage-sub">{zh ? "缓存命中" : "Cache hit"} <b className="usage-cache-hit">{data.cacheHit}</b></span></div>
         </div>
+        <section className="usage-composition" aria-label={t("shell.composition")}>
+          <div className="usage-section-label">{zh ? "用量构成" : "Token breakdown"}</div>
+          <div className="usage-bar" aria-hidden="true">{data.parts.filter(part => part.weight > 0).map(part => <i key={part.kind} className={`usage-${part.kind}`} style={{ flexGrow: part.weight }} />)}</div>
+          <dl className="usage-legend">{data.parts.map(part => <div key={part.kind}>
+            <dt><i className={`usage-${part.kind}`} />{labels[part.kind]}</dt><dd>{part.value}</dd>
+          </div>)}</dl>
+        </section>
+        <div className="usage-round"><UsageRows rows={data.rows} /></div>
+        {([
+          { key: "off", icon: "layers", title: zh ? "旁路辅助调用" : "Off-transcript calls", note: zh ? "不进入对话的后台调用" : "Background calls outside the chat", rows: data.offTranscript?.map(row => ({
+            id: row.kind, label: ({ title: zh ? "会话标题" : "Session title", jobCaption: zh ? "作业摘要" : "Job caption", judge: zh ? "评判" : "Judge", cacheWarming: zh ? "缓存预热" : "Cache warming" } as Record<string, string>)[row.kind] ?? row.kind, detail: undefined, requests: row.requests, tokens: row.tokens })) },
+          { key: "judge", icon: "brain", title: zh ? "评判模型" : "Decision models", note: zh ? "原生 Judge 按用途计" : "Native judges by purpose", rows: data.decisionModels?.map(row => ({
+            id: `${row.provider}/${row.model}/${row.purpose}`, label: row.purpose, detail: `${row.provider}/${row.model}`, requests: row.requests, tokens: row.tokens })) },
+        ] as const).map(group => {
+          if (!group.rows?.length) return null;
+          const tokens = group.rows.reduce((sum, row) => sum + row.tokens, 0);
+          const requests = group.rows.reduce((sum, row) => sum + row.requests, 0);
+          return <details key={group.key} className="usage-disclosure">
+            <summary data-marker="none"><Icon name={group.icon} extra="sm" /><span>{group.title}</span><span className="usage-summary-meta">{fmtTokens(tokens)} · {requests} {zh ? "次" : requests === 1 ? "call" : "calls"}</span><Icon name="chevron-r" extra="sm usage-chevron" /></summary>
+            <div className="usage-disclosure-body">
+              <p className="usage-share-note">{group.note}</p>
+              <ul className="usage-share">{group.rows.map(row => <li key={row.id}>
+                <span className="usage-share-label">{row.label}{row.detail ? <code>{row.detail}</code> : null}</span>
+                <span className="usage-share-value">{fmtTokens(row.tokens)}<small>{row.requests} {zh ? "次" : row.requests === 1 ? "call" : "calls"}</small></span>
+                <i className="usage-share-bar" aria-hidden style={{ "--share": `${tokens > 0 ? Math.max(2, row.tokens / tokens * 100) : 0}%` } as CSSProperties} />
+              </li>)}</ul>
+            </div>
+          </details>;
+        })}
+        <details className="usage-disclosure">
+          <summary data-marker="none"><Icon name="chart" extra="sm" /><span>{zh ? "更多用量明细" : "More usage details"}</span><Icon name="chevron-r" extra="sm usage-chevron" /></summary>
+          <div className="usage-disclosure-body"><UsageRows rows={data.details} /></div>
+        </details>
         {canQuota ? <section className="usage-quotas" aria-label={zh ? "套餐额度" : "Plan quotas"}>
           <div className="usage-quota-head">
             <span className="usage-section-label">{zh ? "套餐额度" : "Plan quotas"}</span>
@@ -253,39 +286,6 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
           </div>)}
           {!quotaBusy && !quotaError && quota !== undefined && !quotaRows.length ? <p className="usage-quota-note">{zh ? "未读取到套餐额度" : "No plan quota reported"}</p> : null}
         </section> : null}
-        <section className="usage-composition" aria-label={t("shell.composition")}>
-          <div className="usage-section-label">{zh ? "用量构成" : "Token breakdown"}</div>
-          <div className="usage-bar" aria-hidden="true">{data.parts.filter(part => part.weight > 0).map(part => <i key={part.kind} className={`usage-${part.kind}`} style={{ flexGrow: part.weight }} />)}</div>
-          <dl className="usage-legend">{data.parts.map(part => <div key={part.kind}>
-            <dt><i className={`usage-${part.kind}`} />{labels[part.kind]}</dt><dd>{part.value}</dd>
-          </div>)}</dl>
-        </section>
-        <div className="usage-round"><UsageRows rows={data.rows} /></div>
-        {([
-          { key: "off", icon: "layers", title: zh ? "旁路辅助调用" : "Off-transcript calls", note: zh ? "不进入对话的后台调用" : "Background calls outside the chat", rows: data.offTranscript?.map(row => ({
-            id: row.kind, label: ({ title: zh ? "会话标题" : "Session title", jobCaption: zh ? "作业摘要" : "Job caption", judge: zh ? "评判" : "Judge", cacheWarming: zh ? "缓存预热" : "Cache warming" } as Record<string, string>)[row.kind] ?? row.kind, detail: undefined, requests: row.requests, tokens: row.tokens })) },
-          { key: "judge", icon: "brain", title: zh ? "评判模型" : "Decision models", note: zh ? "原生 Judge 按用途计" : "Native judges by purpose", rows: data.decisionModels?.map(row => ({
-            id: `${row.provider}/${row.model}/${row.purpose}`, label: row.purpose, detail: `${row.provider}/${row.model}`, requests: row.requests, tokens: row.tokens })) },
-        ] as const).map(group => {
-          if (!group.rows?.length) return null;
-          const tokens = group.rows.reduce((sum, row) => sum + row.tokens, 0);
-          const requests = group.rows.reduce((sum, row) => sum + row.requests, 0);
-          return <details key={group.key} className="usage-disclosure">
-            <summary data-marker="none"><Icon name={group.icon} extra="sm" /><span>{group.title}</span><span className="usage-summary-meta">{fmtTokens(tokens)} · {requests} {zh ? "次" : requests === 1 ? "call" : "calls"}</span><Icon name="chevron-r" extra="sm usage-chevron" /></summary>
-            <div className="usage-disclosure-body">
-              <p className="usage-share-note">{group.note}</p>
-              <ul className="usage-share">{group.rows.map(row => <li key={row.id}>
-                <span className="usage-share-label">{row.label}{row.detail ? <code>{row.detail}</code> : null}</span>
-                <span className="usage-share-value">{fmtTokens(row.tokens)}<small>{row.requests} {zh ? "次" : row.requests === 1 ? "call" : "calls"}</small></span>
-                <i className="usage-share-bar" aria-hidden style={{ "--share": `${tokens > 0 ? Math.max(2, row.tokens / tokens * 100) : 0}%` } as CSSProperties} />
-              </li>)}</ul>
-            </div>
-          </details>;
-        })}
-        <details className="usage-disclosure">
-          <summary data-marker="none"><Icon name="chart" extra="sm" /><span>{zh ? "更多用量明细" : "More usage details"}</span><Icon name="chevron-r" extra="sm usage-chevron" /></summary>
-          <div className="usage-disclosure-body"><UsageRows rows={data.details} /></div>
-        </details>
       </> : <div className="usage-empty" role="status"><Icon name="chart" /><strong>{view?.status === "loading" ? (zh ? "正在读取用量…" : "Loading usage…") : (zh ? "暂无用量记录" : "No usage recorded")}</strong><p>{zh ? "会话用量可用后，将在这里显示。" : "Session usage will appear here when available."}</p></div>}
     </div>
     <footer className="telemetry-footer"><button type="button" onClick={onOpenCounter}><Icon name="code" extra="sm" /><span>{zh ? "离线 Token 计数" : "Offline token counter"}</span><Icon name="external" extra="sm" /></button></footer>
