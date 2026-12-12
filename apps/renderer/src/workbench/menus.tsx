@@ -250,6 +250,7 @@ export function CrumbMenu({ id, openId, onToggle, tip, current, children, menu }
                 event.preventDefault();
                 event.stopPropagation();
               }}
+              onPointerDown={(event) => event.stopPropagation()}
             >
               {menu}
             </div>,
@@ -363,6 +364,7 @@ export function ThreadRowMenu({ id, openId, onToggle, contextPoint, menu }: {
                 event.preventDefault();
                 event.stopPropagation();
               }}
+              onPointerDown={(event) => event.stopPropagation()}
             >
               {menu}
             </div>,
@@ -432,6 +434,7 @@ export function AnchoredPop({ id, openId, onToggle, tip, label, align = "start",
               onMouseDown={(event) => {
                 event.stopPropagation();
               }}
+              onPointerDown={(event) => event.stopPropagation()}
             >
               {panel}
             </div>,

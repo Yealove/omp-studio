@@ -17,6 +17,7 @@ import { usePreviewMode } from "../preview/PreviewContext";
 import { PREVIEW_ACCOUNT_STATUS } from "../preview/accountsPreview";
 import { useI18n } from "../i18n";
 import { hostErrorMessage, waitReceipt } from "../hostError";
+import { quotaResetLabel, quotaWindowLabel } from "./quotaLabels";
 
 export function AccountStatusPane({
   client,
@@ -215,10 +216,7 @@ export function AccountStatusPane({
       {windows.length ? <div className="account-quota-grid">{windows.map(limit => {
         const used = limit.usedFraction;
         const tone = limit.status === "exhausted" || (used ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (used ?? 0) >= 0.8 ? "warn" : "";
-        const label = limit.id === "kiro:credits" ? (zh ? "月度计划额度" : "Monthly plan")
-          : limit.id.startsWith("kiro:bonus") ? (zh ? "赠送额度" : "Bonus credits")
-          : limit.id.startsWith("kiro:add-on") ? (zh ? "已购额度" : "Purchased credits")
-          : limit.id === "kiro:overage" ? (zh ? "超额用量" : "Overage") : limit.label;
+        const label = quotaWindowLabel(limit, zh);
         return <div key={limit.id} className={`account-quota is-${limit.status}`}>
           <div className="account-quota-head">
             <span className="account-quota-label">{label}{limit.model ? <span className="muted"> · {limit.model}</span> : null}</span>
@@ -229,7 +227,7 @@ export function AccountStatusPane({
           <span className="account-quota-status">
             <span className={`account-quota-dot is-${limit.status}`} aria-hidden />
             {statusLabel(limit.status)}
-            {limit.resetsAt === undefined ? "" : ` · ${limit.resetLabel ?? (zh ? "恢复时间" : "Recovers")} ${new Date(limit.resetsAt).toLocaleString()}`}
+            {limit.resetsAt === undefined ? "" : ` · ${quotaResetLabel(limit, zh, zh ? "恢复时间" : "Recovers")} ${new Date(limit.resetsAt).toLocaleString()}`}
           </span>
           {limit.scope ? <details className="account-quota-scope">
             <summary>{zh ? "额度作用域" : "Quota scope"}{limit.scope.shared ? (zh ? " · 共享额度" : " · Shared quota") : ""}{limit.scope.tier ? " · " + limit.scope.tier : ""}</summary>

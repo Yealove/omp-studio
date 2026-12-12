@@ -21,7 +21,8 @@ it("shows plan quota alongside token usage", () => {
   mount();
   expect(screen.getByText("套餐额度")).toBeTruthy();
   expect(screen.getByText("Max 20x")).toBeTruthy();
-  expect(screen.getAllByText("5 Hour").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("5 小时额度").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("每周额度").length).toBeGreaterThan(0);
   expect(screen.getByText("32.0%")).toBeTruthy();
 });
 

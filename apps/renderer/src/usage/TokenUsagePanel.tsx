@@ -9,6 +9,7 @@ import { PREVIEW_ACCOUNT_STATUS } from "../preview/accountsPreview";
 import { previewTokenUsage } from "../preview/tokenUsagePreview";
 import type { ViewedSessionTelemetryState } from "../telemetry/useViewedSessionTelemetry";
 import { fmtTokens } from "./tokenUsage";
+import { quotaResetLabel, quotaWindowLabel } from "../models/quotaLabels";
 import "./tokenUsagePanel.css";
 
 type UsageRow = { label: string; value: string };
@@ -195,17 +196,18 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
               {account.limits.map(limit => {
                 const fraction = quotaFraction(limit);
                 const amount = quotaAmountLabel(limit, zh);
+                const label = quotaWindowLabel(limit, zh);
                 const tone = limit.status === "exhausted" || (fraction ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (fraction ?? 0) >= 0.8 ? "warn" : "";
                 return <li key={`${account.id}:${limit.id}`} className="usage-quota-item">
                   <div className="usage-quota-line">
-                    <span>{limit.label}</span>
+                    <span>{label}</span>
                     <b>{fraction !== undefined ? `${(fraction * 100).toFixed(1)}%` : amount ?? quotaStatusLabel(limit.status, zh)}</b>
                   </div>
-                  {fraction !== undefined ? <span className={`usage-quota-meter${tone ? ` is-${tone}` : ""}`} role="meter" aria-label={limit.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, fraction) * 100)}><i style={{ width: `${Math.min(1, fraction) * 100}%` }} /></span> : null}
+                  {fraction !== undefined ? <span className={`usage-quota-meter${tone ? ` is-${tone}` : ""}`} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, fraction) * 100)}><i style={{ width: `${Math.min(1, fraction) * 100}%` }} /></span> : null}
                   <small>
                     {quotaStatusLabel(limit.status, zh)}
                     {fraction !== undefined && amount ? ` · ${amount}` : ""}
-                    {limit.resetsAt ? ` · ${limit.resetLabel ?? (zh ? "恢复" : "resets")} ${new Date(limit.resetsAt).toLocaleString()}` : ""}
+                    {limit.resetsAt ? ` · ${quotaResetLabel(limit, zh, "重置")} ${new Date(limit.resetsAt).toLocaleString()}` : ""}
                   </small>
                 </li>;
               })}
