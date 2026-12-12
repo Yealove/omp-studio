@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-12
+
+### Changed
+
+- Token 用量弹窗的套餐额度移到面板底部，总 Token、用量构成和明细重新连续排列。
+- Plan quotas in the token usage popup now sit at the bottom, keeping totals, composition and detail sections together.
+- 额度读取增加 5 分钟缓存：5 分钟内重新打开直接使用上次结果，超过 5 分钟才重新请求；弹窗持续打开时每 5 分钟自动刷新，手动刷新仍立即请求。
+- Quota reads now keep a five-minute cache: reopening within that window reuses the last result, older data refreshes on open, and an open popup refreshes every five minutes while the manual button still requests immediately.
+
+### Fixed
+
+- 额度行改为「窗口标题（状态） · 已用/上限 · 百分比」：具体用量显示在百分比前，状态移到标题后，余额型额度不再重复显示「未知/可用」。
+- Quota rows now read "window (status) · used/limit · percentage": the amount sits before the percentage, the status follows the window name, and balance-only windows no longer repeat an "unknown/available" status.
+- 重置信息改为相对倒计时加具体时间，例如「重置 2 小时 25 分后（2026/12/12 23:03）」；跨天窗口只显示到小时。
+- Reset details now combine a live countdown with the absolute local time, such as "resets in 2h 25m (2026/12/12 23:03)"; day-scale windows round to hours.
+- 刷新请求期间显示「刷新中…」，即使系统减弱动效关闭了图标旋转也能看到加载状态。
+- A visible "Refreshing…" label accompanies the spinner, so loading stays legible when reduced motion stills the icon.
+
 ## [0.2.28] - 2026-12-12
 
 ### Fixed
