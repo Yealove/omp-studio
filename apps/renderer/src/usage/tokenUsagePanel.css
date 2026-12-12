@@ -23,6 +23,26 @@
 .usage-sub b { font-weight: var(--fw-medium); font-family: var(--font-mono); color: var(--text-2); }
 .usage-sub .usage-cache-hit { color: var(--green); }
 .usage-composition { margin: 0 16px; padding: 12px 0; border-top: 1px solid var(--border); }
+.usage-quotas { display: grid; gap: 8px; margin: 0 16px; padding: 11px 0 12px; border-top: 1px solid var(--border); }
+.usage-quota-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.usage-quota-head .icon-btn { width: 22px; height: 22px; margin-left: auto; }
+.usage-quota-time { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-10); }
+.usage-quota-note { margin: 0; color: var(--text-3); font-size: var(--fs-10); line-height: 1.5; }
+.usage-quota-account { display: grid; gap: 6px; }
+.usage-quota-account + .usage-quota-account { padding-top: 8px; border-top: 1px dashed var(--border); }
+.usage-quota-account-head { display: flex; align-items: center; min-width: 0; gap: 6px; font-size: var(--fs-11); }
+.usage-quota-account-head > span:not(.chip) { min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
+.usage-quota-plan { flex: none; padding: 1px 5px; border-radius: var(--r-4); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-10); }
+.usage-quota-account ul { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.usage-quota-item { display: grid; gap: 3px; }
+.usage-quota-line { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-11); }
+.usage-quota-line > span { min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+.usage-quota-line > b { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: var(--fs-11); font-weight: var(--fw-medium); }
+.usage-quota-meter { position: relative; height: 4px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; }
+.usage-quota-meter > i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--accent); }
+.usage-quota-meter.is-warn > i { background: var(--amber); }
+.usage-quota-meter.is-danger > i { background: var(--red); }
+.usage-quota-item small { color: var(--text-3); font-size: var(--fs-10); line-height: 1.5; overflow-wrap: anywhere; }
 .usage-bar { display: flex; gap: 3px; height: 5px; margin: 9px 0 10px; border-radius: var(--r-full); overflow: hidden; background: var(--surface-3); }
 .usage-bar i { flex-basis: 0; min-width: 3px; border-radius: var(--r-full); }
 .usage-input { background: var(--blue); }

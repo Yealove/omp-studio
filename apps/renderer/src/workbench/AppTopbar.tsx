@@ -145,7 +145,8 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
   const crumbBranch = preview ? (previewProject?.branch ?? "main") : (realGit.repository?.branch ?? (realGit.repository?.detached ? "detached HEAD" : "—"));
   const crumbThread = preview ? (previewHit?.thread.title ?? threadTitle) : threadTitle;
   const titleTarget = viewedSessionId ?? liveSnapshot?.sessionId;
-  const titleMetadata = useSessionTitles(client,{sessionId:liveSnapshot?.sessionId,available:(state.clientState?.connection.runtime ?? state.bootstrap?.runtime)?.status === "connected",capabilities:usableCapabilityManifest(state.model.capabilities,state.clientState?.connection.capabilityManifest,state.bootstrap?.capabilityManifest)},titleTarget?[{id:titleTarget,title:crumbThread}]:[],state.route === "workbench");
+  const capabilityManifest = usableCapabilityManifest(state.model.capabilities,state.clientState?.connection.capabilityManifest,state.bootstrap?.capabilityManifest);
+  const titleMetadata = useSessionTitles(client,{sessionId:liveSnapshot?.sessionId,available:(state.clientState?.connection.runtime ?? state.bootstrap?.runtime)?.status === "connected",capabilities:capabilityManifest},titleTarget?[{id:titleTarget,title:crumbThread}]:[],state.route === "workbench");
   const titleRow = preview ? previewSessionTitle(chrome.previewThreadId,crumbThread) : titleMetadata.rows.get(titleTarget ?? "");
   const viewedTelemetry = useViewedSessionTelemetry({
     client: preview ? null : client,
@@ -371,7 +372,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
           <button type="button" className="icon-btn" aria-label={t("common.more")} data-tip={t("common.more")} aria-haspopup="menu" aria-expanded={openMenu === "overflow" || openMenu === "overflow-tokens" || openMenu === "overflow-context"} onClick={() => setOpenMenu(openMenu?.startsWith("overflow") ? null : "overflow")}><Icon name="more" /></button>
           {openMenu?.startsWith("overflow") ? createPortal(
             <div className={`menu title-menu-popover tb-overflow-menu${openMenu === "overflow-tokens" ? " tok-pop" : openMenu === "overflow-context" ? " telemetry-pop ctx-pop" : ""}`} role={openMenu === "overflow" ? "menu" : "dialog"} aria-label={openMenu === "overflow-tokens" ? t("shell.tokenUsageDetails") : openMenu === "overflow-context" ? t("shell.contextCompositionDetails") : t("common.more")} onMouseDown={event => event.stopPropagation()}>
-              {openMenu === "overflow-tokens" ? <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} /> : openMenu === "overflow-context" ? contextPanel : <>
+              {openMenu === "overflow-tokens" ? <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} /> : openMenu === "overflow-context" ? contextPanel : <>
                 <MenuItem icon="bot" onClick={() => run(() => onRoute("agent-hub"))}>{t("nav.agentHub")}</MenuItem>
                 <MenuItem icon="history" onClick={() => run(() => onRoute("history"))}>{t("nav.history")}</MenuItem>
                 <MenuItem icon="terminal" onClick={() => run(onOpenTerminal)}>{t("nav.terminal")}</MenuItem>
@@ -398,7 +399,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
             align="end"
             triggerClassName="t-group"
             popoverClassName="telemetry-pop tok-pop"
-            panel={<TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} />}
+            panel={<TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} />}
           >
             {preview ? <PreviewTokenTrigger /> : <RealTokenTrigger telemetry={telemetry} />}
           </AnchoredPop>
@@ -465,7 +466,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
           {windowed ? <><div className="menu-sep" /><ConversationWidthMenu onSelect={close} onOpenSettings={() => { close(); revealMainWindow(); setSettingsIntent("appearance", "conversation.width"); onRoute("settings"); }} /></> : null}
         </>;
       }}
-      tokenPanel={close => <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} onClose={close} onOpenCounter={() => { close(); openTokenCounter(); }} />}
+      tokenPanel={close => <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={close} onOpenCounter={() => { close(); openTokenCounter(); }} />}
       contextPanel={contextPanel} onOpenTokenCounter={openTokenCounter} />
     </>
   );

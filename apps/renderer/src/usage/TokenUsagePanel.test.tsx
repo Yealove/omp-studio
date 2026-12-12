@@ -16,6 +16,15 @@ function mount(snapshot: SessionTelemetrySnapshot | null = null) {
   render(<PreviewModeProvider><I18nProvider forcedLanguage="zh"><TokenUsagePanel telemetry={snapshot} view={undefined} onClose={onClose} onOpenCounter={onOpenCounter} /></I18nProvider></PreviewModeProvider>);
   return { onClose, onOpenCounter };
 }
+it("shows plan quota alongside token usage", () => {
+  window.history.replaceState(null, "", "/?preview=1&marks=off");
+  mount();
+  expect(screen.getByText("套餐额度")).toBeTruthy();
+  expect(screen.getByText("Max 20x")).toBeTruthy();
+  expect(screen.getAllByText("5 Hour").length).toBeGreaterThan(0);
+  expect(screen.getByText("32.0%")).toBeTruthy();
+});
+
 it("launches the separate counter without embedding tools or context actions in usage", () => {
   window.history.replaceState(null, "", "/?preview=1&marks=off");
   const { onOpenCounter, onClose } = mount();
