@@ -31,13 +31,3 @@ export function quotaResetLabel(limit: AccountQuotaWindow, zh: boolean, fallback
   if (zh) return label && HAS_CJK.test(label) ? label : fallback;
   return label ?? fallback;
 }
-
-/**
- * Balance-only windows (Credit balance, Key budget) have no used fraction, so
- * the provider reports status "unknown". Showing "未知" under a concrete
- * remaining amount is misleading; answer with the balance state instead.
- */
-export function quotaBalanceStatus(limit: AccountQuotaWindow, zh: boolean): string | undefined {
-  if (limit.status !== "unknown" || limit.amount?.remaining === undefined) return undefined;
-  return limit.amount.remaining > 0 ? (zh ? "可用" : "Available") : (zh ? "已用尽" : "Exhausted");
-}
