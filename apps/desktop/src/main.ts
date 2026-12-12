@@ -840,7 +840,8 @@ export async function main(): Promise<void> {
       isTrustedSender,
       actions: { appMetrics: () => app.getAppMetrics(), now: () => new Date() },
     });
-    const disposePerformance = registerChromePerformanceIpc({ ipcMain, isTrustedSender, emit: logRendererPerformance });
+    const disposePerformance = registerChromePerformanceIpc({ ipcMain, isTrustedSender, emit: logRendererPerformance,
+      onReject: reason => hostFactory.log.write("warn", "performance.renderer.reject", `reason=${reason}`) });
     const disposeMediaAccess = registerMediaAccessIpc({
       ipcMain: {
         handle(channel, listener) {

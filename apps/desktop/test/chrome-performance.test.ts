@@ -7,8 +7,9 @@ import type { ChromeMetricsSender } from "../src/chrome-metrics.js";
 test("numeric report IPC rejects untrusted senders, unknown fields and invalid counters and rate-limits valid reports", () => {
   const handlers = new Map<string, (event: { sender: ChromeMetricsSender }, value?: unknown) => unknown>();
   let now = 0, logs = 0, trusted = true;
+  const rejections: string[] = [];
   const ipc = registerChromePerformanceIpc({ ipcMain: { handle: (name, callback) => { handlers.set(name, callback); }, removeHandler: (name) => { handlers.delete(name); } },
-    isTrustedSender: () => trusted, now: () => now, emit: () => { logs++; } });
+    isTrustedSender: () => trusted, now: () => now, onReject: reason => rejections.push(reason), emit: () => { logs++; } });
   const sender = { isDestroyed: () => false, getURL: () => "https://app.invalid/" };
   const report = { role: "renderer", counters: { "conversation.engines.active": 1 } };
   const receive = handlers.get(CHROME_PERFORMANCE_CHANNEL)!;
@@ -20,6 +21,7 @@ test("numeric report IPC rejects untrusted senders, unknown fields and invalid c
   }
   trusted = false; assert.equal(receive({ sender }, report), false);
   trusted = true; assert.equal(receive({ sender }, report), true); assert.equal(logs, 1);
+  assert.deepEqual(rejections, ["invalid"]);
   assert.ok(parseRendererPerformanceSample({ role: "renderer", counters: { "conversationSwitch.totalMs": 23.4, "conversationSwitch.pending": 0 } }));
   assert.equal(receive({ sender }, report), false);
   now = 60000; assert.equal(receive({ sender }, report), true); assert.equal(logs, 1);
