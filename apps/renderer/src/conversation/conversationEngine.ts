@@ -120,8 +120,12 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
     liveTarget = target;
     try {
       if (target) {
+        const openStartedAt = performance.now();
         const opened = await source.open(target, CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT);
+        const openMs = Math.round((performance.now() - openStartedAt) * 10) / 10;
         if (disposed || token !== run) return;
+        sessionSwitchPerformance.mark("conversation.open", { durationMs: openMs, rows: opened.page.items.length, liveEvents: opened.live.events.length });
+        if (sessionSwitchPerformance.enabled()) console.info("[conversation.timing]", { openMs, rows: opened.page.items.length, liveEvents: opened.live.events.length, replay: opened.live.status });
         const resolvedSessionId = opened.target.conversationSessionId; conversationSessionId = resolvedSessionId; store.resolveTarget(resolvedSessionId, opened.page.runtimeEpoch);
         watermark = opened.live.watermark;
         if (opened.live.status === "resyncRequired") {

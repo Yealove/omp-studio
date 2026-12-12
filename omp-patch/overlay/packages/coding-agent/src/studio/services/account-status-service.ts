@@ -165,22 +165,21 @@ export class StudioAccountStatusService {
 		throw new SessionControlError("INVALID_ARGUMENT", "The selected OAuth account is no longer available");
 	}
 	/**
-	 * One revoked stored key rejects the batch probe, which would hide every
-	 * healthy sibling report. Retry the same cached probes per credential so a
-	 * stale row can only suppress itself.
+	 * One revoked stored key rejects the aggregate batch, which would hide every
+	 * healthy sibling report. Retry provider by provider so a stale row can only
+	 * suppress the provider that owns it.
 	 */
-	async #reportsOrCredentialFallback(auth: AuthStorage, signal: AbortSignal): Promise<UsageReport[]> {
+	async #reportsOrProviderFallback(auth: AuthStorage, signal: AbortSignal): Promise<UsageReport[]> {
 		try {
 			return (await auth.usage.reports({ signal })) ?? [];
 		} catch {
 			const reports: UsageReport[] = [];
 			const providers = [...new Set(auth.credentials.list().map(row => row.provider))];
-			for (const provider of providers) {
-				const rows = auth.credentials.list(provider);
-				const settled = await Promise.allSettled(
-					rows.map(row => auth.usage.report(provider, row.credential, { signal })),
-				);
-				for (const item of settled) if (item.status === "fulfilled" && item.value !== null) reports.push(item.value);
+			const settled = await Promise.allSettled(
+				providers.map(provider => auth.usage.reports({ provider, signal })),
+			);
+			for (const item of settled) {
+				if (item.status === "fulfilled" && item.value !== null) reports.push(...item.value);
 			}
 			return reports;
 		}
@@ -197,7 +196,7 @@ export class StudioAccountStatusService {
 				try {
 					const reports = auth.usage
 						.invalidate(undefined, controller.signal)
-						.then(() => this.#reportsOrCredentialFallback(auth, controller.signal));
+						.then(() => this.#reportsOrProviderFallback(auth, controller.signal));
 					const resets = Promise.all(
 						["anthropic", "openai-codex"].map(provider =>
 							auth.oauth.accounts(provider).length

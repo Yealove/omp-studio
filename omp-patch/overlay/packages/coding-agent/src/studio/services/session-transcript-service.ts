@@ -28,6 +28,20 @@ import {
 import { projectToolMedia } from "./conversation-media";
 import { isHarnessInjectedUserMessage, publicConversationRole } from "./conversation-visibility";
 
+/** Opt-in timing diagnostics: `OMP_STUDIO_TRANSCRIPT_TIMING=1`. */
+const TRANSCRIPT_TIMING = typeof process !== "undefined" && process.env.OMP_STUDIO_TRANSCRIPT_TIMING === "1";
+function timingNow(): number {
+	return performance.now();
+}
+function writeTranscriptTiming(fields: Record<string, number | string | boolean>): void {
+	if (!TRANSCRIPT_TIMING) return;
+	try {
+		process.stderr.write(`[studio.transcript.timing] ${JSON.stringify(fields)}\n`);
+	} catch {
+		// Diagnostics must never affect transcript reads.
+	}
+}
+
 export type StudioSessionTranscriptSessionManager = {
 	getSessionId(): string;
 	getLeafId(): string | null;
@@ -593,6 +607,7 @@ export function readConversationTranscriptPage(
 	args: { cursor?: string; limit?: number } = {},
 	secret: Buffer,
 ): ConversationTranscriptPage {
+	const startedAt = timingNow();
 	if (source.sessionId.length === 0) {
 		throw new StudioSessionTranscriptError("COMMAND_BLOCKED", "Runtime has no active session");
 	}
@@ -607,7 +622,9 @@ export function readConversationTranscriptPage(
 			throw new StudioSessionTranscriptError("INVALID_ARGUMENT", "Invalid transcript limit");
 		}
 	}
+	const indexStartedAt = timingNow();
 	const publicItems = indexConversationBranch(source.branch);
+	const indexMs = timingNow() - indexStartedAt;
 	let endExclusive = publicItems.length;
 	if (args.cursor !== undefined) {
 		const cursor = decodeConversationCursor(args.cursor, secret);
@@ -632,7 +649,9 @@ export function readConversationTranscriptPage(
 		}
 	}
 	const start = selectTranscriptPageStart(publicItems, endExclusive, limit);
+	const projectStartedAt = timingNow();
 	let items = projectConversationWindow(publicItems.slice(start, endExclusive), source.branch, source.toolResult);
+	const projectMs = timingNow() - projectStartedAt;
 	let hasMoreBefore = start > 0;
 	const headCursor = encodeConversationCursor(
 		{
@@ -683,6 +702,17 @@ export function readConversationTranscriptPage(
 		items = [shrinkItem(items[0]!, PAGE_PAYLOAD_BYTE_STEPS.at(-1)!)];
 		page = pageFields();
 	}
+	writeTranscriptTiming({
+		kind: "read",
+		branchEntries: source.branch.length,
+		indexedItems: publicItems.length,
+		pageItems: items.length,
+		limit,
+		indexMs: Math.round(indexMs * 10) / 10,
+		projectMs: Math.round(projectMs * 10) / 10,
+		totalMs: Math.round((timingNow() - startedAt) * 10) / 10,
+		...(TRANSCRIPT_TIMING ? { pageBytes: utf8ByteLength(JSON.stringify(page)) } : {}),
+	});
 	return parseConversationTranscriptPage(page);
 }
 
@@ -711,7 +741,19 @@ export class StudioSessionTranscriptService {
 	}
 
 	read(args: { cursor?: string; limit?: number } = {}): ConversationTranscriptPage {
-		return readConversationTranscriptPage(this.#snapshot(true), args, this.#cursorSecret);
+		const startedAt = timingNow();
+		const snapshot = this.#snapshot(true);
+		const snapshotMs = timingNow() - startedAt;
+		const readStartedAt = timingNow();
+		const page = readConversationTranscriptPage(snapshot, args, this.#cursorSecret);
+		writeTranscriptTiming({
+			kind: "read.total",
+			branchEntries: snapshot.branch.length,
+			snapshotMs: Math.round(snapshotMs * 10) / 10,
+			readMs: Math.round((timingNow() - readStartedAt) * 10) / 10,
+			totalMs: Math.round((timingNow() - startedAt) * 10) / 10,
+		});
+		return page;
 	}
 
 	#snapshot(requireSession: boolean): {

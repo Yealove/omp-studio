@@ -6,7 +6,7 @@ import { runtimeMediaFilesForLibrary } from "./runtime-media-files.js";
 import { timeTravelService } from "./time-travel-service.js";
 import { randomUUID } from "node:crypto";
 import type { WorkspaceId, WorkspaceListReadModel, SessionId } from "@omp-studio/client-contract";
-import type { ThreadId } from "@omp-studio/studio-protocol";
+import type { ConversationOpenResult, ThreadId } from "@omp-studio/studio-protocol";
 import { desktopText } from "./desktop-language-shared.js";
 
 /**
@@ -1265,7 +1265,37 @@ async function openSessionContext(root: FacadeContext, scope?: import("@omp-stud
       return { ...snapshot, selected: { ...snapshot.selected, ...(workspace.current ? { workspaceId: workspace.current.workspaceId as WorkspaceId } : {}),
         ...(wanted ? { sessionId: wanted as SessionId, threadId: threadIdFor(wanted) } : {}) } };
     },
-    query: request => facade.query(request), command: request => facade.command(request),
+    query: process.env.OMP_STUDIO_TRANSCRIPT_TIMING === "1"
+      ? async request => {
+          if (request.queryName !== "conversation.open") return facade.query(request);
+          const startedAt = performance.now();
+          try {
+            const result = await facade.query(request);
+            if (result.ok) {
+              const opened = result.result as ConversationOpenResult;
+              root.seams.hostLog?.write(
+                "info",
+                "conversation.open.timing",
+                `target=${opened.target.kind} totalMs=${Math.round((performance.now() - startedAt) * 10) / 10} items=${opened.page.items.length} hasMoreBefore=${opened.page.hasMoreBefore} replay=${opened.live.status} liveEvents=${opened.live.events.length}`,
+              );
+            } else {
+              root.seams.hostLog?.write(
+                "warn",
+                "conversation.open.timing",
+                `ok=false totalMs=${Math.round((performance.now() - startedAt) * 10) / 10} code=${result.error.code}`,
+              );
+            }
+            return result;
+          } catch (error) {
+            root.seams.hostLog?.write(
+              "warn",
+              "conversation.open.timing",
+              `failed=true totalMs=${Math.round((performance.now() - startedAt) * 10) / 10} code=${(error as { code?: unknown } | null)?.code ?? "unknown"}`,
+            );
+            throw error;
+          }
+        }
+      : request => facade.query(request), command: request => facade.command(request),
     subscribe: (scope, listener) => facade.subscribe(scope, listener),
     async close() {
       await startup.close();
