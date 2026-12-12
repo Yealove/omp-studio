@@ -9,7 +9,7 @@ import { PREVIEW_ACCOUNT_STATUS } from "../preview/accountsPreview";
 import { previewTokenUsage } from "../preview/tokenUsagePreview";
 import type { ViewedSessionTelemetryState } from "../telemetry/useViewedSessionTelemetry";
 import { fmtTokens } from "./tokenUsage";
-import { quotaResetLabel, quotaWindowLabel } from "../models/quotaLabels";
+import { quotaWindowLabel } from "../models/quotaLabels";
 import "./tokenUsagePanel.css";
 
 type UsageRow = { label: string; value: string };
@@ -60,6 +60,21 @@ function formatDuration(ms: number): string {
   if (seconds < 60) return `${(ms / 1000).toFixed(1)}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function formatResetCountdown(resetsAt: number, zh: boolean): string {
+  const remaining = resetsAt - Date.now();
+  if (remaining <= 0) return zh ? "即将重置" : "resetting now";
+  const totalMinutes = Math.max(1, Math.ceil(remaining / 60_000));
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [
+    days > 0 ? (zh ? `${days} 天` : `${days}d`) : "",
+    hours > 0 ? (zh ? `${hours} 小时` : `${hours}h`) : "",
+    minutes > 0 ? (zh ? `${minutes} 分` : `${minutes}m`) : "",
+  ].filter(Boolean);
+  return zh ? `${parts.join(" ")}后` : `in ${parts.join(" ")}`;
 }
 
 function liveTokenUsage(telemetry: SessionTelemetrySnapshot, zh: boolean): TokenUsageData {
@@ -194,6 +209,13 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
     ...quota.accounts.map(account => ({ id: account.id, provider: account.provider, label: account.label, plan: account.subscriptionPlan, active: account.active, limits: account.limits })),
     ...quota.unassigned.map((row, index) => ({ id: `unassigned-${index}`, provider: row.provider, label: zh ? "未归属账户" : "Unattributed", plan: undefined, active: false, limits: row.limits })),
   ].filter(row => row.limits.length > 0) : [];
+  // Keep relative reset labels moving while the popup stays open.
+  const [, setClock] = useState(0);
+  useEffect(() => {
+    if (!canQuota || quotaRows.length === 0) return;
+    const timer = window.setInterval(() => setClock(value => value + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, [canQuota, quotaRows.length]);
   const data = preview ? previewTokenUsage(zh) : telemetry ? liveTokenUsage(telemetry, zh) : null;
   const status = preview ? (marks ? (zh ? "演示" : "Demo") : null)
     : !telemetry ? t(view?.status === "loading" ? "common.loading" : "common.unavailable")
@@ -269,14 +291,16 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
                 const balanceOnly = limit.status === "unknown" && limit.amount?.remaining !== undefined;
                 const meta = [
                   balanceOnly ? undefined : quotaStatusLabel(limit.status, zh),
-                  fraction !== undefined && amount ? amount : undefined,
-                  limit.resetsAt ? `${quotaResetLabel(limit, zh, "重置")} ${new Date(limit.resetsAt).toLocaleString()}` : undefined,
+                  limit.resetsAt ? `${zh ? "重置" : "resets"} ${formatResetCountdown(limit.resetsAt, zh)}` : undefined,
                 ].filter(Boolean).join(" · ");
                 const tone = limit.status === "exhausted" || (fraction ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (fraction ?? 0) >= 0.8 ? "warn" : "";
                 return <li key={`${account.id}:${limit.id}`} className="usage-quota-item">
                   <div className="usage-quota-line">
                     <span>{label}</span>
-                    <b>{fraction !== undefined ? `${(fraction * 100).toFixed(1)}%` : amount ?? quotaStatusLabel(limit.status, zh)}</b>
+                    <span className="usage-quota-value">
+                      {fraction !== undefined && amount ? <small>{amount}</small> : null}
+                      <b>{fraction !== undefined ? `${(fraction * 100).toFixed(1)}%` : amount ?? quotaStatusLabel(limit.status, zh)}</b>
+                    </span>
                   </div>
                   {fraction !== undefined ? <span className={`usage-quota-meter${tone ? ` is-${tone}` : ""}`} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, fraction) * 100)}><i style={{ width: `${Math.min(1, fraction) * 100}%` }} /></span> : null}
                   {meta ? <small>{meta}</small> : null}
