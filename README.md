@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.29** 套餐额度移到 Token 用量弹窗底部，增加 5 分钟缓存与自动刷新，额度行显示用量、百分比、状态和带具体时间的重置倒计时。内置 Runtime 仍为 `19.4.9-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.29)
+> **0.2.30** 修复多窗口、重连或旧进程晚退出后打开会话仍停在旧分支的问题：恢复会跟随磁盘上最新的对话分支，会话树选择的分支则持久保留。内置 Runtime 升级为 `19.4.9-studio.18`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.30)
 
 <table>
 <tr>

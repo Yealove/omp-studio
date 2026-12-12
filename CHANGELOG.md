@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.30] - 2026-12-12
+
+### Fixed
+
+- 修复多窗口、断线重连或旧进程晚退出后，打开会话仍停在旧分支的问题：恢复时会话末尾若只是退出/激活记录且停在过期兄弟分支，现在会跟随磁盘上最新的对话分支，不再让最后一条生命周期记录覆盖后来写入的内容。
+- Fixed conversations reopening on an older branch after multiple windows, a reconnect, or a late exit from an old process: when the journal tail is only an exit/activation record on a stale sibling branch, resume now follows the newest conversation branch on disk instead of letting the lifecycle record hide later turns.
+- 会话树里选择分支后会把选择持久化为 `session_branch_point`，重启或重连后仍停留在所选分支；`/tree` 回退、Studio 会话树和时间旅行的显式选择优先于恢复修复。
+- Selecting a branch in the session tree now persists the choice as `session_branch_point`, so a restart or reconnect stays on the selected branch; explicit `/tree` rewinds, Studio session tree and time-travel choices take precedence over the resume repair.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.4.9-studio.18`（patchset `studio.17` → `studio.18`）。
+- Bundled Runtime is now `19.4.9-studio.18` (patchset `studio.17` → `studio.18`).
+
 ## [0.2.29] - 2026-12-12
 
 ### Changed

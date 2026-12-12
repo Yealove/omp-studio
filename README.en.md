@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.29** moves plan quotas to the bottom of the token usage popup, caches them for five minutes with automatic refresh, and shows usage, percentage, status and a reset countdown with the absolute time. Bundled Runtime stays `19.4.9-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.29)
+> **0.2.30** fixes conversations reopening on an older branch after multiple windows, a reconnect or a late exit from an old process: resume follows the newest conversation branch on disk, while a branch selected in the session tree stays selected. Bundled Runtime is now `19.4.9-studio.18`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.30)
 
 <table>
 <tr>
