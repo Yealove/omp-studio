@@ -202,7 +202,7 @@ function resizeCeiling(card: HTMLElement, region: "left" | "rail"): number {
   return Math.max(0, Math.floor(boundary - rect.top - (rect.height - slotHeight)));
 }
 
-function DockCard({ id, region, lastExpanded = false }: { id: PanelId; region: "left" | "rail"; lastExpanded?: boolean }) {
+function DockCard({ id, region, lastExpanded = false, tabbed = false, active = false }: { id: PanelId; region: "left" | "rail"; lastExpanded?: boolean; tabbed?: boolean; active?: boolean }) {
   const { document, window } = useConversationDom();
   const drag = useDockDrag();
   const contextMenu = useDockContextMenu();
@@ -217,7 +217,8 @@ function DockCard({ id, region, lastExpanded = false }: { id: PanelId; region: "
   useLayoutEffect(() => region === "left" ? hosts.toolbar(id, toolbar.current!) : undefined, [hosts, id, region]);
   const definition = definitionFor(definitions, id);
   const preference = layout.cards[id]!;
-  const summary = preference.collapsed && definition.meter && (region === "rail" || meter?.kind === "status");
+  const collapsed = tabbed ? false : preference.collapsed;
+  const summary = collapsed && definition.meter && (region === "rail" || meter?.kind === "status");
   const bodyId = useId();
   const transition = useRailTransition();
   const toggle = () => {
@@ -259,16 +260,18 @@ function DockCard({ id, region, lastExpanded = false }: { id: PanelId; region: "
       slot.style.height = `${height}px`;
     }, () => store.dispatch({ type: "card", panel: id, height }), () => { slot.style.height = previous; });
   };
-  return <section className={`dock-card${preference.collapsed ? " is-collapsed" : ""}${summary ? " has-meter-summary" : ""}${source?.panels.includes(id) ? ` dock-drag-source${destination !== region ? " is-drag-away" : ""}` : ""}`} data-dock-card={id} ref={card}
+  return <section className={`dock-card${collapsed ? " is-collapsed" : ""}${summary ? " has-meter-summary" : ""}${tabbed ? " is-left-tab" : ""}${source?.panels.includes(id) ? ` dock-drag-source${destination !== region ? " is-drag-away" : ""}` : ""}`} data-dock-card={id} data-left-active={active || undefined} ref={card}
     style={region === "left" ? { "--dock-left-share": preference.leftShare ?? 1 } as CSSProperties : !isInstancePanelId(id) ? { viewTransitionName: `dock-rail-${panelTransitionName(id)}` } : undefined}>
     <header className="dock-card-header" onPointerDown={event => drag(event, [id])}
       onContextMenu={region === "rail" ? event => contextMenu.onContextMenu(event, [id]) : undefined}
       onKeyDown={region === "rail" ? event => contextMenu.onKeyDown(event, [id]) : undefined}
-      onClick={event => { if (!(event.target as Element).closest("button")) toggle(); }}>
-      <button type="button" className="dock-card-title" data-dock-drag="" aria-expanded={!preference.collapsed} aria-controls={bodyId}
+      onClick={event => { if (!tabbed && !(event.target as Element).closest("button")) toggle(); }}>
+      <button type="button" className="dock-card-title" data-dock-drag="" aria-expanded={!collapsed} aria-controls={bodyId}
         aria-label={summary && meter ? `${definition.title} · ${meter.label}` : definition.title} aria-keyshortcuts={region === "rail" ? "Shift+F10" : undefined}
-        onClick={toggle} data-tip={definition.title}>
-        {region === "rail" ? <>
+        onClick={tabbed ? undefined : toggle} data-tip={definition.title}>
+        {tabbed ? <>
+          <PanelGlyph definition={definition} /><span>{definition.title}</span>
+        </> : region === "rail" ? <>
           <PanelGlyph definition={definition} /><span>{definition.title}</span>
           <Icon name={preference.collapsed ? "chevron-r" : "chevron-d"} extra="sm dock-card-chevron" />
           {summary && <DockMeterSummary meter={meter} />}
@@ -284,10 +287,10 @@ function DockCard({ id, region, lastExpanded = false }: { id: PanelId; region: "
       {region === "left" && <DockMenuButton panels={[id]} />}
     </header>
     {contextMenu.menu}
-    {!preference.collapsed && <div id={bodyId} className="dock-card-body">
+    {!collapsed && <div id={bodyId} className="dock-card-body">
       <DockSlot id={id} height={preference.height ?? (usesNaturalHeight(id) ? minimumBody(definition) : initialBody(definition))} />
     </div>}
-    {!preference.collapsed && (region !== "left" || !lastExpanded) && <div className="dock-card-resizer" role="separator" aria-orientation="horizontal"
+    {!collapsed && !tabbed && (region !== "left" || !lastExpanded) && <div className="dock-card-resizer" role="separator" aria-orientation="horizontal"
       aria-label={text(`调整 ${definition.title} 高度；双击恢复自动高度`, `Resize ${definition.title}; double-click for automatic height`)}
       aria-disabled={preferences.locked} tabIndex={preferences.locked ? -1 : 0} onPointerDown={resize}
       onDoubleClick={resetSize}
@@ -310,7 +313,7 @@ function DockCard({ id, region, lastExpanded = false }: { id: PanelId; region: "
   </section>;
 }
 
-export function DockCardRegion({ region, visible = true }: { region: "left" | "rail"; visible?: boolean }) {
+export function DockCardRegion({ region, visible = true, tabbed = false, activePanel }: { region: "left" | "rail"; visible?: boolean; tabbed?: boolean; activePanel?: PanelId | undefined }) {
   const { document, window } = useConversationDom();
   const { layout, preview, store, hosts } = useDock();
   const { marks } = usePreviewMode();
@@ -338,11 +341,11 @@ export function DockCardRegion({ region, visible = true }: { region: "left" | "r
     window.addEventListener("omp:dock-open", open);
     return () => { cancelAnimationFrame(frame); window.removeEventListener("omp:dock-open", open); };
   }, [store, region]);
-  return <div className={`dock-card-region dock-card-region-${region}`} hidden={!visible} data-dock-focus-region={region} tabIndex={-1}
+  return <div className={`dock-card-region dock-card-region-${region}${tabbed ? " is-tabbed" : ""}`} hidden={!visible} data-dock-focus-region={region} tabIndex={-1}
     aria-label={region === "left" ? text("左侧工具", "Left tools") : text("对话工具区", "Conversation tools")}>
     {preview && marks && <span className="dock-demo">{text("演示", "Demo")}</span>}
     <div className="dock-card-list" ref={list} data-dock-cards={region} data-dock-empty={region}>
-      {panels.map(id => layout[region].panels.includes(id) ? <DockCard id={id} region={region} key={id} lastExpanded={id === lastExpanded} />
+      {panels.map(id => layout[region].panels.includes(id) ? <DockCard id={id} region={region} key={id} lastExpanded={id === lastExpanded} tabbed={tabbed} active={tabbed && id === activePanel} />
         : <div key={id} className={`dock-card dock-card-placeholder dock-drag-source${projected.cards[id]!.collapsed ? " is-collapsed" : ""}`} data-dock-card={id}
           style={{ height: placement!.sizes[id]!.height, ...(region === "left" ? { "--dock-left-share": projected.cards[id]!.leftShare ?? 1, flexBasis: projected.cards[id]!.collapsed ? undefined : id === lastExpanded ? 34 : 40 } : {}) } as CSSProperties} />)}
       {!panels.length && <div className="dock-empty"><span>{text("添加工具或拖动到这里", "Add a tool or drag it here")}</span><DockToolsButton onPick={panel => store.openIn(panel, { region })} /></div>}

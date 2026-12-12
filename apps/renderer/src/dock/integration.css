@@ -6,6 +6,9 @@
 .dock-files-content > .sb-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .adaptive-workbench #sbDivider[hidden] { display: none; }
 .dock-left-cards { display: flex; flex-direction: column; }
+.dock-left-cards.left-tabs { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.dock-left-cards.left-tabs[hidden] { display: none; }
+.dock-left-cards.left-tabs .dock-card-region-left { flex: 1 1 auto; min-height: 0; }
 .adaptive-workbench .sidebar:has(.dock-left-cards) .sb-section { flex-shrink: 1; }
 .dock-panel-content { display: flex; flex-direction: column; }
 .dock-panel-content > :is(.muted, .empty) { height: auto; flex: 0 0 auto; }

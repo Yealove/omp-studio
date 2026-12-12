@@ -91,6 +91,46 @@
 .sb-brand .name { font-weight: var(--fw-semibold); font-size: var(--fs-14); }
 .sb-top .icon-btn { width: 28px; height: 28px; }
 
+/* Left sidebar scheme: one fixed Projects & Conversations tab, then one tab
+   per left-region tool. The active tab owns the remaining height. */
+.sb-left-tabs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 0 var(--sp-6);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.sb-left-tabs::-webkit-scrollbar { display: none; }
+.sb-left-tab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  min-width: 0;
+  max-width: 132px;
+  height: 32px;
+  padding: 0 var(--sp-8);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+.sb-left-tab > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-left-tab > .icon { flex: none; }
+.sb-left-tab:hover { color: var(--text); }
+.sb-left-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.sb-left-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); border-radius: var(--r-4); }
+.sb-left-tab-add { flex: none; width: 24px; height: 24px; margin-left: auto; }
+.sb-left-project { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.sb-left-project[hidden] { display: none; }
+.sb-left-project #sbProjects { flex: 1 1 auto; }
+
 /* 左上应用菜单弹层：portal 到 body，JS 按锚点定位并做视口钳制，
    覆盖 .menu 的 absolute 定位（min-width 240px 对齐 ver1）。 */
 .app-menu-popover {

@@ -184,7 +184,7 @@ it("removes the empty left tools area and restores it when a tool returns", asyn
   fireEvent.click(screen.getByRole("menuitem", { name: "Float" }));
 
   expect(document.querySelector("#sidebar .dock-left-cards, #sidebar .dock-empty")).toBeNull();
-  expect(document.querySelector<HTMLElement>("#sbDivider")?.hidden).toBe(true);
+  expect(document.querySelector("#sbDivider")).toBeNull();
   expect(document.querySelector<HTMLElement>("#sbProjects")?.style.getPropertyValue("--sb-proj-basis")).toBe("100%");
   expect(document.querySelector('#sidebar')?.classList.contains("collapsed")).toBe(false);
 
@@ -193,7 +193,31 @@ it("removes the empty left tools area and restores it when a tool returns", asyn
   fireEvent.click(screen.getByRole("menuitem", { name: "Move group to" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Left sidebar" }));
   expect(document.querySelector('#sidebar [data-dock-card="files"]')).not.toBeNull();
-  expect(document.querySelector<HTMLElement>("#sbDivider")?.hidden).toBe(false);
+  expect(document.querySelector('#sidebar [role="tab"][aria-selected="true"]')?.textContent).toContain("Projects & Chats");
+});
+
+it("switches the whole left sidebar between project chats and tool tabs", async () => {
+  await mount(1440);
+  const sidebar = document.querySelector<HTMLElement>("#sidebar")!;
+  const projectTab = within(sidebar).getByRole("tab", { name: "Projects & Chats" });
+  const explorerTab = within(sidebar).getByRole("tab", { name: "Explorer" });
+  expect(projectTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-project")?.hidden).toBe(false);
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-tools")?.hidden).toBe(true);
+
+  fireEvent.click(explorerTab);
+  expect(explorerTab.getAttribute("aria-selected")).toBe("true");
+  expect(projectTab.getAttribute("aria-selected")).toBe("false");
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-project")?.hidden).toBe(true);
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-tools")?.hidden).toBe(false);
+  const files = document.querySelector<HTMLElement>('#sidebar [data-dock-card="files"]')!;
+  expect(files.getAttribute("data-left-active")).toBe("true");
+  expect(files.querySelector(".dock-card-body")).not.toBeNull();
+
+  fireEvent.click(projectTab);
+  expect(projectTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-project")?.hidden).toBe(false);
+  expect(document.querySelector<HTMLElement>("#sbLeftPanel-tools")?.hidden).toBe(true);
 });
 
 it("keeps left card headers grip-free, including tools moved into the sidebar", async () => {

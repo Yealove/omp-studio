@@ -3,6 +3,8 @@ import { useConversationView, useConversationDom } from "../conversationWorkspac
 import { PanelInstances } from "../dock/PanelRegistration";
 import { DockToolbar, useOptionalDock } from "../dock/DockContext";
 import { DockCardRegion } from "../dock/DockRegions";
+import { DockToolsButton } from "../dock/DockMenus";
+import { definitionFor } from "../dock/panelChrome";
 import { type PanelId } from "../dock/types";
 import { useSessionTitles } from "../history/useSessionTitles";
 import { SessionTitleMark } from "../history/SessionTitleMark";
@@ -76,7 +78,16 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
   const hasUpdate = effectiveUpdate?.available === true;
   const dock = useOptionalDock();
   const hasDockCards = !dock || dock.layout.left.panels.length > 0;
-  const leftCardsExpanded = dock ? dock.layout.left.panels.some(id => !dock.layout.cards[id]!.collapsed) : chrome.explorerOpen;
+  const leftPanels = dock?.layout.left.panels ?? [];
+  const [activeLeftTab, setActiveLeftTab] = useState<"project" | PanelId>("project");
+  const leftPanelKey = leftPanels.join("\u0000");
+  useEffect(() => {
+    if (activeLeftTab !== "project" && !leftPanels.includes(activeLeftTab)) setActiveLeftTab("project");
+  }, [activeLeftTab, leftPanelKey, leftPanels]);
+  const chooseLeftTab = useCallback((tab: "project" | PanelId) => {
+    setActiveLeftTab(tab);
+    if (tab !== "project") dock?.store.dispatch({ type: "card", panel: tab, collapsed: false });
+  }, [dock]);
   const sidebarRef = useRef<HTMLElement>(null);
   const skillsDrawerRef = useRef<HTMLElement>(null);
   const fallbackFooterRef = useRef<HTMLElement>(null);
@@ -594,60 +605,8 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
     beforeConversationLayoutChange();
     chrome.onResizeSidebar(panelSize(value, SIDEBAR_LIMITS));
   };
-  const onSplitPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dock?.preferences.locked) return;
-    if (!hasDockCards || !leftCardsExpanded) return;
-    event.preventDefault();
-    window.getSelection()?.removeAllRanges();
-    const handle = event.currentTarget;
-    const sidebar = handle.closest(".sidebar");
-    if (!(sidebar instanceof HTMLElement)) return;
-    const projects = sidebar.querySelector("#sbProjects");
-    const files = sidebar.querySelector(".dock-left-cards");
-    if (!(projects instanceof HTMLElement) || !(files instanceof HTMLElement)) return;
-    const top = projects.getBoundingClientRect().top;
-    const span = files.getBoundingClientRect().bottom - top;
-    if (span <= 0) return;
-    handle.classList.add("dragging");
-    sidebar.classList.add("sb-splitting");
-    handle.setPointerCapture(event.pointerId);
-    const previousCursor = document.body.style.cursor;
-    const previousSelect = document.body.style.userSelect;
-    document.body.classList.add("is-resizing");
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
-    let latest = chrome.splitRatio;
-    const apply = (ratio: number) => {
-      latest = ratio;
-      projects.style.flex = `1 1 ${(ratio * 100).toFixed(3)}%`;
-      files.style.flex = `1 1 ${((1 - ratio) * 100).toFixed(3)}%`;
-      handle.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
-    };
-    const move = (next: PointerEvent) => {
-      next.preventDefault();
-      apply(Math.min(0.85, Math.max(0.15, (next.clientY - top) / span)));
-    };
-    const up = () => {
-      handle.classList.remove("dragging");
-      sidebar.classList.remove("sb-splitting");
-      document.body.classList.remove("is-resizing");
-      projects.style.flex = "";
-      files.style.flex = "";
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousSelect;
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-      chrome.onResizeSplit(latest);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
-  const projectShare = chrome.splitRatio * 100;
-  const fileShare = 100 - projectShare;
   return (
-    <aside ref={sidebarRef} className={`sidebar${chrome.collapsed ? " collapsed" : ""}${leftCardsExpanded ? "" : " explorer-collapsed"}`} id="sidebar" inert={chrome.collapsed} aria-label={t("shell.projectAndChat")}>
+    <aside ref={sidebarRef} className={`sidebar${chrome.collapsed ? " collapsed" : ""}`} id="sidebar" inert={chrome.collapsed} aria-label={t("shell.projectAndChat")}>
       <div className="sidebar-resizer" id="sbResizer" role="separator" aria-orientation="vertical" aria-label={t("shell.adjustPanelWidth")} aria-valuemin={200} aria-valuemax={400} aria-valuenow={chrome.sidebarWidth} tabIndex={0} onPointerDown={onResizePointerDown} onKeyDown={onResizeKeyDown} onDoubleClick={() => chrome.onResizeSidebar(272)} />
       <div className="sb-top">
         <AppMenu
@@ -671,6 +630,19 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
           <Icon name="search" />
         </button>
       </div>
+      <nav className="sb-left-tabs" role="tablist" aria-label={t("shell.projectAndChat")}>
+        <button type="button" role="tab" id="sbLeftTab-project" aria-selected={activeLeftTab === "project"} aria-controls="sbLeftPanel-project" className="sb-left-tab" onClick={() => chooseLeftTab("project")}>
+          <Icon name="message" extra="sm" /><span>{t("shell.projectAndChat")}</span>
+        </button>
+        {leftPanels.map(id => {
+          const definition = dock ? definitionFor(dock.definitions, id) : undefined;
+          return <button type="button" role="tab" key={id} id={`sbLeftTab-${id}`} aria-selected={activeLeftTab === id} aria-controls="sbLeftPanel-tools" className="sb-left-tab" data-tip={definition?.title ?? id} onClick={() => chooseLeftTab(id)}>
+            <Icon name={definition?.icon ?? "panel"} extra="sm" /><span>{definition?.title ?? id}</span>
+          </button>;
+        })}
+        {dock ? <DockToolsButton className="icon-btn sb-left-tab-add" onPick={panel => { dock.store.openIn(panel, { region: "left" }); chooseLeftTab(panel); }} /> : null}
+      </nav>
+      <div className="sb-left-project" id="sbLeftPanel-project" role="tabpanel" aria-labelledby="sbLeftTab-project" hidden={activeLeftTab !== "project"}>
       <div className="sb-actions">
         <button className="action-row new-convo-btn" aria-label={t("nav.newChat")} onClick={() => chrome.onStartNewChat()}>
           <Icon name="plus" />
@@ -683,7 +655,7 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
         </button>
       </div>
       <EnvironmentSwitcher />
-      <section className="sb-section" id="sbProjects" aria-labelledby="sbProjectsTitle" style={{ ["--sb-proj-basis" as string]: hasDockCards && leftCardsExpanded ? `${projectShare.toFixed(3)}%` : "100%" }}>
+      <section className="sb-section" id="sbProjects" aria-labelledby="sbProjectsTitle" style={{ ["--sb-proj-basis" as string]: "100%" }}>
         <div className="sb-section-head">
           <h2 id="sbProjectsTitle">{t("shell.projectAndChat")}</h2>
           <div className="sb-head-actions">
@@ -1118,29 +1090,10 @@ export function AppSidebar({ state, chrome, client, onRoute, onOpenAppUpdateDial
           {groupedEnvironments && peerError ? <div className="sb-env-error" role="alert">{peerError}</div> : null}
         </div>
       </section>
-      <div
-        className="sb-divider"
-        hidden={!hasDockCards || !leftCardsExpanded}
-        id="sbDivider"
-        role="separator"
-        tabIndex={0}
-        aria-orientation="horizontal"
-        aria-label={t("shell.adjustBottomPanelHeight")}
-        aria-valuemin={15}
-        aria-valuemax={85}
-        aria-valuenow={Math.round(projectShare)}
-        onPointerDown={onSplitPointerDown}
-        onDoubleClick={() => chrome.onResizeSplit(0.5)}
-        onKeyDown={(event) => {
-          if (!hasDockCards || !leftCardsExpanded) return;
-          const step = event.shiftKey ? 0.15 : 0.05;
-          if (event.key === "ArrowUp") { event.preventDefault(); chrome.onResizeSplit(Math.max(0.15, chrome.splitRatio - step)); }
-          else if (event.key === "ArrowDown") { event.preventDefault(); chrome.onResizeSplit(Math.min(0.85, chrome.splitRatio + step)); }
-          else if (event.key === "Home") { event.preventDefault(); chrome.onResizeSplit(0.15); }
-          else if (event.key === "End") { event.preventDefault(); chrome.onResizeSplit(0.85); }
-        }}
-      />
-      {dock && hasDockCards ? <div className={`dock-left-cards${leftCardsExpanded ? "" : " is-folded"}`} style={{ flex: leftCardsExpanded ? `1 1 ${fileShare}%` : "0 0 auto", minHeight: 0, overflow: "hidden" }}><DockCardRegion region="left" visible={!chrome.collapsed} /></div> : null}
+      </div>
+      {dock && hasDockCards ? <div className="dock-left-cards left-tabs" id="sbLeftPanel-tools" role="tabpanel" aria-labelledby={`sbLeftTab-${activeLeftTab}`} hidden={activeLeftTab === "project"}>
+        <DockCardRegion region="left" visible={!chrome.collapsed} tabbed activePanel={activeLeftTab === "project" ? undefined : activeLeftTab} />
+      </div> : null}
       <PanelInstances base="files">{id => {
         const suffix = id === "files" ? "" : `-${id.slice(id.indexOf("@") + 1)}`;
         return <section className="dock-files-content" id={`sbFiles${suffix}`} aria-labelledby={`sbFilesTitle${suffix}`} >

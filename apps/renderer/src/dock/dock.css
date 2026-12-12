@@ -170,6 +170,12 @@ body.dock-modal-active .dock-menu-popover { z-index: 87; }
 .dock-card-region-left > .dock-card-list > .dock-card > .dock-card-resizer { display: block; flex: 0 0 6px; }
 .dock-card-region-left > .dock-card-list[data-dock-cards] > .dock-card:not(:has(~ .dock-card:not(.is-collapsed):not(.is-drag-away))) > .dock-card-resizer { display: none; }
 .dock-card-region-left .dock-card-placeholder:not(.is-collapsed) { height: auto !important; flex-basis: 34px; }
+/* Tab scheme: every left tool stays mounted, only the chosen one owns the body. */
+.dock-card-region-left.is-tabbed .dock-card { display: none; }
+.dock-card-region-left.is-tabbed .dock-card[data-left-active] { display: flex; flex: 1 1 auto; min-height: 0; }
+.dock-card-region-left.is-tabbed .dock-card[data-left-active] > .dock-card-body { flex: 1 1 0; min-height: 0; }
+.dock-card-region-left.is-tabbed .dock-card[data-left-active] > .dock-card-resizer { display: none; }
+.dock-card-region-left.is-tabbed .dock-card[data-left-active] .dock-card-title { cursor: default; }
 .dock-left-cards.is-folded :is(.dock-card-region, .dock-card-list) { flex: 0 0 auto; height: auto; }
 .dock-left-cards.is-folded { border-top: 1px solid var(--border); }
 .dock-card-actions { display: flex; flex: 0 0 auto; }
