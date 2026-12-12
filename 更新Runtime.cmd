@@ -95,6 +95,7 @@ for /f "usebackq delims=" %%k in ("%KEY_DIR%\key-id.txt") do set "OMP_RUNTIME_SI
 if not defined OMP_RUNTIME_SIGNING_KEY_ID set "OMP_RUNTIME_SIGNING_KEY_ID=omp-studio-local"
 set "OMP_RUNTIME_TRUSTED_PUBLIC_KEY=%KEY_DIR%\trusted-public.pem"
 set "OMP_ARTIFACT_DIR=%ARTIFACT_DIR%"
+set "OMP_STUDIO_TRANSCRIPT_TIMING=1"
 
 rem Keep this local Runtime out of the production app's shared Runtime root.
 set "OMP_PRODUCTION_PREVIEW_STATE=%CD%\.preview-runtime"
