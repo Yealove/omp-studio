@@ -296,14 +296,14 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
                 // Balance-only windows already say "remaining 32.41 credits" on
                 // the value line; a second "available" line adds nothing.
                 const balanceOnly = limit.status === "unknown" && limit.amount?.remaining !== undefined;
+                const stateText = balanceOnly ? undefined : quotaStatusLabel(limit.status, zh);
                 const meta = [
-                  balanceOnly ? undefined : quotaStatusLabel(limit.status, zh),
                   limit.resetsAt ? `${zh ? "重置" : "resets"} ${formatResetCountdown(limit.resetsAt, zh)}${zh ? "（" : " ("}${formatResetAt(limit.resetsAt, zh)}${zh ? "）" : ")"}` : undefined,
                 ].filter(Boolean).join(" · ");
                 const tone = limit.status === "exhausted" || (fraction ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (fraction ?? 0) >= 0.8 ? "warn" : "";
                 return <li key={`${account.id}:${limit.id}`} className="usage-quota-item">
                   <div className="usage-quota-line">
-                    <span>{label}</span>
+                    <span>{label}{stateText ? <span className="usage-quota-state">{zh ? `（${stateText}）` : ` (${stateText})`}</span> : null}</span>
                     <span className="usage-quota-value">
                       {fraction !== undefined && amount ? <small>{amount}</small> : null}
                       <b>{fraction !== undefined ? `${(fraction * 100).toFixed(1)}%` : amount ?? quotaStatusLabel(limit.status, zh)}</b>

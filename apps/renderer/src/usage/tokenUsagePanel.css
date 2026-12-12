@@ -39,6 +39,7 @@
 .usage-quota-item { display: grid; gap: 3px; }
 .usage-quota-line { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-11); }
 .usage-quota-line > span { min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+.usage-quota-state { color: var(--text-3); font-size: var(--fs-10); }
 .usage-quota-value { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; margin-left: auto; min-width: 0; max-width: 68%; }
 .usage-quota-value > small { min-width: 0; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-10); text-overflow: ellipsis; white-space: nowrap; }
 .usage-quota-value > b { flex: none; font-family: var(--font-mono); font-size: var(--fs-11); font-weight: var(--fw-medium); }
