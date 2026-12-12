@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.27** Token 用量弹窗显示套餐额度，账户页保存 API Key 会替换旧 Key；左侧栏改为可切换的多 Tab 布局。内置 Runtime 升级为 `19.4.9-studio.15`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.27)
+> **0.2.28** 修复多窗口或重连后打开会话只显示旧内容的问题：会话恢复保持最新分支。内置 Runtime 升级为 `19.4.9-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.28)
 
 <table>
 <tr>

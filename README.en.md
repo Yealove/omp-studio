@@ -56,7 +56,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.27** shows plan quotas in the token usage popup, replaces the provider key when saving an API key in Accounts, and turns the left sidebar into switchable tabs. Bundled Runtime is now `19.4.9-studio.15`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.27)
+> **0.2.28** fixes conversations reopening on an older branch after multiple windows or a reconnect; resume now keeps the latest branch. Bundled Runtime is now `19.4.9-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.28)
 
 <table>
 <tr>

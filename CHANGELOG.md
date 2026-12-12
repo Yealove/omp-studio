@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.28] - 2026-12-12
+
+### Fixed
+
+- 修复多窗口或断线重连后打开会话只看到旧内容、最新回复消失的问题：同一会话被多个运行时同时持有、退出记录各自停在过期分支时，恢复不再跟随最后一条退出记录回到旧分支，而是保持磁盘上最新的对话末端。
+- Fixed conversations reopening on an older branch after multiple windows or a reconnect: exit markers no longer move resume onto a stale sibling branch, so the latest replies stay visible.
+- Runtime 退出记录只在确实落后于磁盘对话末端时才保留该末端作为活动叶子；正常退出与用户主动回退的行为不变。
+- Runtime exit markers now keep the on-disk conversation tip as the active leaf only when that writer fell behind it; ordinary exits and intentional rewinds are unchanged.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.4.9-studio.17`（patchset `studio.15` → `studio.17`）。
+- Bundled Runtime is now `19.4.9-studio.17` (patchset `studio.15` → `studio.17`).
+
 ## [0.2.27] - 2026-12-12
 
 ### Added
