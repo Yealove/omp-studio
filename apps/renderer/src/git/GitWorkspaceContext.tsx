@@ -65,7 +65,7 @@ function previewOperation(repository: GitRepositoryReadModel, operation: GitOper
 }
 
 /** Shared by the quick card and full Git view for one execution target/workspace. */
-export function GitWorkspaceProvider({ client, workspaceId, repositoryPath: scopePath, children }: { client: StudioClient; workspaceId?: WorkspaceId | undefined; repositoryPath?: string | undefined; children: ReactNode }) {
+export function GitWorkspaceProvider({ client, workspaceId, repositoryPath: scopePath, refreshToken, children }: { client: StudioClient; workspaceId?: WorkspaceId | undefined; repositoryPath?: string | undefined; refreshToken?: number | undefined; children: ReactNode }) {
   const repositoryPath = scopePath === "" ? undefined : scopePath;
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -86,6 +86,12 @@ export function GitWorkspaceProvider({ client, workspaceId, repositoryPath: scop
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const refreshRepository = repositoryHook.refresh;
+  const lastRefreshToken = useRef(refreshToken);
+  useEffect(() => {
+    if (refreshToken === undefined || lastRefreshToken.current === refreshToken) return;
+    lastRefreshToken.current = refreshToken;
+    void refreshRepository();
+  }, [refreshRepository, refreshToken]);
   const update = useCallback(async (refreshGithub: boolean) => { setRevision(value => value + 1); if (refreshGithub) setGithubRevision(value => value + 1); if (!preview) await refreshRepository(); }, [preview, refreshRepository]);
   const refresh = useCallback(() => update(true), [update]);
 

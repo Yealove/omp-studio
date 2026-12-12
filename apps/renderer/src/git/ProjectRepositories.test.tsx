@@ -78,6 +78,18 @@ it("lists every repository under the project and expands one on demand", async (
   expect(client.query).toHaveBeenCalledWith("git.repository.get", { workspaceId, repositoryPath: "packages/inner" });
 });
 
+it("rescans repositories and remounts the open panel on manual refresh", async () => {
+  const client = readClient();
+  expect(await screen.findByText("2 repositories · 8 changed files · 1 conflicted")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /inner/ }));
+  await screen.findByPlaceholderText(/Commit message/u);
+  const reads = () => vi.mocked(client.query).mock.calls.filter(([name]) => name === "git.repository.get").length;
+  const before = reads();
+  fireEvent.click(screen.getByRole("button", { name: "Rescan repositories" }));
+  await waitFor(() => expect(client.query).toHaveBeenCalledWith("git.projects.list", { workspaceId, refresh: true }));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+});
+
 it("opens the Git panel for a nested repository and reads its diff", async () => {
   const client = readClient({
     list: list({ rootIsRepository: false, isRepository: false, repositories: [list().repositories[1]!] }),

@@ -285,4 +285,10 @@ it("expands a subproject repository inside the quick card", async () => {
   await waitFor(() => expect(client.query).toHaveBeenCalledWith("git.repository.get", { workspaceId: workspace, repositoryPath: "apps/one" }));
   // The nested quick card renders the scoped branch/groups/commit form.
   expect(await screen.findByPlaceholderText(/Commit message/u)).toBeTruthy();
+  const reads = () => vi.mocked(client.query).mock.calls.filter(([name]) => name === "git.repository.get").length;
+  const before = reads();
+  fireEvent.click(screen.getByRole("button", { name: "Rescan repositories" }));
+  await waitFor(() => expect(client.query).toHaveBeenCalledWith("git.projects.list", { workspaceId: workspace, refresh: true }));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  expect(screen.getByPlaceholderText(/Commit message/u)).toBeTruthy();
 });

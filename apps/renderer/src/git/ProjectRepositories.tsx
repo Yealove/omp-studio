@@ -42,6 +42,7 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName, em
   const source = `${preview ? "preview" : "real"}:${workspaceId ?? "none"}`;
   const [state, setState] = useState<ReadState>({ source, loading: false });
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [manualRevision, setManualRevision] = useState(0);
   const generation = useRef(0);
 
   const read = useCallback(async (refresh = false) => {
@@ -103,7 +104,7 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName, em
       <Icon name="branch" extra="sm" />
       <span className="git-projects-name" data-tip={workspaceName}>{workspaceName ?? t("gitProjects.title")}</span>
       {preview && marks ? <span className="chip gray xs">{zh ? "演示" : "Demo"}</span> : null}
-      <button type="button" className="icon-btn small" aria-label={t("gitProjects.refresh")} data-tip={t("gitProjects.refresh")} disabled={preview || loading} onClick={() => void read(true)}>
+      <button type="button" className="icon-btn small" aria-label={t("gitProjects.refresh")} data-tip={t("gitProjects.refresh")} disabled={preview || loading} onClick={() => { setManualRevision(value => value + 1); void read(true); }}>
         <Icon name="refresh" extra="sm" />
       </button>
     </header>
@@ -126,6 +127,7 @@ export function ProjectRepositoriesPane({ client, workspaceId, workspaceName, em
           preview={preview}
           scopedReads={scopedReads}
           prefetch={prefetchRepositories}
+          refreshKey={manualRevision}
           open={expanded.has(row.repositoryId)}
           onToggle={() => toggle(row.repositoryId)}
         />)}
@@ -143,7 +145,7 @@ function syncLabel(row: GitProjectRepositoryRecord): string | undefined {
   return parts.length === 0 ? undefined : parts.join(" ");
 }
 
-function RepositoryRow({ row, zh, t, client, workspaceId, preview, scopedReads, prefetch, open, onToggle }: {
+function RepositoryRow({ row, zh, t, client, workspaceId, preview, scopedReads, prefetch, refreshKey, open, onToggle }: {
   readonly row: GitProjectRepositoryRecord;
   readonly zh: boolean;
   readonly t: (key: string) => string;
@@ -152,6 +154,7 @@ function RepositoryRow({ row, zh, t, client, workspaceId, preview, scopedReads, 
   readonly preview: boolean;
   readonly scopedReads: boolean;
   readonly prefetch: boolean;
+  readonly refreshKey: number;
   readonly open: boolean;
   readonly onToggle: () => void;
 }) {
@@ -179,14 +182,14 @@ function RepositoryRow({ row, zh, t, client, workspaceId, preview, scopedReads, 
       {row.unavailableReason !== undefined ? <p className="git-projects-note" role="status">{row.unavailableReason}</p> : null}
       {!scopedReads ? <Callout tone="warn">{t("gitProjects.hostNeedsRestart")}</Callout>
         : preview || workspaceId === undefined
-          ? <RepositoryGitPanel client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
+          ? <RepositoryGitPanel key={`${row.repositoryId}:${refreshKey}`} client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
           : <div className="git-projects-embedded-git">
-            <GitWorkspaceProvider client={client} workspaceId={workspaceId} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
+            <GitWorkspaceProvider refreshToken={refreshKey} client={client} workspaceId={workspaceId} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
               <GitQuickCard client={client} workspaceId={workspaceId} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})} workspaceName={row.name} visible worktrees={null} onOpen={() => {}} onReference={() => {}} onCommitReference={() => {}} />
             </GitWorkspaceProvider>
           </div>}
     </div> : prefetch && scopedReads ? <div className="git-projects-detail" hidden>
-      <RepositoryGitPanel client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
+      <RepositoryGitPanel key={`${row.repositoryId}:${refreshKey}`} client={client} workspaceId={workspaceId ?? ("preview-git" as WorkspaceId)} row={row} preview={preview} zh={zh} />
     </div> : null}
   </li>;
 }

@@ -121,6 +121,8 @@
 }
 
 .git-quick-projects { max-height: 180px; margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; scrollbar-width: thin; }
+.git-quick-projects-head { display: flex; align-items: center; gap: var(--sp-6); margin: 6px 0 0; color: var(--text-3); font-size: var(--fs-11); }
+.git-quick-projects-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-quick-projects > li { border-bottom: 1px solid var(--border); }
 .git-quick-project-row {
   display: grid;

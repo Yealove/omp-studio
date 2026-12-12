@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GitFileState, GitHubItem, GitHubReference, GitHubRepository, GitLogCommitRecord, GitProjectListReadModel, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 import { gitCommitReferenceSnapshot, type GitCommitReferenceSnapshot } from "../composer/gitCommitReference";
@@ -53,22 +53,34 @@ function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, work
   const [projectsError, setProjectsError] = useState<string>();
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set());
+  const [projectsRevision, setProjectsRevision] = useState(0);
+  const projectsRequest = useRef(0);
   const notRepository = !preview && repository !== undefined && !repository.isRepository;
+  const loadProjects = useCallback(async (refresh: boolean) => {
+    if (preview || !notRepository || target === undefined) return;
+    const current = ++projectsRequest.current;
+    setProjectsLoading(true);
+    try {
+      const value = await client.query("git.projects.list", { workspaceId: target, ...(refresh ? { refresh: true } : {}) });
+      if (projectsRequest.current !== current) return;
+      setProjects(value);
+      setProjectsError(undefined);
+      // A manual rescan remounts any open subproject card so status, Diff
+      // and history come from the current worktree, not the first read.
+      if (refresh) setProjectsRevision(value => value + 1);
+    } catch (cause) {
+      if (projectsRequest.current !== current) return;
+      setProjects(undefined);
+      setProjectsError(hostErrorMessage(cause, zh ? "无法扫描项目内的 Git 仓库" : "Cannot scan Git repositories in this project"));
+    } finally {
+      if (projectsRequest.current === current) setProjectsLoading(false);
+    }
+  }, [client, notRepository, preview, target, zh]);
   useEffect(() => {
     if (preview || !notRepository || target === undefined) return;
-    let current = true;
-    setProjectsLoading(true);
-    void client.query("git.projects.list", { workspaceId: target }).then(
-      value => { if (current) { setProjects(value); setProjectsError(undefined); setProjectsLoading(false); } },
-      cause => {
-        if (!current) return;
-        setProjects(undefined);
-        setProjectsError(hostErrorMessage(cause, zh ? "无法扫描项目内的 Git 仓库" : "Cannot scan Git repositories in this project"));
-        setProjectsLoading(false);
-      },
-    );
-    return () => { current = false; };
-  }, [client, notRepository, preview, target, zh]);
+    void loadProjects(false);
+    return () => { projectsRequest.current += 1; };
+  }, [loadProjects, notRepository, preview, target]);
   const tabsId = useId();
   const [historyLayout, setHistoryLayout] = useState<"list" | "graph">(() => localStorage.getItem(`${storage}:history-layout`) === "graph" ? "graph" : "list");
   const graphRows = useMemo(() => read.log ? buildGitGraphRows(read.log) : [], [read.log]);
@@ -205,6 +217,12 @@ function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, work
     <div className="git-quick-body" {...(notRepository ? {} : { role: "tabpanel", id: `${tabsId}-panel`, "aria-labelledby": `${tabsId}-${view}` })}>
     {!target && !preview ? <p className="git-quick-empty">{zh ? "请先选择项目" : "Choose a project"}</p> : shared.loading && !repository ? <p className="git-quick-empty" role="status">{zh ? "正在读取 Git…" : "Loading Git…"}</p> : shared.error || !repository?.isRepository ? <div className="git-quick-empty" role="status">
       {shared.error !== undefined ? <p>{shared.error}</p> : null}
+      {notRepository && target !== undefined ? <div className="git-quick-projects-head">
+        <span>{t("gitProjects.title")}</span>
+        <button type="button" className="icon-btn small" aria-label={t("gitProjects.refresh")} data-tip={t("gitProjects.refresh")} disabled={projectsLoading} onClick={() => void loadProjects(true)}>
+          <Icon name="refresh" extra="sm" />
+        </button>
+      </div> : null}
       {projectsLoading ? <p>{zh ? "正在扫描子项目…" : "Scanning subprojects…"}</p> : null}
       {projectsError !== undefined ? <p>{projectsError}</p> : null}
       {projects !== undefined && projects.repositories.length > 0 ? <>
@@ -226,7 +244,7 @@ function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, work
               {open && target !== undefined ? <div className="git-quick-project-detail">
                 {projects.rootIsRepository === undefined
                   ? <p>{zh ? "当前 Host 不支持子仓库 Git 操作，请重启或重连。" : "This Host cannot operate on subproject repositories; restart or reconnect."}</p>
-                  : <GitWorkspaceProvider client={client} workspaceId={target} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
+                  : <GitWorkspaceProvider refreshToken={projectsRevision} client={client} workspaceId={target} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})}>
                     <GitQuickCard client={client} workspaceId={target} {...(row.projectPath ? { repositoryPath: row.projectPath } : {})} workspaceName={row.name} visible worktrees={null} onOpen={onOpen} onReference={onReference} onCommitReference={onCommitReference} />
                   </GitWorkspaceProvider>}
               </div> : null}
