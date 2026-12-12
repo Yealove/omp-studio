@@ -138,11 +138,13 @@ function UsageRows({ rows }: { rows: UsageRow[] }) {
   </div>)}</dl>;
 }
 
-export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenCounter, onClose }: {
+export function TokenUsagePanel({ telemetry, view, client, capabilities, currentProvider, onOpenCounter, onClose }: {
   telemetry: SessionTelemetrySnapshot | null;
   view: ViewedSessionTelemetryState | undefined;
   client?: StudioClient | undefined;
   capabilities?: ClientBootstrap["capabilityManifest"] | undefined;
+  /** Provider used by the conversation whose usage is shown; quotas stay scoped to it. */
+  currentProvider?: string | undefined;
   onOpenCounter: () => void;
   onClose: () => void;
 }) {
@@ -212,10 +214,17 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
       quotaGeneration.current += 1;
     };
   }, [canQuota, loadQuota, preview]);
-  const quotaRows = quota ? [
-    ...quota.accounts.map(account => ({ id: account.id, provider: account.provider, label: account.label, plan: account.subscriptionPlan, active: account.active, limits: account.limits })),
-    ...quota.unassigned.map((row, index) => ({ id: `unassigned-${index}`, provider: row.provider, label: zh ? "未归属账户" : "Unattributed", plan: undefined, active: false, limits: row.limits })),
-  ].filter(row => row.limits.length > 0) : [];
+  const quotaRows = (() => {
+    if (!quota) return [];
+    const rows = [
+      ...quota.accounts.map(account => ({ id: account.id, provider: account.provider, label: account.label, plan: account.subscriptionPlan, active: account.active, limits: account.limits })),
+      ...quota.unassigned.map((row, index) => ({ id: `unassigned-${index}`, provider: row.provider, label: zh ? "未归属账户" : "Unattributed", plan: undefined, active: false, limits: row.limits })),
+    ];
+    const provider = currentProvider?.toLowerCase();
+    const scoped = provider ? rows.filter(row => row.provider.toLowerCase() === provider) : rows;
+    const active = scoped.filter(row => row.active);
+    return (active.length ? active : scoped).filter(row => row.limits.length > 0);
+  })();
   // Keep relative reset labels moving while the popup stays open.
   const [, setClock] = useState(0);
   useEffect(() => {
@@ -315,7 +324,7 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
               })}
             </ul>
           </div>)}
-          {!quotaBusy && !quotaError && quota !== undefined && !quotaRows.length ? <p className="usage-quota-note">{zh ? "未读取到套餐额度" : "No plan quota reported"}</p> : null}
+          {!quotaBusy && !quotaError && quota !== undefined && !quotaRows.length ? <p className="usage-quota-note">{currentProvider ? (zh ? "当前对话的供应商未提供套餐额度" : "No plan quota is reported for this conversation's provider.") : (zh ? "未读取到套餐额度" : "No plan quota reported")}</p> : null}
         </section> : null}
       </> : <div className="usage-empty" role="status"><Icon name="chart" /><strong>{view?.status === "loading" ? (zh ? "正在读取用量…" : "Loading usage…") : (zh ? "暂无用量记录" : "No usage recorded")}</strong><p>{zh ? "会话用量可用后，将在这里显示。" : "Session usage will appear here when available."}</p></div>}
     </div>

@@ -158,6 +158,12 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
     ...(telemetryRefreshToken === undefined ? {} : { refreshToken: telemetryRefreshToken }),
   });
   const telemetry = preview ? null : (viewedTelemetry.telemetry ?? null);
+  // Quota section follows the model this conversation actually runs on; the Runtime
+  // still probes every credential, but the popup only presents the current provider.
+  const currentProvider = preview ? undefined
+    : telemetry?.servedModel?.split("/")[0]
+      ?? telemetry?.requestedModel?.split("/")[0]
+      ?? liveSnapshot?.model?.provider;
   useEffect(() => { if (conversation && !conversation.active) setOpenMenu(null); }, [conversation?.active]);
 
   useEffect(() => {
@@ -373,7 +379,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
           <button type="button" className="icon-btn" aria-label={t("common.more")} data-tip={t("common.more")} aria-haspopup="menu" aria-expanded={openMenu === "overflow" || openMenu === "overflow-tokens" || openMenu === "overflow-context"} onClick={() => setOpenMenu(openMenu?.startsWith("overflow") ? null : "overflow")}><Icon name="more" /></button>
           {openMenu?.startsWith("overflow") ? createPortal(
             <div className={`menu title-menu-popover tb-overflow-menu${openMenu === "overflow-tokens" ? " tok-pop" : openMenu === "overflow-context" ? " telemetry-pop ctx-pop" : ""}`} role={openMenu === "overflow" ? "menu" : "dialog"} aria-label={openMenu === "overflow-tokens" ? t("shell.tokenUsageDetails") : openMenu === "overflow-context" ? t("shell.contextCompositionDetails") : t("common.more")} onMouseDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
-              {openMenu === "overflow-tokens" ? <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} /> : openMenu === "overflow-context" ? contextPanel : <>
+              {openMenu === "overflow-tokens" ? <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} currentProvider={currentProvider} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} /> : openMenu === "overflow-context" ? contextPanel : <>
                 <MenuItem icon="bot" onClick={() => run(() => onRoute("agent-hub"))}>{t("nav.agentHub")}</MenuItem>
                 <MenuItem icon="history" onClick={() => run(() => onRoute("history"))}>{t("nav.history")}</MenuItem>
                 <MenuItem icon="terminal" onClick={() => run(onOpenTerminal)}>{t("nav.terminal")}</MenuItem>
@@ -400,7 +406,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
             align="end"
             triggerClassName="t-group"
             popoverClassName="telemetry-pop tok-pop"
-            panel={<TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} />}
+            panel={<TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} currentProvider={currentProvider} onClose={() => setOpenMenu(null)} onOpenCounter={openTokenCounter} />}
           >
             {preview ? <PreviewTokenTrigger /> : <RealTokenTrigger telemetry={telemetry} />}
           </AnchoredPop>
@@ -467,7 +473,7 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
           {windowed ? <><div className="menu-sep" /><ConversationWidthMenu onSelect={close} onOpenSettings={() => { close(); revealMainWindow(); setSettingsIntent("appearance", "conversation.width"); onRoute("settings"); }} /></> : null}
         </>;
       }}
-      tokenPanel={close => <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} onClose={close} onOpenCounter={() => { close(); openTokenCounter(); }} />}
+      tokenPanel={close => <TokenUsagePanel telemetry={telemetry} view={viewedTelemetry} client={client} capabilities={capabilityManifest} currentProvider={currentProvider} onClose={close} onOpenCounter={() => { close(); openTokenCounter(); }} />}
       contextPanel={contextPanel} onOpenTokenCounter={openTokenCounter} />
     </>
   );
