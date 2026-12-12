@@ -3,6 +3,7 @@ import type { ConversationClient, ConversationIdentity } from "./conversationHos
 import { createConversationEngine, defaultConversationEngineInput, type ConversationEngine, type ConversationSnapshot } from "./conversationEngine";
 import type { PendingUser } from "./conversationViewModel";
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
+import { markConversationCommitted } from "./switchTiming";
 import { conversationBodyReady } from "../conversationWorkspace/projectReads";
 import { useI18n } from "../i18n";
 
@@ -43,6 +44,7 @@ export function useConversation(input: UseConversationInput): UseConversationRes
     if (firstBody.current || input.preview || !(current.rows.length > 0 || current.state.hydrateStatus === "ready")) return;
     firstBody.current = true;
     sessionSwitchPerformance.mark("conversation.bodyCommit", { rows: current.rows.length });
+    markConversationCommitted();
     if (sessionSwitchPerformance.enabled()) performance.mark("conversation-body-commit");
   }, [input.preview, current.rows.length, current.state.hydrateStatus]);
   useEffect(() => {

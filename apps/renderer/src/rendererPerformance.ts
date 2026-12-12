@@ -1,5 +1,6 @@
 import { createCounterRegistry, createDiagnosticsSampler, createMemorySampleGate, type MemorySample } from "@omp-studio/studio-protocol";
 import { collectRendererResources } from "./rendererResources";
+import { conversationSwitchCounters } from "./conversation/switchTiming";
 import { highlightPool } from "./highlight/service";
 import { mermaidQueue } from "./conversation/LazyMermaid";
 
@@ -9,6 +10,7 @@ export function createRendererPerformanceReporter(chrome: Reporter | undefined, 
   if (chrome?.reportPerformanceSample === undefined) return () => {};
   const registry = createCounterRegistry();
   const unregister = [registry.register("conversation", collectRendererResources),
+    registry.register("conversationSwitch", conversationSwitchCounters),
     registry.register("highlight", () => highlightPool.getDiagnostics()), registry.register("mermaid", () => mermaidQueue.getDiagnostics())];
   const sampler = createDiagnosticsSampler({
     gate: createMemorySampleGate({ now: Date.now }),

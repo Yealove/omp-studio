@@ -10,6 +10,7 @@ import { getDefaultThumbStore, type UserThumbStore } from "./userMessageThumbs";
 import { registerRendererResource } from "../rendererResources";
 import { projectReadsFor } from "../conversationWorkspace/projectReads";
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
+import { beginConversationSwitch, markConversationOpened } from "./switchTiming";
 import { isZh } from "../i18n";
 
 export type ConversationEngineInput = {
@@ -46,6 +47,7 @@ type BufferedConversationEvent = Extract<ClientEvent, { kind: "conversation.chan
 const OPEN_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
 
 export function createConversationEngine(input: ConversationEngineInput): ConversationEngine {
+  beginConversationSwitch();
   const generation = nextGeneration++;
   activeEngines += 1;
   const identity: ConversationIdentity | null = input.preview ? PREVIEW_CONVO_IDENTITY : input.identity;
@@ -123,6 +125,7 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
         const openStartedAt = performance.now();
         const opened = await source.open(target, CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT);
         const openMs = Math.round((performance.now() - openStartedAt) * 10) / 10;
+        markConversationOpened(openMs);
         if (disposed || token !== run) return;
         sessionSwitchPerformance.mark("conversation.open", { durationMs: openMs, rows: opened.page.items.length, liveEvents: opened.live.events.length });
         if (sessionSwitchPerformance.enabled()) console.info("[conversation.timing]", { openMs, rows: opened.page.items.length, liveEvents: opened.live.events.length, replay: opened.live.status });
