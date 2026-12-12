@@ -662,7 +662,7 @@ index 059ddff4cc..d65cfc6e09 100644
  	attribution?: MessageAttribution;
  	/** Called synchronously with the messages pushed onto the steering queue. See {@link PromptOptions.onPromptQueued}. */
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index cfcf0194e0..c8df264cbe 100644
+index cfcf0194e0..a89ad8c058 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
 @@ -181,6 +181,7 @@ import { RequestMonitor } from "./request-trace";
@@ -1644,7 +1644,17 @@ index cfcf0194e0..c8df264cbe 100644
  			// User request (plain prompt, or a user-invoked skill/collab prompt): leaf = parent
  			// (null if root), the draft the user typed goes back to the editor with its images.
  			newLeafId = targetEntry.parentId;
-@@ -17452,7 +17879,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -16996,6 +17423,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 				this.sessionManager.resetLeaf();
+ 			} else {
+ 				this.sessionManager.branch(newLeafId);
++				// A bare leaf move lives in memory only; persist the choice so a
++				// later replay does not heal onto the newest turn of another branch.
++				this.sessionManager.appendBranchPoint(newLeafId);
+ 			}
+ 			this.#bash.markSessionTransition(bashTransition);
+ 			branchTransitioned = true;
+@@ -17452,7 +17882,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		];
  		const keyList = keys.map(key => key.id).join(", ");
  		const runner = this.#extensionRunner;
@@ -1653,7 +1663,7 @@ index cfcf0194e0..c8df264cbe 100644
  			if (!coordinator.notifiedKeys.has(actions[0].attemptKey)) {
  				coordinator.notifiedKeys.add(actions[0].attemptKey);
  				this.emitNotice(
-@@ -17485,12 +17912,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -17485,12 +17915,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  				? `Spend a saved ${providerLabel} rate-limit reset?\n${lines[0]}`
  				: `Spend ${actions.length} saved ${providerLabel} rate-limit resets?\n${lines.join("\n")}`;
  		try {
@@ -1681,7 +1691,7 @@ index cfcf0194e0..c8df264cbe 100644
  			if (choice === "Always redeem" || choice === "Never redeem") {
  				for (const key of keys) {
  					if (key.get(this.settings) === "unset")
-@@ -18062,7 +18498,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -18062,7 +18501,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	 * @returns the archive path and member names, or `undefined` when the main
  	 * session has no messages.
  	 */
@@ -1690,7 +1700,7 @@ index cfcf0194e0..c8df264cbe 100644
  		const messages = this.messages;
  		if (messages.length === 0) return undefined;
  		const entries: Array<readonly [string, string]> = [["session.md", `${this.formatSessionAsText()}\n`]];
-@@ -18105,7 +18541,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -18105,7 +18544,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  			entries.push([`subagents/${key}.md`, `${text}\n`]);
  			subagentCount++;
  		}
@@ -2008,10 +2018,18 @@ index 943a2c30f7..eec4234aad 100644
 +	reportPurge(options, diagnostic);
  }
 diff --git a/packages/coding-agent/src/session/session-entries.ts b/packages/coding-agent/src/session/session-entries.ts
-index b6a3f49a46..dc6923fd00 100644
+index b6a3f49a46..5ba0c45521 100644
 --- a/packages/coding-agent/src/session/session-entries.ts
 +++ b/packages/coding-agent/src/session/session-entries.ts
-@@ -30,6 +30,10 @@ export const TITLE_CHANGE_ENTRY_TYPE = "title_change";
+@@ -18,6 +18,7 @@ import type { CompactionMethod } from "./compaction-methods";
+ import type { WorkPoolYieldItem } from "../task/workpool-yield";
+ import type { RetryFallbackRole } from "./retry-fallback-chains";
+ import type { RuntimeIdentity } from "./runtime-identity";
++import { EVAL_STATE_CONTEXT_TYPE } from "../eval/state";
+ 
+ export const CURRENT_SESSION_VERSION = 3;
+ 
+@@ -30,6 +31,10 @@ export const TITLE_CHANGE_ENTRY_TYPE = "title_change";
  /** Marks the end of a `/tan` session's inherited history; data is the fork's session ID. */
  export const TAN_FORK_BOUNDARY_CUSTOM_TYPE = "tan-fork-boundary";
  
@@ -2022,7 +2040,7 @@ index b6a3f49a46..dc6923fd00 100644
  export type SessionTitleSource = "auto" | "user";
  
  /** Fixed-width first-line slot carrying the mutable current session title. */
-@@ -113,6 +117,8 @@ export interface SessionHeader {
+@@ -113,6 +118,8 @@ export interface SessionHeader {
  	providerPromptCacheKey?: string;
  	/** Local-only Task candidate, gated by the actual request model's cache policy; omitted from shares and HTML. */
  	taskPromptCacheKey?: string;
@@ -2031,7 +2049,7 @@ index b6a3f49a46..dc6923fd00 100644
  	/**
  	 * Last entry a fork copied from its parent with the inherited spend reset (`forkFrom` with
  	 * `resetInheritedCost`). Model calls at or before it, in file order, are the parent's: billing
-@@ -192,6 +198,10 @@ export interface NewSessionOptions {
+@@ -192,6 +199,10 @@ export interface NewSessionOptions {
  	 * from outside check it with `SessionManager.assertSessionIdAvailable` first.
  	 */
  	sessionId?: string;
@@ -2042,6 +2060,162 @@ index b6a3f49a46..dc6923fd00 100644
  }
  
  export interface SessionEntryBase {
+@@ -580,16 +591,101 @@ export function lastSelfSelectedLeafId(entries: readonly SessionEntry[]): string
+ 	return null;
+ }
+ 
++/**
++ * Entry types that move the conversation: its turns, and the reset boundary
++ * `/clear` leaves, after which a resume rebuilds no earlier turn. Everything
++ * else a process appends can land long after the last turn without moving it:
++ * the `session_exit` record every exiting process writes, the usage of cache
++ * refreshes sent while idle, an idle compaction (it only summarizes entries
++ * every copy already holds), settings changes, labels and extension state.
++ */
++const CONVERSATION_ENTRY_TYPES: Record<string, true> = {
++	message: true,
++	custom_message: true,
++	branch_summary: true,
++	reset_boundary: true,
++};
++
++/**
++ * True for an entry whose type is in {@link CONVERSATION_ENTRY_TYPES}, other than
++ * an eval-state snapshot (a `custom_message` at startup, a `message` after a
++ * compaction): an entry that marks when the conversation last moved.
++ */
++export function movesConversation(entry: { type?: unknown; customType?: unknown; message?: object }): boolean {
++	if (typeof entry.type !== "string" || !Object.hasOwn(CONVERSATION_ENTRY_TYPES, entry.type)) return false;
++	const customType =
++		entry.type === "custom_message"
++			? entry.customType
++			: entry.message && "customType" in entry.message
++				? entry.message.customType
++				: undefined;
++	return customType !== EVAL_STATE_CONTEXT_TYPE;
++}
++
++/** Durable marker for an explicit leaf choice made by tree navigation. */
++export const SESSION_BRANCH_POINT_CUSTOM_TYPE = "session_branch_point";
++
++/**
++ * Entries that record an intentional leaf choice rather than process bookkeeping.
++ * Replay must not move past them, even when a newer turn sits on another branch.
++ */
++const BRANCH_INTENT_CUSTOM_TYPES: Record<string, true> = {
++	[SESSION_BRANCH_POINT_CUSTOM_TYPE]: true,
++	"studio-time-travel": true,
++};
++
++/** A newer conversation entry exists on another branch than the one replay selected. */
++function healStaleLeaf(entries: readonly SessionEntry[], resolvedLeafId: string): string {
++	const newest = entries.findLast(movesConversation);
++	if (newest === undefined || newest.id === resolvedLeafId) return resolvedLeafId;
++	const byId = new Map(entries.map(entry => [entry.id, entry]));
++	const resolved = byId.get(resolvedLeafId);
++	if (!resolved) return resolvedLeafId;
++	// Points an explicit navigation selected: the marker itself, the branch it
++	// was attached to, and the tip it names. A plain captured leaf elsewhere
++	// (late usage, idle compaction) does not block following the conversation.
++	const chosen = new Set<string>();
++	for (const entry of entries) {
++		if (entry.type !== "custom" || !Object.hasOwn(BRANCH_INTENT_CUSTOM_TYPES, entry.customType)) continue;
++		chosen.add(entry.id);
++		if (entry.parentId) chosen.add(entry.parentId);
++		const data = entry.data as { targetId?: unknown; target?: unknown } | undefined;
++		for (const name of [data?.targetId, data?.target]) if (typeof name === "string") chosen.add(name);
++	}
++	if (chosen.has(resolvedLeafId)) return resolvedLeafId;
++	// A captured leaf that replays to this leaf is an explicit redirect (late
++	// usage, an off-branch append); the newest turn being elsewhere is intended.
++	if (entries.some(entry => entry.activeLeafId === resolvedLeafId)) return resolvedLeafId;
++	let cursor: SessionEntry | undefined = resolved;
++	const seen = new Set<string>();
++	while (cursor !== undefined && !seen.has(cursor.id)) {
++		seen.add(cursor.id);
++		if (cursor.id === newest.id || chosen.has(cursor.id)) return resolvedLeafId;
++		cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
++	}
++	return sessionEntryLeafId(newest) ?? newest.id;
++}
++
+ /**
+  * Active leaf after replaying entries in file order; an empty or cleared session has no leaf.
+  * A captured leaf that no longer exists (rollback, rewrite) falls back to the newest self-selecting entry.
++ *
++ * The physical tail may be process bookkeeping only: several runtimes can hold
++ * one session, and one that fell behind appends its exit as a sibling of the
++ * real conversation. Its branch then lacks every later turn, so when no
++ * explicit leaf choice follows it, replay follows the newest conversation entry
++ * instead of hiding that branch.
+  */
+ export function resolveSessionLeafId(entries: readonly SessionEntry[]): string | null {
+ 	const last = entries.at(-1);
+ 	if (!last) return null;
+ 	const leafId = sessionEntryLeafId(last);
+-	if (leafId === null || leafId === last.id || entries.some(entry => entry.id === leafId)) return leafId;
+-	return lastSelfSelectedLeafId(entries);
++	const resolved =
++		leafId === null || leafId === last.id || entries.some(entry => entry.id === leafId)
++			? leafId
++			: lastSelfSelectedLeafId(entries);
++	if (resolved === null || (movesConversation(last) && last.activeLeafId === undefined)) return resolved;
++	return healStaleLeaf(entries, resolved);
+ }
+ 
+ /** Raw logical file entry after loaders strip any fixed-width title slot. */
+diff --git a/packages/coding-agent/src/session/session-listing.ts b/packages/coding-agent/src/session/session-listing.ts
+index 612a5ac026..fee2a323cd 100644
+--- a/packages/coding-agent/src/session/session-listing.ts
++++ b/packages/coding-agent/src/session/session-listing.ts
+@@ -19,8 +19,8 @@ import * as logger from "@oh-my-pi/pi-utils/logger";
+ import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+ import { parseJsonlLenient } from "@oh-my-pi/pi-utils/stream";
+ import { toError } from "@oh-my-pi/pi-utils/type-guards";
+-import { EVAL_STATE_CONTEXT_TYPE } from "../eval/state";
+ import {
++	movesConversation,
+ 	parseSessionForkTrigger,
+ 	parseSessionOrigin,
+ 	type SessionEntry,
+@@ -1220,36 +1220,7 @@ export interface SessionContinuation {
+ /** First tail window {@link lastActivity} reads; it grows when one large entry fills it. */
+ const ACTIVITY_TAIL_BYTES = 65_536;
+ 
+-/**
+- * Entry types that move the conversation: its turns, and the reset boundary
+- * `/clear` leaves, after which a resume rebuilds no earlier turn. Everything
+- * else a process appends can land long after the last turn without moving it:
+- * the `session_exit` record every exiting process writes, the usage of cache
+- * refreshes sent while idle, an idle compaction (it only summarizes entries
+- * every copy already holds), settings changes, labels and extension state.
+- */
+-const CONVERSATION_ENTRY_TYPES: Record<string, true> = {
+-	message: true,
+-	custom_message: true,
+-	branch_summary: true,
+-	reset_boundary: true,
+-};
+-
+-/**
+- * True for an entry whose type is in {@link CONVERSATION_ENTRY_TYPES}, other than
+- * an eval-state snapshot (a `custom_message` at startup, a `message` after a
+- * compaction): an entry that marks when the conversation last moved.
+- */
+-export function movesConversation(entry: { type?: unknown; customType?: unknown; message?: object }): boolean {
+-	if (typeof entry.type !== "string" || !Object.hasOwn(CONVERSATION_ENTRY_TYPES, entry.type)) return false;
+-	const customType =
+-		entry.type === "custom_message"
+-			? entry.customType
+-			: entry.message && "customType" in entry.message
+-				? entry.message.customType
+-				: undefined;
+-	return customType !== EVAL_STATE_CONTEXT_TYPE;
+-}
++export { movesConversation };
+ 
+ /** The newest conversation entry of a session file. */
+ interface SessionActivity {
 diff --git a/packages/coding-agent/src/session/session-maintenance.ts b/packages/coding-agent/src/session/session-maintenance.ts
 index c4629cf842..e4255ac806 100644
 --- a/packages/coding-agent/src/session/session-maintenance.ts
@@ -2074,7 +2248,7 @@ index c4629cf842..e4255ac806 100644
  	}
  
 diff --git a/packages/coding-agent/src/session/session-manager.ts b/packages/coding-agent/src/session/session-manager.ts
-index 79f30475fb..f4736ab4f6 100644
+index 79f30475fb..3545df672e 100644
 --- a/packages/coding-agent/src/session/session-manager.ts
 +++ b/packages/coding-agent/src/session/session-manager.ts
 @@ -1,4 +1,6 @@
@@ -2100,7 +2274,23 @@ index 79f30475fb..f4736ab4f6 100644
  } from "./session-context";
  import {
  	type BranchSummaryEntry,
-@@ -98,6 +102,7 @@ import {
+@@ -79,6 +83,7 @@ import {
+ 	type ModelUsageEntry,
+ 	type ModelUsageRecord,
+ 	lastSelfSelectedLeafId,
++	resolveSessionLeafId,
+ 	type NewSessionOptions,
+ 	isAutomaticForkTrigger,
+ 	type SessionForkTrigger,
+@@ -88,6 +93,7 @@ import {
+ 	type SamplingOverrides,
+ 	type ServiceTierChangeEntry,
+ 	sessionEntryLeafId,
++	SESSION_BRANCH_POINT_CUSTOM_TYPE,
+ 	type SessionEntry,
+ 	type SessionHeader,
+ 	type PersistedSessionInit,
+@@ -98,6 +104,7 @@ import {
  	type SessionSpend,
  	type SessionTreeNode,
  	TAN_FORK_BOUNDARY_CUSTOM_TYPE,
@@ -2108,7 +2298,7 @@ index 79f30475fb..f4736ab4f6 100644
  	type ThinkingLevelChangeEntry,
  	TITLE_CHANGE_ENTRY_TYPE,
  	type TitleChangeEntry,
-@@ -185,6 +190,11 @@ export interface SessionBranchOrigin {
+@@ -185,6 +192,11 @@ export interface SessionBranchOrigin {
  
  /** Bytes read from a session file to find its header when walking a rewind's `branchOf` chain. */
  const SESSION_HEADER_PEEK_BYTES = 64 * 1024;
@@ -2120,7 +2310,7 @@ index 79f30475fb..f4736ab4f6 100644
  
  /** A fresh session id. */
  export function mintSessionId(): string {
-@@ -1194,7 +1204,12 @@ export class SessionManager {
+@@ -1194,7 +1206,12 @@ export class SessionManager {
  	#titleUpdatedAt = "";
  	#hasTitleSlot = true;
  	#entries: SessionEntry[] = [];
@@ -2133,7 +2323,7 @@ index 79f30475fb..f4736ab4f6 100644
  
  	/** File reflects all current entries; appends can go incrementally. */
  	#fileIsCurrent = false;
-@@ -1307,6 +1322,8 @@ export class SessionManager {
+@@ -1307,6 +1324,8 @@ export class SessionManager {
  	 * back to the most-recent session instead of being treated as a fresh crumb.
  	 */
  	#breadcrumbFresh = false;
@@ -2142,7 +2332,7 @@ index 79f30475fb..f4736ab4f6 100644
  	#sessionNameChangedCallbacks = new Set<() => void>();
  	#locationChangedCallbacks = new Set<() => void>();
  	#persistenceErrorCallbacks = new Set<(error: Error) => void>();
-@@ -2474,6 +2491,8 @@ export class SessionManager {
+@@ -2474,6 +2493,8 @@ export class SessionManager {
  			providerPromptCacheKey: options?.providerPromptCacheKey,
  			taskPromptCacheKey: options?.taskPromptCacheKey,
  		};
@@ -2151,7 +2341,7 @@ index 79f30475fb..f4736ab4f6 100644
  		const workspace = normalizeSessionWorkspace({
  			cwd: this.#cwd,
  			directories: options?.additionalDirectories ?? [],
-@@ -2486,6 +2505,7 @@ export class SessionManager {
+@@ -2486,6 +2507,7 @@ export class SessionManager {
  
  		this.#entries = [];
  		this.#index.clear();
@@ -2159,18 +2349,21 @@ index 79f30475fb..f4736ab4f6 100644
  		this.#fileIsCurrent = false;
  		this.#rewriteRequired = false;
  		this.#loadedMalformedRecords = 0;
-@@ -2522,17 +2542,115 @@ export class SessionManager {
+@@ -2522,17 +2544,119 @@ export class SessionManager {
  		const repairedUsage = normalizeLoadedUsage(entries);
  		if (repairedUsage > 0) logger.warn("Loaded assistant messages with incomplete usage", { count: repairedUsage });
  		this.#index.rebuild(entries);
++		// Replay can select a branch that stopped before a turn another process
++		// wrote later (a stale lifecycle tail). Load the branch the conversation
++		// actually moved on so this runtime does not continue the abandoned one.
++		this.#index.setLeaf(resolveSessionLeafId(entries));
 +		this.clearReservedMessageIds();
 +	}
 +
 +	#occupiedIds(): { has(id: string): boolean } {
 +		return { has: id => this.#index.has(id) || this.#reservedMessageIdSet.has(id) };
- 	}
- 
--	#freshEntryFields(): { id: string; parentId: string | null; timestamp: string; runtime: RuntimeIdentity } {
++	}
++
 +	#nextId(): string {
 +		return generateId(this.#occupiedIds());
 +	}
@@ -2181,8 +2374,9 @@ index 79f30475fb..f4736ab4f6 100644
 +		const [reserved] = this.#reservedMessageIds.splice(index, 1);
 +		this.#reservedMessageIdSet.delete(reserved.id);
 +		return reserved.id;
-+	}
-+
+ 	}
+ 
+-	#freshEntryFields(): { id: string; parentId: string | null; timestamp: string; runtime: RuntimeIdentity } {
 +	#freshEntryFields(id = this.#nextId()): {
 +		id: string;
 +		parentId: string | null;
@@ -2277,7 +2471,7 @@ index 79f30475fb..f4736ab4f6 100644
  	#setLeaf(id: string | null): void {
  		this.#index.setLeaf(id);
  		const batch = this.#atomicEntryBatch;
-@@ -3931,6 +4049,10 @@ export class SessionManager {
+@@ -3931,6 +4055,10 @@ export class SessionManager {
  		);
  	}
  
@@ -2288,7 +2482,7 @@ index 79f30475fb..f4736ab4f6 100644
  	getSessionFile(): string | undefined {
  		return this.#sessionFile;
  	}
-@@ -4085,6 +4207,70 @@ export class SessionManager {
+@@ -4085,6 +4213,70 @@ export class SessionManager {
  		return this.#sessionName;
  	}
  
@@ -2359,7 +2553,7 @@ index 79f30475fb..f4736ab4f6 100644
  	onSessionNameChanged(cb: () => void): () => void {
  		this.#sessionNameChangedCallbacks.add(cb);
  		return () => {
-@@ -4299,7 +4485,20 @@ export class SessionManager {
+@@ -4299,7 +4491,20 @@ export class SessionManager {
  			| PythonExecutionMessage
  			| FileMentionMessage,
  	): string {
@@ -2381,7 +2575,7 @@ index 79f30475fb..f4736ab4f6 100644
  		this.#recordEntry(entry);
  		return entry.id;
  	}
-@@ -4445,9 +4644,10 @@ export class SessionManager {
+@@ -4445,9 +4650,10 @@ export class SessionManager {
  			tokensAfter?: number;
  		} = {},
  	): string {
@@ -2393,7 +2587,7 @@ index 79f30475fb..f4736ab4f6 100644
  			summary,
  			shortSummary,
  			firstKeptEntryId,
-@@ -4481,6 +4681,79 @@ export class SessionManager {
+@@ -4481,6 +4687,100 @@ export class SessionManager {
  		return entry.id;
  	}
  
@@ -2419,6 +2613,27 @@ index 79f30475fb..f4736ab4f6 100644
 +		this.#recordEntry(entry);
 +		// Recording an off-branch marker must not move this process's own leaf.
 +		if (publishedLeafId !== null) this.#setLeaf(activeLeafId);
++		return entry.id;
++	}
++
++	/**
++	 * Durably record an explicit leaf choice without moving the leaf. Replay
++	 * follows `targetId` even when a newer turn lives on a sibling branch, so a
++	 * later resume keeps the branch the operator selected instead of healing onto
++	 * the newest conversation entry.
++	 */
++	appendBranchPoint(targetId: string): string {
++		const activeLeafId = this.#index.leafId();
++		const entry: CustomEntry = {
++			type: "custom",
++			customType: SESSION_BRANCH_POINT_CUSTOM_TYPE,
++			data: { targetId },
++			...this.#freshEntryFields(),
++			parentId: targetId,
++			activeLeafId: targetId,
++		};
++		this.#recordEntry(entry);
++		this.#setLeaf(activeLeafId);
 +		return entry.id;
 +	}
 +
@@ -2473,7 +2688,7 @@ index 79f30475fb..f4736ab4f6 100644
  	/**
  	 * Rewrite the session file after in-place entry updates (e.g. pruning old tool
  	 * outputs). Use sparingly.
-@@ -4518,7 +4791,7 @@ export class SessionManager {
+@@ -4518,7 +4818,7 @@ export class SessionManager {
  			attribution,
  			excludeFromContext,
  		});
@@ -2482,7 +2697,7 @@ index 79f30475fb..f4736ab4f6 100644
  		const entry: CustomMessageEntry<T> = {
  			type: "custom_message",
  			customType: normalized.customType,
-@@ -4781,6 +5054,22 @@ export class SessionManager {
+@@ -4781,6 +5081,22 @@ export class SessionManager {
  		return conversationTip(this.#entries, this.#index.branchView());
  	}
  
@@ -2505,7 +2720,7 @@ index 79f30475fb..f4736ab4f6 100644
  	/**
  	 * The session as a tree. A well-formed session has exactly one root; orphaned
  	 * entries (broken parent chain) are returned as roots too.
-@@ -5034,10 +5323,11 @@ export class SessionManager {
+@@ -5034,10 +5350,11 @@ export class SessionManager {
  		cwd: string,
  		sessionDir?: string,
  		storage: SessionStorage = new FileSessionStorage(),
@@ -2518,7 +2733,7 @@ index 79f30475fb..f4736ab4f6 100644
  		manager.#resetToNewSession(options);
  		return manager;
  	}
-@@ -5084,6 +5374,7 @@ export class SessionManager {
+@@ -5084,6 +5401,7 @@ export class SessionManager {
  			copyArtifacts?: boolean;
  			suppressBreadcrumb?: boolean;
  			sessionFile?: string;
@@ -2526,7 +2741,7 @@ index 79f30475fb..f4736ab4f6 100644
  			resetInheritedCost?: boolean;
  			repairInterruptedTail?: boolean;
  			/** Id of the fork in place of a minted one (see {@link NewSessionOptions.sessionId}). */
-@@ -5093,6 +5384,7 @@ export class SessionManager {
+@@ -5093,6 +5411,7 @@ export class SessionManager {
  		const dir = sessionDir ?? SessionManager.getDefaultSessionDir(cwd, undefined, storage);
  		const manager = new SessionManager(cwd, dir, true, storage);
  		manager.#suppressBreadcrumb = options?.suppressBreadcrumb === true;
@@ -2534,7 +2749,7 @@ index 79f30475fb..f4736ab4f6 100644
  
  		// A missing source must fail instead of forking an empty parentless session:
  		// the loader swallows ENOENT by default for fresh-session opens, so fork opts out.
-@@ -5117,6 +5409,7 @@ export class SessionManager {
+@@ -5117,6 +5436,7 @@ export class SessionManager {
  				providerPromptCacheKey: SessionManager.getInheritedProviderPromptCacheKey(sourceHeader),
  				taskPromptCacheKey: sourceHeader?.taskPromptCacheKey,
  				sessionId: options?.sessionId,
@@ -2542,7 +2757,7 @@ index 79f30475fb..f4736ab4f6 100644
  			},
  			options?.sessionFile,
  		);
-@@ -5258,6 +5551,38 @@ export class SessionManager {
+@@ -5258,6 +5578,38 @@ export class SessionManager {
  		return manager;
  	}
  
@@ -2581,7 +2796,7 @@ index 79f30475fb..f4736ab4f6 100644
  	/**
  	 * Whether `session` is filed under `cwd` (its cwd-derived session directory,
  	 * or a worktree sibling's) while the directory it recorded no longer exists:
-@@ -5366,7 +5691,10 @@ export class SessionManager {
+@@ -5366,7 +5718,10 @@ export class SessionManager {
  		cwd: string,
  		sessionDir?: string,
  		storage: SessionStorage = new FileSessionStorage(),
@@ -2593,7 +2808,7 @@ index 79f30475fb..f4736ab4f6 100644
  	): Promise<SessionManager> {
  		const dir = sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd, undefined, storage));
  		const resolvedCwd = path.resolve(cwd);
-@@ -5387,7 +5715,8 @@ export class SessionManager {
+@@ -5387,7 +5742,8 @@ export class SessionManager {
  				(!sessionDir || pathIsWithin(dir, path.dirname(breadcrumb.sessionFile)))
  			) {
  				const manager = new SessionManager(cwd, dir, true, storage);
@@ -2603,7 +2818,7 @@ index 79f30475fb..f4736ab4f6 100644
  				return manager;
  			}
  		} else if (breadcrumb) {
-@@ -5502,8 +5831,9 @@ export class SessionManager {
+@@ -5502,8 +5858,9 @@ export class SessionManager {
  		}
  
  		const manager = new SessionManager(cwd, dir, true, storage);
