@@ -214,7 +214,7 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
         {canQuota ? <section className="usage-quotas" aria-label={zh ? "套餐额度" : "Plan quotas"}>
           <div className="usage-quota-head">
             <span className="usage-section-label">{zh ? "套餐额度" : "Plan quotas"}</span>
-            {quota?.refreshedAt ? <span className="usage-quota-time">{new Date(quota.refreshedAt).toLocaleTimeString()}</span> : null}
+            {quotaBusy ? <span className="usage-quota-time" role="status">{zh ? "刷新中…" : "Refreshing…"}</span> : quota?.refreshedAt ? <span className="usage-quota-time">{new Date(quota.refreshedAt).toLocaleTimeString()}</span> : null}
             <button type="button" className="icon-btn" aria-label={zh ? "刷新额度" : "Refresh quotas"} aria-busy={quotaBusy} data-tip={zh ? (quotaBusy ? "正在刷新额度" : "刷新额度") : (quotaBusy ? "Refreshing quotas" : "Refresh quotas")} disabled={quotaBusy} onClick={() => void loadQuota(true)}><Icon name="refresh" extra={quotaBusy ? "sm usage-quota-spin" : "sm"} /></button>
           </div>
           {quotaError ? <p className="usage-quota-note" role="alert">{quotaError}</p> : null}
