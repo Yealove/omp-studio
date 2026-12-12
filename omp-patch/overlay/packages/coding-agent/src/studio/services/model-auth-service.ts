@@ -192,6 +192,11 @@ export class StudioModelAuthService {
 		if (operation.kind === "models.auth.key.set") {
 			const key = operation.apiKey.trim();
 			if (!key) throw new SessionControlError("INVALID_ARGUMENT", "API key is required");
+			// This form means "the provider's current API key", not another pool
+			// member: replace the existing key rows so saving cannot leave a stale
+			// sibling whose 401 rejects the whole usage batch.
+			const existing = auth.credentials.list(provider).filter(row => row.credential.type === "api_key");
+			for (const row of existing) await auth.credentials.removeById(provider, row.id);
 			await auth.credentials.upsert(provider, { type: "api_key", key, source: "login" });
 			await this.session.modelRegistry.refreshProvider(provider, "online");
 			await this.session.refreshScopedModels();
