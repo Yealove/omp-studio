@@ -17,7 +17,7 @@ import { usePreviewMode } from "../preview/PreviewContext";
 import { PREVIEW_ACCOUNT_STATUS } from "../preview/accountsPreview";
 import { useI18n } from "../i18n";
 import { hostErrorMessage, waitReceipt } from "../hostError";
-import { quotaResetLabel, quotaWindowLabel } from "./quotaLabels";
+import { quotaBalanceStatus, quotaResetLabel, quotaWindowLabel } from "./quotaLabels";
 
 export function AccountStatusPane({
   client,
@@ -217,6 +217,8 @@ export function AccountStatusPane({
         const used = limit.usedFraction;
         const tone = limit.status === "exhausted" || (used ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (used ?? 0) >= 0.8 ? "warn" : "";
         const label = quotaWindowLabel(limit, zh);
+        const balanceStatus = quotaBalanceStatus(limit, zh);
+        const dotStatus = balanceStatus && limit.amount?.remaining !== undefined ? (limit.amount.remaining > 0 ? "ok" : "exhausted") : limit.status;
         return <div key={limit.id} className={`account-quota is-${limit.status}`}>
           <div className="account-quota-head">
             <span className="account-quota-label">{label}{limit.model ? <span className="muted"> · {limit.model}</span> : null}</span>
@@ -225,8 +227,8 @@ export function AccountStatusPane({
           {used === undefined ? <span className={`meter${limit.status === "exhausted" ? " danger" : " is-unknown"}`} aria-hidden>{limit.status === "exhausted" ? <i style={{ width: "100%" }} /> : null}</span>
             : <span className={`meter${tone ? ` ${tone}` : ""}`} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, used) * 100)}><i style={{ width: `${Math.min(1, used) * 100}%` }} /></span>}
           <span className="account-quota-status">
-            <span className={`account-quota-dot is-${limit.status}`} aria-hidden />
-            {statusLabel(limit.status)}
+            <span className={`account-quota-dot is-${dotStatus}`} aria-hidden />
+            {balanceStatus ?? statusLabel(limit.status)}
             {limit.resetsAt === undefined ? "" : ` · ${quotaResetLabel(limit, zh, zh ? "恢复时间" : "Recovers")} ${new Date(limit.resetsAt).toLocaleString()}`}
           </span>
           {limit.scope ? <details className="account-quota-scope">
