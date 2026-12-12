@@ -20,6 +20,7 @@ test("numeric report IPC rejects untrusted senders, unknown fields and invalid c
   }
   trusted = false; assert.equal(receive({ sender }, report), false);
   trusted = true; assert.equal(receive({ sender }, report), true); assert.equal(logs, 1);
+  assert.ok(parseRendererPerformanceSample({ role: "renderer", counters: { "conversationSwitch.totalMs": 23.4, "conversationSwitch.pending": 0 } }));
   assert.equal(receive({ sender }, report), false);
   now = 60000; assert.equal(receive({ sender }, report), true); assert.equal(logs, 1);
   now = 120000; assert.equal(receive({ sender }, { ...report, counters: { "conversation.engines.active": 0 } }), true); assert.equal(logs, 2);
