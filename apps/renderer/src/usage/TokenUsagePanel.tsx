@@ -62,6 +62,12 @@ function formatDuration(ms: number): string {
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+function formatResetAt(resetsAt: number, zh: boolean): string {
+  return new Intl.DateTimeFormat(zh ? "zh-CN" : undefined, {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(new Date(resetsAt));
+}
+
 function formatResetCountdown(resetsAt: number, zh: boolean): string {
   const remaining = resetsAt - Date.now();
   if (remaining <= 0) return zh ? "即将重置" : "resetting now";
@@ -291,7 +297,7 @@ export function TokenUsagePanel({ telemetry, view, client, capabilities, onOpenC
                 const balanceOnly = limit.status === "unknown" && limit.amount?.remaining !== undefined;
                 const meta = [
                   balanceOnly ? undefined : quotaStatusLabel(limit.status, zh),
-                  limit.resetsAt ? `${zh ? "重置" : "resets"} ${formatResetCountdown(limit.resetsAt, zh)}` : undefined,
+                  limit.resetsAt ? `${zh ? "重置" : "resets"} ${formatResetCountdown(limit.resetsAt, zh)}${zh ? "（" : " ("}${formatResetAt(limit.resetsAt, zh)}${zh ? "）" : ")"}` : undefined,
                 ].filter(Boolean).join(" · ");
                 const tone = limit.status === "exhausted" || (fraction ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (fraction ?? 0) >= 0.8 ? "warn" : "";
                 return <li key={`${account.id}:${limit.id}`} className="usage-quota-item">
