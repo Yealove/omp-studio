@@ -21,6 +21,8 @@ import { activeArtifactLibrary } from "../artifact-library.js";
 import { artifactResponse } from "../chrome-artifacts.js";
 import { HostControl, isViewCommand } from "./control.js";
 import type { SharedTerminals } from "./terminals.js";
+import type { WebRemoteBridge } from "./shared.js";
+import type { WebPasswordGate } from "./password.js";
 import { desktopText, setDesktopLanguage } from "../desktop-language-shared.js";
 import { MediaUploadManager } from "../media-upload.js";
 import { desktopConversationViews } from "../desktop-performance.js";
@@ -53,6 +55,18 @@ const MIME: Record<string, string> = {
   ".wav": "audio/wav",
   ".xls": "application/vnd.ms-excel",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
+/** Remote actions that only read state; every other action requires Web control. */
+const REMOTE_READ_ACTIONS: Record<string, true> = {
+  list: true,
+  "wsl.distributions": true,
+  containers: true,
+  bootstrap: true,
+  query: true,
+  directories: true,
+  "context.open": true,
+  "context.close": true,
 };
 
 export function lanAddresses(): string[] {
@@ -100,6 +114,8 @@ export interface WebServerOptions {
   host: WebAdapterHost;
   control: HostControl;
   terminals: SharedTerminals;
+  remote?: WebRemoteBridge;
+  password?: WebPasswordGate;
   stateDirectory: string;
   rendererDirectory: string;
   port?: number;
@@ -143,6 +159,15 @@ export async function startWebServer(options: WebServerOptions) {
     sessionTtlMs: 400 * 24 * 60 * 60 * 1000,
     maxBodyBytes: 16 * 1024 * 1024,
     rememberedSessions: remembered,
+    ...(options.password
+      ? {
+          password: {
+            configured: () => options.password!.configured,
+            verify: (password: string, source?: string) =>
+              options.password!.verify(password, source),
+          },
+        }
+      : {}),
     saveSessions: (sessions) => {
       const contents = JSON.stringify(sessions);
       const save = saving.then(async () => {
@@ -195,6 +220,7 @@ export async function startWebServer(options: WebServerOptions) {
         qr: await QRCode.toDataURL(url, { width: 256, margin: 2 }),
       };
     },
+    revokePasswordSessions: () => adapter.revokePasswordSessions(),
     async close() {
       uploads.dispose();
       await adapter.close();
@@ -228,6 +254,7 @@ export async function startWebServer(options: WebServerOptions) {
         if (req.method === "POST") options.control.take(device.id, device.name);
         return sendJson(res, 200, {
           deviceId: device.id,
+          password: options.password?.configured === true,
           ...options.control.state,
         });
       }
@@ -257,6 +284,26 @@ export async function startWebServer(options: WebServerOptions) {
           200,
           key ? desktopConversationViews.report(key, value) : false,
         );
+      }
+      if (path === "/api/web/remote" && req.method === "POST") {
+        const body = await readJson(req, 32 * 1024 * 1024);
+        const action = typeof body?.action === "string" ? body.action : "";
+        if (action.startsWith("terminal."))
+          return sendJson(res, 404, { error: "not_found" });
+        if (!Object.hasOwn(REMOTE_READ_ACTIONS, action))
+          options.control.assert(
+            device.id,
+            req.headers["x-studio-control"],
+          );
+        if (!options.remote)
+          throw new Error(
+            desktopText(
+              "远程工作位置需要桌面端运行",
+              "Remote execution targets require the desktop app",
+            ),
+          );
+        const result = await options.remote.invoke(action, body?.input);
+        return sendJson(res, 200, result === undefined ? null : result);
       }
       if (path === "/api/web/terminals" && req.method === "GET")
         return sendJson(res, 200, options.terminals.list());
@@ -364,24 +411,27 @@ export async function startWebServer(options: WebServerOptions) {
           return sendJson(
             res,
             200,
-            await options.terminals.create(input, () =>
-              options.control.assert(
-                device.id,
-                req.headers["x-studio-control"],
-              ),
+            await options.terminals.create(
+              input,
+              () =>
+                options.control.assert(
+                  device.id,
+                  req.headers["x-studio-control"],
+                ),
+              device.id,
             ),
           );
         case "/api/web/terminals/write":
-          options.terminals.write(input);
+          options.terminals.write(input, device.id);
           break;
         case "/api/web/terminals/resize":
-          options.terminals.resize(input);
+          options.terminals.resize(input, device.id);
           break;
         case "/api/web/terminals/rebind":
-          options.terminals.rebind(input);
+          options.terminals.rebind(input, device.id);
           break;
         case "/api/web/terminals/dispose":
-          options.terminals.remove(input);
+          options.terminals.remove(input, device.id);
           break;
         case "/api/web/terminals/recordingStart":
           return sendJson(res, 200, options.terminals.record("start", input));
@@ -495,6 +545,23 @@ export async function startWebServer(options: WebServerOptions) {
               );
             })
           : () => {};
+      const offRemote =
+        path === "/api/web/events" && options.remote
+          ? options.remote.subscribe((event) => {
+              if (event.kind === "event")
+                send({
+                  kind: "remote.event",
+                  id: event.id,
+                  generation: event.generation,
+                  ...(event.contextId === undefined
+                    ? {}
+                    : { contextId: event.contextId }),
+                  event: event.event,
+                });
+              else if (event.kind === "changed")
+                send({ kind: "remote.changed" });
+            })
+          : () => {};
       send({ kind: "mobile.ready" });
       if (path === "/api/web/events")
         send({ kind: "terminal.snapshot", rows: options.terminals.list() });
@@ -515,6 +582,7 @@ export async function startWebServer(options: WebServerOptions) {
         clearInterval(heartbeat);
         off();
         offTerminals();
+        offRemote();
         connection.unsubscribe();
         desktopConversationViews.remove(websocket);
         if (viewKeys.get(device.id) === websocket) viewKeys.delete(device.id);

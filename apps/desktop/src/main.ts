@@ -6,6 +6,7 @@ import { installRemoteRuntime } from "./remote/install.js";
 import { RemoteTerminalManager } from "./remote/terminal.js";
 import { RemoteConnectionManager } from "./remote/manager.js";
 import { registerRemoteIpc } from "./remote/ipc.js";
+import { createRemoteService, type RemoteService } from "./remote/service.js";
 import { RemoteEnvironmentInstaller } from "./remote/environment-installer.js";
 import { LocalCredentialVault } from "./remote/local-vault.js";
 import { connectRemoteServices } from "./remote/connected-services.js";
@@ -282,6 +283,7 @@ export async function main(): Promise<void> {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value),
   });
+  let remoteService: RemoteService | undefined;
   const hostFactory = createSharedDesktopHostFactory({
     executable: process.execPath,
     entry: join(app.getAppPath(), "dist", "web-host", "host.mjs"),
@@ -289,6 +291,7 @@ export async function main(): Promise<void> {
     packaged: app.isPackaged,
     ...(runtimeInstallLayout ? { installLayout: runtimeInstallLayout } : {}),
   }, {
+    remote: () => remoteService,
     onPtyInputWait: notifyPtyInputWait,
     memoryCredentials: localMemoryCredentialProvider(memoryCredentials, "local"),
     loginEnvironment,
@@ -804,13 +807,20 @@ export async function main(): Promise<void> {
       isTrustedSender,
       service: perfProfiles,
     });
-    const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, installRuntime: async id => {
+    const installRuntimeFromZip = async (id: string) => {
       const picked = await dialog.showOpenDialog(window, { title: desktopText("选择匹配远端系统的签名 Runtime ZIP", "Select Signed Runtime ZIP Matching the Remote OS"), properties: ["openFile"], filters: [{ name: "OMP Studio Runtime", extensions: ["zip"] }] });
       if (picked.canceled || !picked.filePaths[0]) return { installed: false };
       if (remoteTerminals.hasTarget(id) || tmux.hasTarget(id)) throw new Error(desktopText("请先关闭这个 SSH 目标的终端，再安装 Runtime", "Close terminals for this SSH target before installing the Runtime"));
       await installRemoteRuntime(remoteConnections, id, picked.filePaths[0], trustedKeys);
       return { installed: true };
-    } });
+    };
+    remoteService = createRemoteService({
+      manager: remoteConnections,
+      terminals: remoteTerminals,
+      installRuntime: installRuntimeFromZip,
+    });
+    hostFactory.attachRemote();
+    const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, installRuntime: installRuntimeFromZip });
     const disposeChrome = registerTitleBarOverlayIpc({ isTrustedSender, hasTitleBarOverlay: sender => sender === window.webContents });
     const disposeLanguage = registerDesktopLanguageIpc({ isTrustedSender });
     const disposeNotify = registerChromeNotifyIpc({
@@ -1246,7 +1256,7 @@ export async function main(): Promise<void> {
 
   const application = createDesktopApplication({
     confirmBeforeQuit: () => fileViewerIpc?.requestClose() ?? Promise.resolve(true),
-    beforeShutdown: async () => { await mobileAccess?.stop(); await managedBrowser?.dispose(); remoteTerminals.disposeAll(); await tmux.disposeAll(); await remoteConnections.close(); remoteVault.close(); desktopSwap?.cleanExit(); stopAppNapGuard?.(); dictationAudio.dispose(); liveAudio.dispose(); browserObservation.dispose(); prediction.dispose(); mediaUploads.dispose(); await terminalRecordings.dispose(); },
+    beforeShutdown: async () => { remoteService?.dispose(); await mobileAccess?.stop(); await managedBrowser?.dispose(); remoteTerminals.disposeAll(); await tmux.disposeAll(); await remoteConnections.close(); remoteVault.close(); desktopSwap?.cleanExit(); stopAppNapGuard?.(); dictationAudio.dispose(); liveAudio.dispose(); browserObservation.dispose(); prediction.dispose(); mediaUploads.dispose(); await terminalRecordings.dispose(); },
     hostFactory,
     createWindow,
     platform: process.platform,

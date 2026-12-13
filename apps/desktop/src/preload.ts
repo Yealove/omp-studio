@@ -173,6 +173,7 @@ contextBridge.exposeInMainWorld("ompStudioWebAccess", Object.freeze({
   status: () => ipcRenderer.invoke("omp-studio:web-access", "status"),
   takeControl: () => ipcRenderer.invoke("omp-studio:web-access", "take"),
   pair: () => ipcRenderer.invoke("omp-studio:web-access", "pair"),
+  setPassword: (password: string | null) => ipcRenderer.invoke("omp-studio:web-access", "password", { password }),
   revoke: (id: string) => ipcRenderer.invoke("omp-studio:web-access", "revoke", { id }),
   rename: (id: string, name: string) => ipcRenderer.invoke("omp-studio:web-access", "rename", { id, name }),
   listen: (ip?: string) => ipcRenderer.invoke("omp-studio:web-access", "listen", { ip }),

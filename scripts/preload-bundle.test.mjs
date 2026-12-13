@@ -47,11 +47,17 @@ for (const platform of ["win32", "darwin"]) test(`${platform} sandboxed preload 
     return runInContext("JSON.parse(__payload)", context);
   };
 
-  for (const name of ["ompStudio", "ompStudioChrome", "ompStudioRemote", "ompStudioTerminal"]) {
+  for (const name of ["ompStudio", "ompStudioChrome", "ompStudioRemote", "ompStudioTerminal", "ompStudioWebAccess"]) {
     assert.ok(globals[name], `${name} must be exposed before the renderer mounts`);
   }
+  assert.equal(typeof globals.ompStudioWebAccess.setPassword, "function");
   assert.equal((await globals.ompStudio.bootstrap()).ready, true);
   assert.equal(calls[0][0], "omp-studio:desktop:bootstrap");
+  await globals.ompStudioWebAccess.setPassword("secret");
+  const passwordCall = calls.at(-1);
+  assert.equal(passwordCall[0], "omp-studio:web-access");
+  assert.equal(passwordCall[1], "password");
+  assert.equal(passwordCall[2].password, "secret");
 
   const events = [];
   const unsubscribe = globals.ompStudio.subscribe({ scope: "command", requestId: "request-8" }, event => events.push(event));

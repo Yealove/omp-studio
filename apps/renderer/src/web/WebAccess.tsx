@@ -25,6 +25,8 @@ export function WebAccess() {
   const [previewRemoved, setPreviewRemoved] = useState<string[]>([]);
   const [previewNames, setPreviewNames] = useState<Record<string, string>>({});
   const [previewControl, setPreviewControl] = useState(false);
+  const [editingDevice, setEditingDevice] = useState<string | null>(null);
+  const [deviceDraft, setDeviceDraft] = useState("");
   useEffect(() => {
     if (!open) return;
     const close = (event: KeyboardEvent) => {
@@ -71,21 +73,46 @@ export function WebAccess() {
   const holder: WebControlHolder = controlling
     ? { kind: "self" }
     : model?.control.owner ? { kind: "other", name: model.control.owner.name } : { kind: "free" };
-  const run = async (action: () => Promise<unknown>) => {
+  const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     setError("");
     setBusy(true);
     try {
       await action();
       if (!preview) await refresh();
+      return true;
     } catch (cause) {
       setError(
         zh
           ? "操作未完成，请检查主机连接后重试。"
           : "The action did not complete. Check the Host connection and try again.",
       );
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+  const beginRename = (device: WebStatus["devices"][number]): void => {
+    setEditingDevice(device.id);
+    setDeviceDraft(device.name);
+  };
+  const cancelRename = (): void => {
+    setEditingDevice(null);
+    setDeviceDraft("");
+  };
+  const saveRename = async (device: WebStatus["devices"][number]): Promise<void> => {
+    const name = deviceDraft.trim();
+    if (!name || name === device.name) {
+      cancelRename();
+      return;
+    }
+    const saved = await run(() =>
+      preview
+        ? Promise.resolve(
+            setPreviewNames((previous) => ({ ...previous, [device.id]: name })),
+          )
+        : api!.rename(device.id, name),
+    );
+    if (saved) cancelRename();
   };
   const takeControl = () => {
     void run(() => preview ? Promise.resolve(setPreviewControl(true)) : api!.takeControl());
@@ -231,50 +258,78 @@ export function WebAccess() {
             <h3>{zh ? "已授权设备" : "Authorized devices"}</h3>
             <div className="web-devices">
               {model?.devices.length ? (
-                model.devices.map((device) => (
-                  <div key={device.id} className="web-device-row">
-                    <input
-                      aria-label={zh ? "设备名称" : "Device name"}
-                      defaultValue={device.name}
-                      onBlur={(event) => {
-                        const name = event.target.value.trim();
-                        if (name && name !== device.name)
-                          void run(() =>
-                            preview
-                              ? Promise.resolve(
-                                  setPreviewNames((previous) => ({
-                                    ...previous,
-                                    [device.id]: name,
-                                  })),
-                                )
-                              : api!.rename(device.id, name),
-                          );
-                      }}
-                    />
-                    <time>
-                      {new Date(device.lastSeenAt).toLocaleDateString(
-                        resolvedLanguage,
+                model.devices.map((device) => {
+                  const editing = editingDevice === device.id;
+                  const draft = deviceDraft.trim();
+                  return (
+                    <div key={device.id} className="web-device-row">
+                      {editing ? (
+                        <>
+                          <input
+                            className="web-device-name-input"
+                            aria-label={zh ? "设备名称" : "Device name"}
+                            autoFocus
+                            value={deviceDraft}
+                            onChange={(event) => setDeviceDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveRename(device);
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                cancelRename();
+                              }
+                            }}
+                          />
+                          <button
+                            disabled={busy || !draft || draft === device.name}
+                            onClick={() => void saveRename(device)}
+                          >
+                            {zh ? "保存" : "Save"}
+                          </button>
+                          <button disabled={busy} onClick={cancelRename}>
+                            {zh ? "取消" : "Cancel"}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="web-device-name" title={device.name}>
+                            {device.name}
+                          </span>
+                          <time>
+                            {new Date(device.lastSeenAt).toLocaleDateString(
+                              resolvedLanguage,
+                            )}
+                          </time>
+                          <button
+                            disabled={busy}
+                            aria-label={zh ? `修改名称：${device.name}` : `Rename ${device.name}`}
+                            onClick={() => beginRename(device)}
+                          >
+                            {zh ? "修改名称" : "Rename"}
+                          </button>
+                          <button
+                            disabled={busy}
+                            onClick={() => {
+                              void run(() =>
+                                preview
+                                  ? Promise.resolve(
+                                      setPreviewRemoved((previous) => [
+                                        ...previous,
+                                        device.id,
+                                      ]),
+                                    )
+                                  : api!.revoke(device.id),
+                              );
+                            }}
+                          >
+                            {zh ? "撤销" : "Revoke"}
+                          </button>
+                        </>
                       )}
-                    </time>
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        void run(() =>
-                          preview
-                            ? Promise.resolve(
-                                setPreviewRemoved((previous) => [
-                                  ...previous,
-                                  device.id,
-                                ]),
-                              )
-                            : api!.revoke(device.id),
-                        );
-                      }}
-                    >
-                      {zh ? "撤销" : "Revoke"}
-                    </button>
-                  </div>
-                ))
+                    </div>
+                  );
+                })
               ) : (
                 <p className="web-help">
                   {zh ? "尚未配对浏览器" : "No browsers paired yet"}

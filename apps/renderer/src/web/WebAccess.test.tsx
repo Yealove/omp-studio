@@ -144,6 +144,7 @@ it("keeps device edits and the open panel while the mounted language changes", a
       control: { version: "1", owner: { id: "desktop", name: "Desktop" } },
     }),
     takeControl: async () => ({ version: "2" }),
+    setPassword: async () => {},
     pair: async () => ({ url: "", qr: "", expiresAt: 0 }),
     revoke: async () => {},
     rename,
@@ -155,7 +156,9 @@ it("keeps device edits and the open panel while the mounted language changes", a
   renderAccess();
   expect(screen.queryByRole("complementary", { name: "主机控制" })).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "管理 Web 访问" }));
+  fireEvent.click(await screen.findByRole("button", { name: /修改名称/ }));
   const input = await screen.findByRole("textbox", { name: "设备名称" });
+  expect((input as HTMLInputElement).value).toBe("My phone");
   fireEvent.change(input, { target: { value: "Renamed phone" } });
   act(() => updateAppSettings({ language: "en" }));
   expect(
@@ -165,8 +168,9 @@ it("keeps device edits and the open panel while the mounted language changes", a
   expect((input as HTMLInputElement).value).toBe("Renamed phone");
   act(() => updateAppSettings({ language: "zh" }));
   expect(screen.getByRole("dialog", { name: "连接你的设备" })).toBeTruthy();
-  fireEvent.blur(input);
-  expect(rename).toHaveBeenCalledWith("phone", "Renamed phone");
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(rename).toHaveBeenCalledWith("phone", "Renamed phone"));
+  expect(screen.getByText("My phone")).toBeTruthy();
 });
 
 it("shows fixture devices without requiring a Host and keeps preview actions local", async () => {
@@ -179,9 +183,9 @@ it("shows fixture devices without requiring a Host and keeps preview actions loc
   expect(getAppSettings().webAccessVisible).toBe(false);
   expect(localStorage.getItem("omp.appSettings")).toBe('{"language":"en"}');
   fireEvent.click(screen.getByRole("button", { name: /^Web access$/ }));
-  expect(screen.getByDisplayValue("My laptop")).toBeTruthy();
+  expect(screen.getByText("My laptop")).toBeTruthy();
   fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
-  expect(screen.queryByDisplayValue("My laptop")).toBeNull();
+  expect(screen.queryByText("My laptop")).toBeNull();
 });
 
 it("keeps control and takeover available through settings when the bar is hidden", async () => {
@@ -195,6 +199,7 @@ it("keeps control and takeover available through settings when the bar is hidden
   const api: WebAccessApi = {
     status: async () => ({ deviceId: "desktop", origin: "http://127.0.0.1:8560", addresses: [], devices: [], control: { version: "1", owner } }),
     takeControl,
+    setPassword: async () => {},
     pair: async () => ({ url: "", qr: "", expiresAt: 0 }),
     revoke: async () => {},
     rename: async () => {},
@@ -230,4 +235,74 @@ it("keeps control and takeover available through settings when the bar is hidden
   expect(screen.getByText("此设备正在控制")).toBeTruthy();
   act(() => updateAppSettings({ language: "en" }));
   expect(screen.getByText("You have control")).toBeTruthy();
+});
+
+it("sets an access password from settings", async () => {
+  __resetAppSettingsForTests(JSON.stringify({ language: "zh" }));
+  const setPassword = vi.fn(async () => {});
+  vi.stubGlobal("ompStudioWebAccess", {
+    status: async () => ({
+      deviceId: "desktop",
+      addresses: [],
+      devices: [],
+      control: { version: "1" },
+      password: false,
+    }),
+    setPassword,
+    onControl: () => () => {},
+  });
+  renderAccess();
+  expect(await screen.findByText("未设置")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "设置密码" }));
+  const input = screen.getByLabelText("访问密码（至少 8 个字符）");
+  expect(input.getAttribute("type")).toBe("text");
+  fireEvent.change(input, { target: { value: "correct horse" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存密码" }));
+  await waitFor(() => expect(setPassword).toHaveBeenCalledWith("correct horse"));
+  expect(await screen.findByText("已设置")).toBeTruthy();
+});
+
+it("does not offer password editing from a stale preload API", async () => {
+  __resetAppSettingsForTests(JSON.stringify({ language: "zh" }));
+  vi.stubGlobal("ompStudioWebAccess", {
+    status: async () => ({
+      deviceId: "desktop",
+      addresses: [],
+      devices: [],
+      control: { version: "1" },
+      password: false,
+    }),
+    onControl: () => () => {},
+  });
+  renderAccess();
+  expect(await screen.findByText("重启桌面端后可用")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "设置密码" })).toBeNull();
+});
+
+it("turns a stale main-process rejection into an actionable message", async () => {
+  __resetAppSettingsForTests(JSON.stringify({ language: "zh" }));
+  vi.stubGlobal("ompStudioWebAccess", {
+    status: async () => ({
+      deviceId: "desktop",
+      addresses: [],
+      devices: [],
+      control: { version: "1" },
+      password: false,
+    }),
+    setPassword: async () => {
+      throw new Error(
+        "Error invoking remote method 'omp-studio:web-access': Error: Unknown Web access action",
+      );
+    },
+    onControl: () => () => {},
+  });
+  renderAccess();
+  fireEvent.click(await screen.findByRole("button", { name: "设置密码" }));
+  fireEvent.change(screen.getByLabelText("访问密码（至少 8 个字符）"), {
+    target: { value: "correct horse" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存密码" }));
+  expect(
+    await screen.findByText(/完全退出桌面端后重新启动/),
+  ).toBeTruthy();
 });

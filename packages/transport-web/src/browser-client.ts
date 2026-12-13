@@ -38,6 +38,24 @@ export class BrowserWebClientTransport implements ClientTransport {
     if (options.webSocketFactory) this.#wsFactory = options.webSocketFactory;
   }
   async pair(code: string, name?: string): Promise<void> { const r = await this.#fetch(this.#base+'/api/v1/pair',{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:JSON.stringify({code, name})}); if(!r.ok) throw new Error('pair_failed'); const b=await r.json() as {csrf?:string}; if(typeof b.csrf!=='string') throw new Error('pair_failed'); this.#csrf=b.csrf; }
+  /** Password login leaves the one-time pairing code unused. */
+  async login(password: string, name?: string): Promise<void> {
+    const response = await this.#fetch(this.#base + '/api/v1/login', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, name }) });
+    if (!response.ok) throw new Error(response.status === 429 ? 'rate_limited' : 'unauthenticated');
+    const body = await response.json() as { csrf?: string };
+    if (typeof body.csrf !== 'string') throw new Error('unauthenticated');
+    this.#csrf = body.csrf;
+  }
+  async loginOptions(): Promise<{ password: boolean }> {
+    try {
+      const response = await this.#fetch(this.#base + '/api/v1/login-options', { method: 'GET', credentials: 'include' });
+      if (!response.ok) return { password: false };
+      const body = await response.json() as { password?: unknown };
+      return { password: body.password === true };
+    } catch {
+      return { password: false };
+    }
+  }
   request(path: string, method = "GET", body?: unknown): Promise<unknown> { return this.req(path, method, body); }
   async restoreSession(): Promise<MobileBrowserSession> {
     const { csrf, ...session } = await this.req("/api/v1/session", "GET") as MobileBrowserSession & { csrf: string };

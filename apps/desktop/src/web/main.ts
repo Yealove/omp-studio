@@ -27,6 +27,7 @@ export async function runWebHost(argv: string[]) {
       ip: { type: "string" },
       force: { type: "boolean" },
       name: { type: "string" },
+      clear: { type: "boolean" },
       artifact: { type: "string" },
       keys: { type: "string" },
     },
@@ -64,7 +65,7 @@ export async function runWebHost(argv: string[]) {
       };
   if (mode === "help") {
     console.log(
-      "OMP Studio Web\nstart [--renderer <dist>] [--ip <LAN address>]\nstatus | pair | devices | revoke <id> | rename <id> --name <name>\nlisten --ip <LAN address> | certificate <file> | project <absolute path>\nstop [--force]\n局域网访问需要信任导出的 CA 证书。Trust the exported CA certificate for LAN access.",
+      "OMP Studio Web\nstart [--renderer <dist>] [--ip <LAN address>]\nstatus | pair | password [--clear] | devices | revoke <id> | rename <id> --name <name>\nlisten --ip <LAN address> | certificate <file> | project <absolute path>\nstop [--force]\n密码从标准输入读取；密码登录与一次性配对码并存。Pass the password on stdin; password sign-in coexists with one-time pairing codes.\n局域网访问需要信任导出的 CA 证书。Trust the exported CA certificate for LAN access.",
     );
     return;
   }
@@ -111,6 +112,21 @@ export async function runWebHost(argv: string[]) {
           "web.pair",
         );
         result = { url: value.url, expiresAt: value.expiresAt };
+        break;
+      }
+      case "password": {
+        let password: string | null = null;
+        if (!values.clear) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of process.stdin)
+            chunks.push(Buffer.from(chunk));
+          password = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+          if (!password)
+            throw new Error(
+              "Pass the new password on stdin, or use --clear",
+            );
+        }
+        result = await client.call("web.password.set", { password });
         break;
       }
       case "devices":

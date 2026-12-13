@@ -14,16 +14,25 @@ import { HostControl, isViewCommand } from "./control.js";
 import { SharedTerminals } from "./terminals.js";
 import { startWebServer, lanAddresses } from "./server.js";
 import type { WebStatus } from "./shared.js";
+import type { WebRemoteBridge } from "./shared.js";
+import type { SharedRemoteTerminals } from "./terminals.js";
+import type { RemoteServiceEvent } from "../remote/shared.js";
+import type { RemoteService } from "../remote/service.js";
+import type { TerminalSessionInfo } from "../terminal-shared.js";
 import { HostArtifactUploads } from "./artifacts.js";
 import { activeArtifactLibrary } from "../artifact-library.js";
 import type { RemotePeer } from "../remote/wire.js";
 import { TransientMemoryCredentials } from "../memory-credentials.js";
 import { desktopConversationViews } from "../desktop-performance.js";
 import { readListenerConfig } from "./host-mode.js";
+import { WebPasswordStore } from "./password.js";
 
 export type SharedHostDesktopHooks = Pick<ProductionHostOptions,
   "pickDirectory" | "openUrl" | "revealDirectory" | "systemFiles" | "onPtyInputWait" | "memoryCredentials"
->;
+> & {
+  /** Present only while the desktop app owns the remote manager. */
+  remote?: () => RemoteService | undefined;
+};
 
 export async function startSharedHost(
   options: ProductionHostOptions & {
@@ -43,6 +52,34 @@ export async function startSharedHost(
         new Error(desktopText("请打开桌面程序使用此系统操作", "Open the desktop app to use this system action")),
       );
     return desktop.request("host.call", { action, input });
+  };
+  const remoteListeners = new Set<(event: RemoteServiceEvent) => void>();
+  const remote: WebRemoteBridge = {
+    invoke(action, input) {
+      if (!desktop)
+        return Promise.reject(
+          new Error(
+            desktopText(
+              "远程工作位置需要桌面端运行",
+              "Remote execution targets require the desktop app",
+            ),
+          ),
+        );
+      return desktop.request(
+        "host.call",
+        {
+          action: "remote.call",
+          input: { action, input },
+        },
+        30 * 60_000,
+      );
+    },
+    subscribe(listener) {
+      remoteListeners.add(listener);
+      return () => {
+        remoteListeners.delete(listener);
+      };
+    },
   };
   const desktopHooks: SharedHostDesktopHooks = options.desktopHooks ?? {
     onPtyInputWait: wait => { if (desktop) void desktopCall("ptyInputWait", wait).catch(() => {}); },
@@ -65,10 +102,31 @@ export async function startSharedHost(
     },
   });
   const composition = await factory.create();
-  const terminals = new SharedTerminals((id) =>
-    factory.resolveWorkspaceCwd(id),
+  const forwardedTerminals: SharedRemoteTerminals = {
+    create: (owner, request) =>
+      remote.invoke("terminal.create", {
+        owner,
+        request,
+      }) as Promise<TerminalSessionInfo>,
+    write: (owner, request) =>
+      remote.invoke("terminal.write", { owner, request }),
+    resize: (owner, request) =>
+      remote.invoke("terminal.resize", { owner, request }),
+    dispose: (owner, request) =>
+      remote.invoke("terminal.dispose", { owner, request }),
+    disposeAll: () => remote.invoke("terminal.disposeAll"),
+  };
+  const terminals = new SharedTerminals(
+    (id) => factory.resolveWorkspaceCwd(id),
+    undefined,
+    forwardedTerminals,
   );
+  const offRemoteEvents = remote.subscribe((event) => {
+    if (event.kind === "terminal") terminals.remoteEvent(event);
+  });
   const stateDirectory = desktopPaths().stateRoot;
+  const password = new WebPasswordStore(join(stateDirectory, "web", "password.json"));
+  await password.load();
   const common = {
     host: composition.transport,
     ...(composition.openView
@@ -76,6 +134,8 @@ export async function startSharedHost(
       : {}),
     control,
     terminals,
+    remote,
+    password,
     stateDirectory,
     rendererDirectory: options.rendererDirectory,
   };
@@ -109,6 +169,7 @@ export async function startSharedHost(
     addresses: lanAddresses(),
     devices: [...local.adapter.devices(), ...(lan?.adapter.devices() ?? [])],
     control: control.state,
+    password: password.configured,
   });
   let closing: Promise<void> | undefined;
   let stopping = false;
@@ -121,6 +182,14 @@ export async function startSharedHost(
     const uploads = new HostArtifactUploads(
       join(stateDirectory, "web", "uploads"),
     );
+    const offRemoteBridge = peer.onEvent((event) => {
+      const value = event as {
+        kind?: unknown;
+        event?: RemoteServiceEvent;
+      };
+      if (value.kind !== "remote.bridge" || value.event === undefined) return;
+      for (const listener of remoteListeners) listener(value.event);
+    });
     const id = randomUUID();
     let disconnected = false;
     const contexts = new Map<string, ClientTransport>();
@@ -142,6 +211,7 @@ export async function startSharedHost(
       void uploads.close();
       offControl();
       offTerminal();
+      offRemoteBridge();
       control.release(id);
       for (const off of subscriptions.values()) off();
       for (const context of contexts.values()) void context.close();
@@ -260,6 +330,21 @@ export async function startSharedHost(
           return terminals.record("status", input);
         case "web.pair":
           return (lan ?? local).pair();
+        case "web.password.set": {
+          if (
+            !input ||
+            !("password" in input) ||
+            (input.password !== null && typeof input.password !== "string")
+          )
+            throw new Error("Invalid Web access password request");
+          const value = input.password;
+          await password.set(value === null ? null : value);
+          await Promise.all([
+            local.revokePasswordSessions(),
+            lan?.revokePasswordSessions() ?? Promise.resolve(),
+          ]);
+          return status();
+        }
         case "web.revoke":
           await local.adapter.revokeDevice(input.id);
           await lan?.adapter.revokeDevice(input.id);
@@ -386,6 +471,7 @@ export async function startSharedHost(
   function close(): Promise<void> {
     stopping = true;
     closing ??= (async () => {
+      offRemoteEvents();
       await lan?.close();
       await local.close();
       await terminals.close();

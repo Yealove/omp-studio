@@ -41,7 +41,7 @@
     "preview": "node scripts/preview.mjs",
     "models:catalog:generate": "node scripts/model-catalog.mjs",
     "models:catalog:check": "node scripts/model-catalog.mjs --check",
-    "build": "npm run build:packages && npm run build -w @omp-studio/renderer && npm run build -w @omp-studio/desktop && node scripts/bundle-remote-host.mjs && node scripts/bundle-web-host.mjs",
+    "build": "npm run build:packages && npm run build -w @omp-studio/renderer && npm run build -w @omp-studio/desktop && node -e \"import('./scripts/preload-bundle.mjs').then(m => m.bundlePreload())\" && node scripts/bundle-remote-host.mjs && node scripts/bundle-web-host.mjs",
     "web": "node apps/desktop/dist/web-host/host.mjs",
     "build:remote": "npm run build:packages && npm run build -w @omp-studio/desktop && node scripts/bundle-remote-host.mjs",
     "build:release-tools": "npm run build:packages && npm run build -w @omp-studio/desktop",

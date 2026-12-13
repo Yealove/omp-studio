@@ -1,4 +1,11 @@
 import type { ControlState } from "./control.js";
+import type { RemoteServiceEvent } from "../remote/shared.js";
+
+/** Desktop-backed remote execution targets forwarded to browser clients. */
+export interface WebRemoteBridge {
+  invoke(action: string, input?: unknown): Promise<unknown>;
+  subscribe(listener: (event: RemoteServiceEvent) => void): () => void;
+}
 
 export interface WebDevice {
   id: string;
@@ -15,12 +22,16 @@ export interface WebStatus {
   addresses: string[];
   devices: WebDevice[];
   control: ControlState;
+  /** Whether a persistent access password is configured on the Host. */
+  password?: boolean;
 }
 
 export interface WebAccessApi {
   status(): Promise<WebStatus>;
   takeControl(): Promise<ControlState>;
   pair(): Promise<{ url: string; expiresAt: number; qr: string }>;
+  /** Missing on desktop builds whose sandboxed preload predates the password setting. */
+  setPassword?(password: string | null): Promise<void>;
   revoke(id: string): Promise<void>;
   rename(id: string, name: string): Promise<void>;
   listen(ip?: string): Promise<WebStatus>;

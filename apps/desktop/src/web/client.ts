@@ -16,6 +16,7 @@ import type {
 import type { DesktopHostComposition } from "../types.js";
 import type { RemotePeer } from "../remote/wire.js";
 import {
+  desktopText,
   getDesktopLanguage,
   onDesktopLanguageChange,
 } from "../desktop-language-shared.js";
@@ -25,6 +26,7 @@ import { connectLocalChannel, type HostCall } from "./local-channel.js";
 import type { ControlState } from "./control.js";
 import { resolveDesktopHostMode } from "./host-mode.js";
 import type { startSharedHost, SharedHostDesktopHooks } from "./daemon.js";
+import type { RemoteService } from "../remote/service.js";
 import type { MemoryCredentialEntry } from "../memory-credentials.js";
 import { AuthorityAlreadyOwnedError } from "@omp-studio/platform-win32";
 
@@ -246,6 +248,7 @@ export class SharedHostConnection {
 
 export interface SharedDesktopHostFactory extends ProductionDesktopHostFactory {
   connection(): Promise<SharedHostConnection>;
+  attachRemote(): void;
   stopForRuntimeRecovery(): Promise<void>;
   syncMemoryCredentials(read: () => Promise<MemoryCredentialEntry[]>): Promise<void>;
 }
@@ -291,6 +294,7 @@ export function createSharedDesktopHostFactory(
     runtimeStatus: "ready" | "read-only";
   } = { busy: false, runtimeStatus: "read-only" };
   let timer: ReturnType<typeof setInterval> | undefined;
+  let attachRemoteNow: (() => void) | undefined;
   const connection = () =>
     (connecting ??= (async () => {
       // Window services and the Host composition share this startup barrier.
@@ -298,11 +302,44 @@ export function createSharedDesktopHostFactory(
       await loginEnvironment;
       await releasing;
       const result = await connectDesktopHost(launch, hooks);
+      let offRemote: (() => void) | undefined;
+      const attachRemote = () => {
+        if (offRemote) return;
+        const service = hooks.remote?.();
+        if (!service) return;
+        offRemote = service.subscribe((event) => {
+          try {
+            result.peer.publish({ kind: "remote.bridge", event });
+          } catch {
+            // The Host closed between the manager event and this publish.
+          }
+        });
+      };
+      attachRemote();
+      attachRemoteNow = attachRemote;
       result.peer.handle(async (method, raw) => {
         const call = raw as HostCall;
         if (method !== "host.call")
           throw new Error("Unsupported desktop callback");
         switch (call.action) {
+          case "remote.call": {
+            attachRemote();
+            const service = hooks.remote?.();
+            if (!service)
+              throw new Error(
+                desktopText(
+                  "远程工作位置需要桌面端运行",
+                  "Remote execution targets require the desktop app",
+                ),
+              );
+            const input = call.input as {
+              action?: unknown;
+              input?: unknown;
+            };
+            if (typeof input?.action !== "string")
+              throw new Error("Invalid remote operation");
+            return service.invoke(input.action, input.input);
+          }
           case "ptyInputWait":
             return hooks.onPtyInputWait?.(call.input);
           case "pickDirectory":
@@ -338,6 +375,9 @@ export function createSharedDesktopHostFactory(
         clearInterval(timer);
         timer = undefined;
         offLanguage?.();
+        offRemote?.();
+        offRemote = undefined;
+        attachRemoteNow = undefined;
         connecting = undefined;
         if (result.inProcessHost) {
           const pending = result.close()
@@ -385,6 +425,7 @@ export function createSharedDesktopHostFactory(
   return {
     log,
     connection,
+    attachRemote: () => attachRemoteNow?.(),
     stopForRuntimeRecovery: () => stop(),
     async syncMemoryCredentials(read) {
       const client = await connection();

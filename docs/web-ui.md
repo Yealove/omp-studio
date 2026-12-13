@@ -19,6 +19,8 @@ npm run web -- pair
 
 配对码有效期为 60 秒。打开命令输出的链接，在页面确认授权范围后点击配对。设备授权保存在浏览器的 HttpOnly Cookie 中，可跨刷新和 Host 重启恢复，有效期上限为 400 天。清除浏览器站点数据后需重新配对。
 
+也可以在 **设置 → 常规 → Web 访问** 设置一个长期访问密码；浏览器登录页随后提供「密码登录」，无需生成配对码。密码只保存 scrypt 哈希，并按来源限制失败尝试；修改或清除密码会断开会话中由密码登录的设备，配对码登录的设备不受影响。无桌面环境可在主机执行 `omp-studio-web password`（从标准输入读取）或 `omp-studio-web password --clear`。
+
 ### 局域网和设备管理
 
 在 **设置 → 常规与通知 → Web 访问** 中点击 **管理 Web 访问**，选择主机的局域网地址，导出 CA 证书。通过可信方式将证书传到自己的设备，核对界面中的 SHA-256 指纹，在系统或浏览器中安装并信任。之后使用界面生成的 HTTPS 配对链接。
@@ -31,6 +33,7 @@ npm run web -- pair
 ./omp-studio-web listen --ip 192.168.1.20
 ./omp-studio-web certificate OMP-Studio-CA.cer
 ./omp-studio-web pair
+./omp-studio-web password
 ./omp-studio-web devices
 ./omp-studio-web revoke <device-id>
 ```
@@ -47,7 +50,7 @@ npm run web -- pair
 
 终端在 Host 的系统账户下运行，具有该账户的文件和进程权限。关闭页面保留 Shell，终端中的关闭操作结束 Shell。换设备后可附加到原终端，回放保存最近约 3 MiB 的文本，超出时显示提示。Host 退出或机器重启后需重新创建 Shell。
 
-桌面上的原生窗口、文件管理器和图形接管使用桌面服务。Web 首版操作 Host 本机项目。已有“手机访问”仍使用其单项目、8 小时授权，完整工作台需要单独配对。
+桌面上的原生窗口、文件管理器和图形接管使用桌面服务。桌面端运行时，Web 工作台可以通过桌面端转发已建立的 SSH / WSL / 容器工作位置，使用其中的项目、会话、文件和远程终端；桌面端未运行时只显示 Host 本机项目。已有“手机访问”仍使用其单项目、8 小时授权，完整工作台需要单独配对。
 
 服务面板支持直接启动和管理服务，已保存的加密服务配置仍由桌面程序管理。Hindsight 的桌面加密令牌会同步到正在运行的 Host 内存，独立重启 Host 后需要重新打开桌面同步。无桌面环境可在启动 Host 前配置原生 `HINDSIGHT_API_URL` 和 `HINDSIGHT_API_TOKEN` 环境变量。模型账户、Provider 和原生 Runtime 配置继续使用 Host 的原有存储。
 
@@ -75,7 +78,9 @@ Download and extract the matching `omp-studio-remote-<version>-<platform>` relea
 
 For source development, run `npm ci`, `npm run omp:overlay:apply`, and `npm run build`, followed by `npm run web -- start --renderer apps/renderer/dist` and `npm run web -- pair`.
 
-For LAN access, open **Settings → General and notifications → Web access → Manage Web access**, select a local network address, and export the CA certificate. Transfer it through a trusted channel, verify its SHA-256 fingerprint, and trust it on the other device. Open the HTTPS pairing link to authorize that browser. The CLI equivalents are `listen --ip <address>`, `certificate <output.cer>` and `pair`. Run `listen` without an IP to disable LAN access. An address change requires exporting and trusting the updated certificate.
+You can also set a persistent access password in **Settings → General → Web access**. The browser login page then offers **Password** instead of a one-time pairing code. Only an scrypt hash is stored; failed attempts are rate-limited per source. Changing or clearing the password signs out devices that signed in with it, while code-paired devices stay authorized. Without the desktop, run `omp-studio-web password` (reads the password from stdin) or `omp-studio-web password --clear` on the Host.
+
+For LAN access, open **Settings → General and notifications → Web access → Manage Web access**, select a local network address, and export the CA certificate. Transfer it through a trusted channel, verify its SHA-256 fingerprint, and trust it on the other device. Open the HTTPS pairing link to authorize that browser. The CLI equivalents are `listen --ip <address>`, `certificate <output.cer>`, `pair` and `password [--clear]`. Run `listen` without an IP to disable LAN access. An address change requires exporting and trusting the updated certificate.
 
 **Show Web control bar** is off by default. When enabled, the bar docks below the workbench with its own space, keeping approvals and message input accessible. Drag the left handle or the status text to move it freely within the window; its position is saved on this device and kept in view when the window shrinks. Use the bar’s dock button or **Dock at bottom** in Settings to restore the docked layout. The handle also supports arrow keys to move (Shift for larger steps) and Home to dock. Its close button hides the bar; device management and takeover remain available in Settings.
 
@@ -85,7 +90,7 @@ Control belongs to the paired browser device. Tabs in the same browser profile s
 
 Opening a project in the browser asks for its absolute path **on the Host machine**. The CLI also supports `project <absolute-path>`. Configure models through the existing model settings. Credentials and model requests are handled by the Host. For supported OAuth providers, use the **Complete sign-in** link produced by the existing login flow.
 
-Terminals run as the Host's system account with that account's filesystem and process permissions. Closing a page retains the Shell. Closing the terminal ends it. Another device can attach to the same terminal with a replay of approximately 3 MiB of recent text. Truncated replay is indicated. Host or machine restart requires creating a new Shell. Browser workspaces use this Host's local projects. Desktop native views and graphical control use desktop services. The existing mobile-only access retains its separate project scope and eight-hour authorization.
+Terminals run as the Host's system account with that account's filesystem and process permissions. Closing a page retains the Shell. Closing the terminal ends it. Another device can attach to the same terminal with a replay of approximately 3 MiB of recent text. Truncated replay is indicated. Host or machine restart requires creating a new Shell. While the desktop app is running, the Web workbench can use the desktop's existing SSH / WSL / container targets through it, including their projects, conversations, files and remote terminals; without the desktop only this Host's local projects are available. Desktop native views and graphical control use desktop services. The existing mobile-only access retains its separate project scope and eight-hour authorization.
 
 The Services panel can start and manage services directly. Saved encrypted service definitions are managed by the desktop app. Desktop-encrypted Hindsight credentials are synchronized into the running Host's memory. After restarting a standalone Host, open the desktop app to synchronize them again, or configure the native `HINDSIGHT_API_URL` and `HINDSIGHT_API_TOKEN` environment variables before starting the Host. Model accounts, providers and native Runtime configuration use the Host's existing storage.
 

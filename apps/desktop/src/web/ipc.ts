@@ -40,6 +40,16 @@ export function registerWebAccessIpc(options: {
           };
         case "pair":
           return connection.call("web.pair");
+        case "password":
+          if (
+            !input ||
+            !("password" in input) ||
+            (input.password !== null && typeof input.password !== "string")
+          )
+            throw new Error("Invalid Web access password request");
+          return connection.call("web.password.set", {
+            password: input.password,
+          });
         case "revoke":
           return connection.call("web.revoke", input);
         case "rename":

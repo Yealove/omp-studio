@@ -185,7 +185,7 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
   const advancedSummary = [networkLabels[networkMode], installRoot.trim() ? (zh ? "自定义目录" : "Custom directory") : "", localProxyUrl.trim() ? (zh ? "上游代理" : "Upstream proxy") : ""].filter(Boolean).join(" · ");
 
   return <span className="execution-picker">
-    <button ref={button} type="button" className="ctx-item ctx-project-switch" aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => { onOpen?.(); if (!open) { target.refreshWsl(); target.refreshContainers(); } setOpen(value => !value); setError(""); }}>
+    <button ref={button} type="button" className="ctx-item ctx-project-switch" aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => { onOpen?.(); if (!open) { target.refreshWsl(); target.refreshContainers(); void target.refresh().catch(() => {}); } setOpen(value => !value); setError(""); }}>
       {busy ? <span className="spinner" /> : <Icon name={isWsl ? "layers" : isContainer ? "package" : "terminal"} extra="sm" />}
       <span>{label}</span>
       {!preview && target.id && status?.state !== "connected" ? <span className={remoteConnectionPending(status) ? "remote-pending" : "remote-offline"}>{remoteStatusLabel(status, zh)}</span> : null}

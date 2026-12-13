@@ -168,3 +168,51 @@ test('a WebSocket reconnect to a closed context is refused without throwing from
   const result = adapter.authenticateWebSocket({ url: '/api/v1/events?contextId=closed-context', headers: { origin: 'http://localhost', cookie } });
   assert.equal(result, undefined);
 });
+
+test('password login coexists with pairing and revokes only password sessions', async (t) => {
+  const origin = 'http://localhost';
+  const adapter = new LoopbackWebAdapter({
+    host: host(), origins: [origin],
+    password: { configured: () => true, verify: async (value) => value === 'correct horse' },
+  });
+  const server = createLoopbackHttpServer(adapter);
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const post = (path, body) => fetch(`${url}${path}`, {
+    method: 'POST', headers: { Origin: origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.deepEqual(await (await fetch(`${url}/api/v1/login-options`, { headers: { Origin: origin } })).json(), { password: true });
+  assert.equal((await post('/api/v1/login', { password: 'wrong' })).status, 401);
+  const ok = await post('/api/v1/login', { password: 'correct horse', name: 'Laptop' });
+  assert.equal(ok.status, 200);
+  const cookie = ok.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(`${url}/api/v1/session`, { headers: { Origin: origin, Cookie: cookie } })).status, 200);
+  const paired = await post('/api/v1/pair', { code: adapter.pairingCode });
+  assert.equal(paired.status, 200);
+  await adapter.revokePasswordSessions();
+  assert.equal((await fetch(`${url}/api/v1/session`, { headers: { Origin: origin, Cookie: cookie } })).status, 401);
+  const pairedCookie = paired.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(`${url}/api/v1/session`, { headers: { Origin: origin, Cookie: pairedCookie } })).status, 200);
+});
+
+test('password verification failures can return a rate-limit response', async (t) => {
+  const origin = 'http://localhost';
+  const adapter = new LoopbackWebAdapter({
+    host: host(), origins: [origin],
+    password: {
+      configured: () => true,
+      verify: async () => {
+        throw Object.assign(new Error('slow down'), { code: 'rate_limited', retryAfterMs: 2000 });
+      },
+    },
+  });
+  const server = createLoopbackHttpServer(adapter);
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/login`, {
+    method: 'POST', headers: { Origin: origin, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'x' }),
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '2');
+});

@@ -50,6 +50,33 @@
   gap: 22px;
   padding-top: 4px;
 }
+.web-auth-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-6);
+  background: var(--surface-2);
+}
+.web-auth-tabs button {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: var(--r-4);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.web-auth-tabs button.is-active {
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.web-auth-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .web-pair label {
   display: grid;
   gap: 10px;
@@ -443,6 +470,49 @@
   margin: 20px 0;
   width: 100%;
 }
+/* Access password: a compact single-field dialog. The field is readable,
+   not masked, and keeps its border unchanged while focused. */
+.web-password-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+.web-password-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--text-3);
+  font-size: var(--fs-11);
+  white-space: nowrap;
+}
+.web-password-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.web-password-state.is-on { color: var(--text-2); }
+.web-password-state.is-on::before { background: var(--green); }
+.web-password-dialog { width: min(420px, 100%); }
+.web-password-dialog label {
+  display: block;
+  margin-top: var(--sp-16);
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.web-password-dialog .input {
+  width: 100%;
+  margin-top: var(--sp-8);
+}
+.web-password-dialog .web-password-input:focus,
+.web-password-dialog .web-password-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--border-strong);
+}
 .web-pair-code {
   display: flex;
   align-items: center;
@@ -461,13 +531,27 @@
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
-.web-device-row input {
+.web-device-name {
   min-width: 0;
   flex: 1;
-  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-device-name-input {
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-6);
+  background: var(--surface);
   color: var(--text);
-  border: 0;
-  padding: 6px 0;
+  font: inherit;
+}
+.web-device-name-input:focus {
+  outline: none;
+  box-shadow: none;
 }
 .web-device-row time {
   color: var(--text-muted);

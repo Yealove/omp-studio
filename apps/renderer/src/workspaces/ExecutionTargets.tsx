@@ -87,7 +87,13 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   const { preview } = usePreviewMode();
   const [wslInventory, setWslInventory] = useState<WslInventory>();
   const wslSequence = useRef(0);
-  const discover = !preview && PLATFORM === "win32" ? api?.wslDistributions : undefined;
+  /* The browser's platform is not the Host's: a Web client on macOS can still
+     reach a Windows Host's WSL distributions. In Web mode the Host answers
+     `available: false` where WSL does not exist. */
+  const discover =
+    !preview && (PLATFORM === "win32" || globalThis.OMP_STUDIO_WEB_ENTRY === true)
+      ? api?.wslDistributions
+      : undefined;
   const refreshWsl = useCallback(() => {
     if (!discover) return;
     const sequence = ++wslSequence.current;
@@ -212,7 +218,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
     const sequence = ++refreshSequence.current;
     let next: RemoteInventory;
     try { next = await api.list(); }
-    catch (error) { if (mounted.current && sequence === refreshSequence.current) setInventoryError(error instanceof Error ? error.message : text("无法读取工作位置", "Unable to read execution targets")); throw error; }
+    catch (error) { if (mounted.current && sequence === refreshSequence.current) { setInventoryError(error instanceof Error ? error.message : text("无法读取工作位置", "Unable to read execution targets")); setReady(true); } throw error; }
     if (!mounted.current || sequence !== refreshSequence.current) return;
     adoptInventory(next);
     if (!initialized.current) {

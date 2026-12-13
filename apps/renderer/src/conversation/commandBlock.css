@@ -16,6 +16,10 @@
   position: absolute;
   top: 7px;
   right: 7px;
+  /* The <pre> below declares paint containment, which makes it paint (and hit-test)
+     above this absolutely positioned sibling. Keep the actions in a higher layer or
+     every click lands on the code. */
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 2px;

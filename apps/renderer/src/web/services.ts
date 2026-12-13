@@ -1,4 +1,6 @@
 import type { BrowserWebClientTransport } from "@omp-studio/transport-web/browser";
+import type { ClientEvent } from "@omp-studio/client-contract";
+import type { RemoteApi } from "../../../desktop/src/remote/shared";
 import type { WebDevice, WebStatus } from "../../../desktop/src/web/shared";
 import type { ControlState } from "../../../desktop/src/web/control";
 import type { SharedTerminal } from "../../../desktop/src/web/terminals";
@@ -23,6 +25,17 @@ export async function installBrowserServices(
   const dataListeners = new Set<(event: TerminalDataEvent) => void>();
   const exitListeners = new Set<(event: TerminalExitEvent) => void>();
   const sessionListeners = new Set<(rows: SharedTerminal[]) => void>();
+  const remoteEventListeners = new Set<
+    (event: {
+      id: string;
+      generation: number;
+      contextId?: string;
+      event: ClientEvent;
+    }) => void
+  >();
+  const remoteChangedListeners = new Set<() => void>();
+  const remoteCall = <T>(action: string, input?: unknown): Promise<T> =>
+    request<T>("remote", { action, input });
   let rows: SharedTerminal[] = [];
   let ready: () => void = () => {};
   const terminalsReady = new Promise<void>((resolve) => {
@@ -85,6 +98,19 @@ export async function installBrowserServices(
         if (row) row.status = "ended";
         exitListeners.forEach((listener) => listener(event));
       }
+      if (event.kind === "remote.event") {
+        const value = {
+          id: event.id,
+          generation: event.generation,
+          ...(event.contextId === undefined
+            ? {}
+            : { contextId: event.contextId }),
+          event: event.event,
+        };
+        remoteEventListeners.forEach((listener) => listener(value));
+      }
+      if (event.kind === "remote.changed")
+        remoteChangedListeners.forEach((listener) => listener());
       if (event.kind === "terminal.snapshot") {
         rows = event.rows;
         ready();
@@ -103,19 +129,32 @@ export async function installBrowserServices(
     };
   };
   globalThis.ompStudioWebAccess = {
-    status: async () =>
-      ({
+    status: async () => {
+      const control = await request<ControlState & { password?: boolean }>(
+        "control",
+      );
+      return {
         origin: location.origin,
         devices: await request<WebDevice[]>("devices"),
-        control: await request("control"),
+        control,
+        password: control.password === true,
         addresses: [],
         deviceId: state.deviceId,
-      }) as WebStatus,
+      } as WebStatus;
+    },
     takeControl: async () => {
-      const control = await request<ControlState>("control", {});
+      const control = await request<ControlState & { password?: boolean }>(
+        "control",
+        {},
+      );
       globalThis.ompWebControlVersion = control.version;
       updateControlState(control, state.deviceId);
       return control;
+    },
+    setPassword: async () => {
+      throw new Error(
+        "Set the Web access password in the desktop app",
+      );
     },
     pair: async () => {
       throw new Error("Generate pairing codes on the Host");
@@ -146,6 +185,48 @@ export async function installBrowserServices(
     onData: (listener) => subscribe(dataListeners, listener),
     onExit: (listener) => subscribe(exitListeners, listener),
   };
+  const remoteApi: RemoteApi = {
+    wslDistributions: () => remoteCall("wsl.distributions"),
+    ensureWsl: (distro) => remoteCall("wsl.ensure", { distro }),
+    containers: () => remoteCall("containers"),
+    ensureContainer: (id) => remoteCall("container.ensure", { id }),
+    list: () => remoteCall("list"),
+    save: (profile) => remoteCall("save", { profile }),
+    remove: (id) => remoteCall("remove", { id }),
+    connect: (id, credentials) =>
+      remoteCall("connect", { id, credentials }),
+    approveDeployment: (id) => remoteCall("approve", { id }),
+    retryNetwork: (id) => remoteCall("retryNetwork", { id }),
+    installRuntime: (id) => remoteCall("installRuntime", { id }),
+    disconnect: (id) => remoteCall("disconnect", { id }),
+    select: (id) => remoteCall("select", { id }),
+    openContext: (id, scope) =>
+      remoteCall("context.open", { id, scope }),
+    closeContext: (id, contextId) =>
+      remoteCall("context.close", { id, contextId }),
+    bootstrap: (id, contextId) =>
+      remoteCall("bootstrap", { id, contextId }),
+    query: (id, request, contextId) =>
+      remoteCall("query", { id, request, contextId }),
+    command: async (id, request, contextId) => {
+      const result = await remoteCall<
+        | { ok: true; accepted: unknown }
+        | { ok: false; error: { code: string; message: string } }
+      >("command", { id, request, contextId });
+      if (!result.ok) throw result.error;
+      return result.accepted as never;
+    },
+    directories: (id, path) => remoteCall("directories", { id, path }),
+    register: (id, path) => remoteCall("register", { id, path }),
+    onEvent: (listener) => subscribe(remoteEventListeners, listener),
+    onChanged: (listener) => {
+      remoteChangedListeners.add(listener);
+      return () => {
+        remoteChangedListeners.delete(listener);
+      };
+    },
+  };
+  globalThis.ompStudioRemote = remoteApi;
   const browserChrome: Partial<NonNullable<typeof globalThis.ompStudioChrome>> =
     {
       setLanguage: async (locale) => {

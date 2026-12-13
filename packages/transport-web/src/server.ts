@@ -31,6 +31,11 @@ export interface WebAdapterOptions {
   beforeCommand?: (request: IncomingMessage, command: ClientCommandRequest) => void;
   onRevoked?: (deviceId: string) => void;
   onPaired?: () => Promise<void>;
+  /** Optional persistent password login; pairing codes remain available. */
+  password?: {
+    configured(): boolean;
+    verify(password: string, source?: string): Promise<boolean>;
+  };
 }
 
 export interface RememberedWebSession {
@@ -40,6 +45,8 @@ export interface RememberedWebSession {
   createdAt: number;
   lastSeenAt: number;
   expiresAt: number;
+  /** Missing in files written before password login existed. */
+  auth?: "code" | "password";
 }
 
 interface Session {
@@ -141,6 +148,57 @@ export class LoopbackWebAdapter {
     this.#pairing.used = true;
     await Promise.all([...this.#sessions].map(([id, session]) => this.revoke(id, session)));
   }
+  /** Password changes invalidate only sessions created by password login. */
+  async revokePasswordSessions(): Promise<void> {
+    for (const [id, session] of [...this.#sessions])
+      if (session.device.auth === "password") await this.revoke(id, session);
+  }
+  private async signIn(
+    res: ServerResponse,
+    rawBody: unknown,
+    auth: "code" | "password",
+  ): Promise<void> {
+    if (this.#options.mobile) {
+      for (const [id, session] of this.#sessions) void this.revoke(id, session);
+    }
+    const sid = token(32);
+    const name =
+      rawBody &&
+      typeof rawBody === "object" &&
+      "name" in rawBody &&
+      typeof rawBody.name === "string"
+        ? rawBody.name.slice(0, 100)
+        : "Browser";
+    const device: RememberedWebSession = {
+      tokenHash: hash(sid),
+      id: randomUUID(),
+      name,
+      createdAt: this.now(),
+      lastSeenAt: this.now(),
+      expiresAt: this.now() + this.#options.sessionTtlMs,
+      auth,
+    };
+    const session = this.newSession(device);
+    this.#sessions.set(hash(sid), session);
+    await this.prepareView(session);
+    if (this.#options.mobile) {
+      session.expiry = setTimeout(
+        () => void this.revoke(hash(sid), session),
+        this.#options.sessionTtlMs,
+      );
+      session.expiry.unref();
+    }
+    await this.persist();
+    await this.#options.onPaired?.();
+    json(
+      res,
+      200,
+      { csrf: session.csrf, expiresAt: session.expiresAt },
+      {
+        "set-cookie": `${this.#options.cookieName ?? "studio_session"}=${encodeURIComponent(sid)}; HttpOnly; SameSite=Strict; Path=/${this.#options.saveSessions ? `; Max-Age=${Math.floor(this.#options.sessionTtlMs / 1000)}` : ""}${this.#options.mobile || this.#options.secure ? "; Secure" : ""}`,
+      },
+    );
+  }
   private now(): number { return (this.#options.now ?? Date.now)(); }
   private async closeContext(session: Session, id: string): Promise<void> {
     const context = session.contexts.get(id);
@@ -201,21 +259,20 @@ export class LoopbackWebAdapter {
         const b = await this.body(req); const code = b !== null && typeof b === "object" && "code" in b ? String((b as { code?: unknown }).code ?? "") : "";
         if (this.#pairing.used || this.#pairing.expiresAt <= this.now() || code.length !== this.#pairing.code.length || !timingSafeEqual(Buffer.from(code), Buffer.from(this.#pairing.code))) return json(res, 401, { error: "unauthenticated" });
         this.#pairing.used = true;
-        if (this.#options.mobile) {
-          for (const [id, session] of this.#sessions) void this.revoke(id, session);
-        }
-        const sid = token(32);
-        const name = b && typeof b === "object" && "name" in b && typeof b.name === "string" ? b.name.slice(0, 100) : "Browser";
-        const s = this.newSession({ tokenHash: hash(sid), id: randomUUID(), name, createdAt: this.now(), lastSeenAt: this.now(), expiresAt: this.now() + this.#options.sessionTtlMs });
-        this.#sessions.set(hash(sid), s);
-        await this.prepareView(s);
-        if (this.#options.mobile) {
-          s.expiry = setTimeout(() => void this.revoke(hash(sid), s), this.#options.sessionTtlMs);
-          s.expiry.unref();
-        }
-        await this.persist();
-        await this.#options.onPaired?.();
-        return json(res, 200, { csrf: s.csrf, expiresAt: s.expiresAt }, { "set-cookie": `${this.#options.cookieName ?? "studio_session"}=${encodeURIComponent(sid)}; HttpOnly; SameSite=Strict; Path=/${this.#options.saveSessions ? `; Max-Age=${Math.floor(this.#options.sessionTtlMs / 1000)}` : ""}${this.#options.mobile || this.#options.secure ? "; Secure" : ""}` });
+        return this.signIn(res, b, "code");
+      }
+      if (path === "/api/v1/login-options" && req.method === "GET") {
+        return json(res, 200, { password: this.#options.password?.configured() === true });
+      }
+      if (path === "/api/v1/login" && req.method === "POST") {
+        this.pruneSessions();
+        const gate = this.#options.password;
+        if (!gate || !gate.configured()) return json(res, 401, { error: "unauthenticated" });
+        const b = await this.body(req);
+        const password = b !== null && typeof b === "object" && "password" in b ? String((b as { password?: unknown }).password ?? "") : "";
+        const allowed = await gate.verify(password, req.socket.remoteAddress ?? "unknown");
+        if (!allowed) return json(res, 401, { error: "unauthenticated" });
+        return this.signIn(res, b, "password");
       }
       if (path === "/api/v1/session" && req.method === "GET") {
         const auth = this.auth(req);
@@ -265,6 +322,18 @@ export class LoopbackWebAdapter {
       return json(res,404,{error:"not_found"});
     } catch (e) {
       if (e instanceof Error && "code" in e && e.code === "control_required") return json(res, 409, { error: "control_required", message: e.message });
+      if (e instanceof Error && "code" in e && e.code === "rate_limited") {
+        const retryAfterMs =
+          "retryAfterMs" in e && typeof e.retryAfterMs === "number"
+            ? e.retryAfterMs
+            : 1000;
+        return json(
+          res,
+          429,
+          { error: "rate_limited", message: e.message },
+          { "retry-after": String(Math.ceil(retryAfterMs / 1000)) },
+        );
+      }
       return json(res,400,{error: e instanceof Error && e.message === "body_too_large" ? "body_too_large" : "bad_request"});
     }
   }

@@ -41,17 +41,22 @@ function WebEntry() {
   const [code, setCode] = useState(
     () => new URLSearchParams(location.hash.slice(1)).get("pair") ?? "",
   );
+  const [password, setPassword] = useState("");
+  const [passwordAvailable, setPasswordAvailable] = useState(false);
+  const [mode, setMode] = useState<"code" | "password" | undefined>();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [disconnected, setDisconnected] = useState(false);
 
-  async function connect(pair = false) {
+  async function connect(kind: "pairing" | "password" | undefined = undefined) {
     setBusy(true);
     setError("");
     try {
-      if (pair)
+      if (kind === "pairing")
         await transport.pair(code.trim(), name.trim() || navigator.platform);
+      if (kind === "password")
+        await transport.login(password, name.trim() || navigator.platform);
       await transport.restoreSession();
       history.replaceState(null, "", location.pathname);
       services.current?.dispose();
@@ -63,11 +68,19 @@ function WebEntry() {
       setClient(next);
       setDisconnected(false);
     } catch (cause) {
-      if (pair || client)
+      if (kind === "password" || client)
         setError(
-          zh
-            ? "连接失败。请检查配对码和主机状态后重试。"
-            : "Connection failed. Check the pairing code and Host, then try again.",
+          kind === "password"
+            ? cause instanceof Error && cause.message === "rate_limited"
+              ? zh
+                ? "尝试次数过多，请稍后重试。"
+                : "Too many attempts. Try again later."
+              : zh
+                ? "密码不正确，或主机暂时不可用。"
+                : "Incorrect password, or the Host is unavailable."
+            : zh
+              ? "连接失败。请检查配对码和主机状态后重试。"
+              : "Connection failed. Check the pairing code and Host, then try again.",
         );
     } finally {
       setBusy(false);
@@ -75,6 +88,21 @@ function WebEntry() {
   }
   useEffect(() => {
     void connect();
+    let alive = true;
+    void transport.loginOptions().then((options) => {
+      if (!alive) return;
+      setPasswordAvailable(options.password);
+      setMode(
+        new URLSearchParams(location.hash.slice(1)).get("pair")
+          ? "code"
+          : options.password
+            ? "password"
+            : "code",
+      );
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
   if (client)
     return (
@@ -136,7 +164,9 @@ function WebEntry() {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void connect(true);
+            void connect(
+              (mode ?? "code") === "password" ? "password" : "pairing",
+            );
           }}
         >
           <label>
@@ -148,17 +178,59 @@ function WebEntry() {
               autoComplete="off"
             />
           </label>
-          <label>
-            {zh ? "配对码" : "Pairing code"}
-            <input
-              autoFocus
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              autoComplete="one-time-code"
-              spellCheck={false}
-              required
-            />
-          </label>
+          {passwordAvailable && (
+            <div className="web-auth-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={(mode ?? "code") === "password"}
+                className={(mode ?? "code") === "password" ? "is-active" : ""}
+                onClick={() => {
+                  setMode("password");
+                  setError("");
+                }}
+              >
+                {zh ? "密码登录" : "Password"}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={(mode ?? "code") === "code"}
+                className={(mode ?? "code") === "code" ? "is-active" : ""}
+                onClick={() => {
+                  setMode("code");
+                  setError("");
+                }}
+              >
+                {zh ? "配对码" : "Pairing code"}
+              </button>
+            </div>
+          )}
+          {(mode ?? "code") === "password" ? (
+            <label>
+              {zh ? "访问密码" : "Access password"}
+              <input
+                autoFocus
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="current-password"
+                required
+              />
+            </label>
+          ) : (
+            <label>
+              {zh ? "配对码" : "Pairing code"}
+              <input
+                autoFocus
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                autoComplete="one-time-code"
+                spellCheck={false}
+                required
+              />
+            </label>
+          )}
           <p className="web-permission">
             {zh
               ? "此设备可以查看你的项目。接管后，可以修改文件、使用模型并以主机账户运行终端命令。"
@@ -168,20 +240,33 @@ function WebEntry() {
           <button
             className="web-primary"
             type="submit"
-            disabled={busy || !code.trim()}
+            disabled={
+              busy ||
+              ((mode ?? "code") === "password"
+                ? password.length === 0
+                : !code.trim())
+            }
           >
             {busy
               ? zh
                 ? "正在连接…"
                 : "Connecting…"
-              : zh
-                ? "配对并连接"
-                : "Pair and connect"}
+              : (mode ?? "code") === "password"
+                ? zh
+                  ? "用密码连接"
+                  : "Sign in"
+                : zh
+                  ? "配对并连接"
+                  : "Pair and connect"}
           </button>
           <p className="web-help">
-            {zh
-              ? "在桌面「Web 访问」生成配对码，或在主机执行 omp-studio-web pair。"
-              : "Generate a code in desktop Web access, or run omp-studio-web pair on the Host."}
+            {passwordAvailable
+              ? zh
+                ? "配对码仍可在桌面「Web 访问」生成；密码在桌面端设置。"
+                : "Pairing codes are still available in desktop Web access; the password is set on the desktop."
+              : zh
+                ? "在桌面「Web 访问」生成配对码，或在主机执行 omp-studio-web pair。"
+                : "Generate a code in desktop Web access, or run omp-studio-web pair on the Host."}
           </p>
         </form>
       </section>

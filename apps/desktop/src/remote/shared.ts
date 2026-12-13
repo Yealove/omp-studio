@@ -78,3 +78,25 @@ export interface RemoteApi {
   onEvent(listener: (event: { id: string; generation: number; contextId?: string; event: ClientEvent }) => void): () => void;
   onChanged(listener: () => void): () => void;
 }
+
+/**
+ * Events forwarded from the desktop-owned remote manager to the Web Host.
+ * Declared beside the transport API so the browser-side type graph does not
+ * have to pull in the manager/service implementation.
+ */
+export type RemoteServiceEvent =
+  | {
+      kind: "event";
+      id: string;
+      generation: number;
+      contextId?: string;
+      event: ClientEvent;
+    }
+  | { kind: "changed" }
+  | {
+      kind: "terminal";
+      owner: string;
+      event:
+        | { kind: "data"; id: string; data: string }
+        | { kind: "exit"; id: string };
+    };

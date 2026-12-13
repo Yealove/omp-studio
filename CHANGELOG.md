@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web 工作台在桌面端运行时可以打开桌面端已连接的 SSH / WSL / 容器工作位置，项目、会话、文件和远程终端都经桌面端转发；桌面端未运行时仍只显示 Host 本机项目。
+- Web 访问新增可选访问密码：在桌面端设置后，浏览器可直接用密码登录，配对码仍可用；密码只保存 scrypt 哈希，失败尝试按来源退避，修改或清除会断开密码登录的设备。
+- The Web workbench can open the desktop's connected SSH / WSL / container targets while the desktop app is running, forwarding their projects, conversations, files and remote terminals; without the desktop it still shows only this Host's local projects.
+- Web access now supports an optional long-lived password alongside one-time pairing codes. Only an scrypt hash is stored, failed attempts back off per source, and changing or clearing the password signs out password-created sessions.
+
+### Fixed
+
+- 修复对话命令块的「在终端执行 / 复制」按钮被代码块盖住、点击无效的问题。
+- Fixed code-block Run and Copy buttons in conversations receiving no clicks because the code block painted above them.
+
 ## [0.2.30] - 2026-12-12
 
 ### Fixed
