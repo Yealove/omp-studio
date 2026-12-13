@@ -28,6 +28,7 @@
   <b><a href="https://github.com/Yealove/omp-studio/releases">GitHub Releases</a></b>
   &nbsp;·&nbsp; <a href="#窗口化工作台">窗口化工作台</a>
   &nbsp;·&nbsp; <a href="#能力全景">能力全景</a>
+  &nbsp;·&nbsp; <a href="#与上游的关系">与上游的关系</a>
   &nbsp;·&nbsp; <a href="#下载安装">下载安装</a>
   &nbsp;·&nbsp; <a href="#独立-web-工作台">Web 工作台</a>
   &nbsp;·&nbsp; <a href="#从源码运行">从源码运行</a>
@@ -53,6 +54,35 @@
 > **0.3.0** 合入上游 Studio 0.2.15 / 0.2.16：草稿恢复、回退与非破坏性分叉、活动中心、统一设置目录、动态 MCP、Browser Relay v2 等；内置 Runtime 升级为 `19.5.0-studio.15`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.0)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
+
+<a id="与上游的关系"></a>
+
+## 与上游的关系
+
+本项目基于 [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) 修改，不是另起炉灶。工作台主体、交互与 Runtime 能力来自上游；本仓库负责同步上游、维护 fork 的发版与 Runtime 构建，并在其上叠加下列本地改动。
+
+| 基线 | 当前值 |
+|---|---|
+| Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16`（commit `17ea586`） |
+| Runtime 上游 | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0`（commit `a5f826f`） |
+| 随应用分发 | Runtime `19.5.0-studio.15`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
+
+同步方式：能直接合入的上游改动走普通合并；Studio 对上游文件的新增改动只放在 `omp-patch/overlay/`，对上游已有文件的接缝改动只放在 `omp-patch/patches/*.patch`，由 `omp:overlay:apply` 与 `omp:patches:regen` 维护，`studio-*` 测试随 overlay 一起维护。
+
+### 本仓库新增或变更
+
+| 领域 | 改动 |
+|---|---|
+| 发布与 Runtime | 由本仓库构建、签名并发布 Runtime，自带 fork 信任的签名公钥；桌面版从本仓库 Release 下载更新，不依赖上游发布产物 |
+| 远程与容器 | 把已存在的 dev container 作为远程目标附加；区分容器启动失败的真实原因；远程草稿与听写在本地 Runtime 上识别 |
+| Git | 新增项目仓库 dock 面板；Git / GitHub 面板按子项目作用域；分组仓库支持手动刷新 |
+| 侧栏与工作台 | 左侧栏改为标签页，在项目页与工具页间切换；按执行环境分组；分叉对话收在来源会话下；会话转移、侧栏排序与项目重命名；Explorer 单链目录自动展开 |
+| 用量与模型 | Token 用量弹窗展示套餐额度（按会话供应商作用域、缓存刷新、重置倒计时本地化）；保存模型时同步供应商 API Key 与凭据 |
+| 诊断与更新 | 对话打开与首次绘制耗时追踪；渲染层性能采样校验；托盘菜单重载主窗口；本地 Runtime 更新脚本 |
+| Web | Web 工作台支持可选访问密码，并可经桌面端打开其已连接的 SSH / WSL / 容器工作位置；保留配对码登录 |
+| 杂项 | 时间旅行检查点卡片显示请求文本；回合完成通知与解码速度；原生浏览器 frame 稳定化 |
+
+上游尚未实现的能力仍以上游为准：扩展 `ctx.ui.composer` / `ctx.ui.custom()` 桥接、GitLab 写操作、CC Switch 导入/同步、常驻定时提示均不在本仓库范围内。
 
 ## 从任务到代码审查
 

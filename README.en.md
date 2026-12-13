@@ -28,6 +28,7 @@
   <b><a href="https://github.com/Yealove/omp-studio/releases">GitHub Releases</a></b>
   &nbsp;·&nbsp; <a href="#windowed-workbench">Windowed Workbench</a>
   &nbsp;·&nbsp; <a href="#capabilities">Capabilities</a>
+  &nbsp;·&nbsp; <a href="#relationship-to-upstream">Relationship to Upstream</a>
   &nbsp;·&nbsp; <a href="#download--install">Download &amp; Install</a>
   &nbsp;·&nbsp; <a href="#standalone-web-workbench">Web Workbench</a>
   &nbsp;·&nbsp; <a href="#run-from-source">Run from Source</a>
@@ -53,6 +54,35 @@
 > **0.3.0** absorbs upstream Studio 0.2.15 / 0.2.16: draft restore, rewind and non-destructive forks, Activity Center, unified settings directory, dynamic MCP, Browser Relay v2 and more. Bundled Runtime is now `19.5.0-studio.15`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.0)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
+
+<a id="relationship-to-upstream"></a>
+
+## Relationship to Upstream
+
+This project is a modified fork of [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio), not a rewrite. The workbench shell, interactions and Runtime capabilities come from upstream; this repository tracks upstream, owns the fork's releases and Runtime builds, and layers the local changes below on top.
+
+| Baseline | Current |
+|---|---|
+| Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16` (commit `17ea586`) |
+| Runtime upstream | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0` (commit `a5f826f`) |
+| Shipped Runtime | `19.5.0-studio.15`: Studio overlay + seam patches, built and signed in this repository |
+
+How sync works: upstream changes that merge cleanly are taken through ordinary merges. Studio-owned files live only in `omp-patch/overlay/`, and edits to existing upstream files live only in `omp-patch/patches/*.patch`, maintained with `omp:overlay:apply` and `omp:patches:regen`; `studio-*` tests travel with the overlay.
+
+### Added or changed in this repository
+
+| Area | Change |
+|---|---|
+| Releases and Runtime | Runtime is built, signed and published here, with a fork-trusted signing key; desktop builds update from this repository's releases instead of upstream artifacts |
+| Remote and containers | Attach existing dev containers as remote targets; report the real cause of container startup failures; recognize remote drafts and dictation on the local Runtime |
+| Git | Project repositories dock panel; Git / GitHub panels scoped to subprojects; manual refresh for grouped repositories |
+| Sidebar and workbench | Tabbed left panel switching between the project page and tool tabs; grouping by execution environment; forked conversations nested under their source; session transfer, sidebar ordering and project rename; auto-expand single-child folder chains in Explorer |
+| Usage and models | Plan quotas in the token usage popup (scoped to the conversation's provider, cached refresh, localized reset countdowns); provider API keys and credentials stay in sync when saving models |
+| Diagnostics and updates | Conversation open / first-paint latency tracing; renderer performance sample validation; reload the main window from the tray; local Runtime update script |
+| Web | Optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work |
+| Misc | Request text on time-travel checkpoint cards; turn-completion notification and decode speed; stabilized native browser frames |
+
+Capabilities upstream has not implemented stay upstream's call: extension `ctx.ui.composer` / `ctx.ui.custom()` bridging, GitLab writes, CC Switch import/sync and persistent scheduled prompts are out of scope here.
 
 ## From a task to reviewed code
 
