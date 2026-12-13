@@ -1,14 +1,7 @@
-import { SpillLink, isSpillUri, linkSpillText } from "./SpillLink";
-import { FileLink, LocalFileImage } from "../files/fileLinks";
-import { parseFileReference } from "../files/fileTypes";
-import { NumericMarkdownTable } from "./NumericMarkdownTable";
-import { SvgFigureImage } from "../graphics/SvgFigureImage";
-import { GraphicPreview } from "../graphics/GraphicPreview";
-import { graphicFormat } from "../graphics/graphic-types";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import { commandLanguages } from "../highlight/commandLanguages";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { toJsxRuntime } from "hast-util-to-jsx-runtime";
+import { HIGHLIGHT, historicalMarkdownTree, markdownUrlTransform } from "./markdownHistory";
 import remarkGfm from "remark-gfm";
 import { scanStreamingMarkdown, type StreamingCodeFence, type StreamingMarkdownScan } from "./markdownBlocks";
 import { withMagicKeywordChildren } from "./magicKeywordMarkdown";
@@ -21,9 +14,60 @@ import { CommandBlock, commandShell } from "./CommandBlock";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { withMarkdownSource } from "./markdownSource";
+import { SpillLink, hasStudioInternalScheme, isSpillUri, isStudioInternalUri, linkSpillText } from "./SpillLink";
+import { FileLink, LocalFileImage } from "../files/fileLinks";
+import { parseFileReference } from "../files/fileTypes";
+import { NumericMarkdownTable } from "./NumericMarkdownTable";
+import { SvgFigureImage } from "../graphics/SvgFigureImage";
+import { GraphicPreview } from "../graphics/GraphicPreview";
+import { graphicFormat } from "../graphics/graphic-types";
+import { createContext, useContext, cloneElement, isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ConversationAtomReferences, RichTextAtom, RichTextPart } from "@omp-studio/studio-protocol";
+import { richTextToPlainCopy } from "../composer/richTextAdapter";
+import "../composer/secrets.css";
+
+const AtomContext = createContext<{ sessionId?: string; references?: ConversationAtomReferences }>({});
+
+export function RichTextAtomChip({ atom }: { atom: RichTextAtom }) {
+  const { resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
+  const label = atom.type === "secret" ? (atom.ephemeral || !atom.id ? (zh ? "临时秘密" : "Session secret") : `@s:${atom.id}`)
+    : atom.type === "image" ? `${zh ? "图" : "Img"}${atom.n}` : atom.type === "video" ? `${zh ? "视频" : "Video"}${atom.n}`
+      : atom.type === "paste" ? `${zh ? "粘贴" : "Paste"}${atom.n}` : atom.type === "model" ? atom.name : atom.type === "skill" ? atom.name : atom.label;
+  const preview = atom.type === "paste" ? <pre>{richTextToPlainCopy(atom.content)}</pre>
+    : atom.type === "model" ? <><strong>{atom.name}</strong><br /><code>{atom.selector}</code></>
+      : (atom.type === "image" || atom.type === "video") && atom.link ? <><LocalFileImage src={atom.link} alt={label} /><small>{atom.dims ? `${atom.dims.w} × ${atom.dims.h}` : label}</small></> : null;
+  return <span className="atom-hover"><span className={`cm-chip cm-chip-${atom.type} is-static`} tabIndex={preview ? 0 : undefined}
+    aria-label={label}>
+    <Icon name={atom.type === "secret" ? "lock" : atom.type === "image" ? "image" : atom.type === "video" ? "play" : atom.type === "model" ? "bot" : "file"} extra="sm" />
+    <span>{label}</span></span>{preview ? <span className="atom-hover-card" role="note">{preview}</span> : null}</span>;
+}
+
+function ResolvedAtomText({ children }: { children: ReactNode }) {
+  const context = useContext(AtomContext);
+  if (!context.references || !context.sessionId) return <>{children}</>;
+  const render = (node: ReactNode): ReactNode => {
+    if (typeof node === "string" && context.references && context.sessionId) {
+      const parts: ReactNode[] = [];
+      let at = 0;
+      for (const match of node.matchAll(/\$\$(?:IMG|VID|ATT|MDL)[1-9]\d*\$\$/gu)) {
+        const reference = context.references[match[0]];
+        if (!reference || reference.sessionId !== context.sessionId) continue;
+        if (match.index > at) parts.push(node.slice(at, match.index));
+        parts.push(<RichTextAtomChip key={`${match.index}:${match[0]}`} atom={reference.atom} />);
+        at = match.index + match[0].length;
+      }
+      return at ? [...parts, node.slice(at)] : node;
+    }
+    if (Array.isArray(node)) return node.map((child, index) => <span key={index}>{render(child)}</span>);
+    if (isValidElement<{ children?: ReactNode }>(node) && node.props.children && !["code", "pre", "a"].includes(String(node.type))) return cloneElement(node, {}, render(node.props.children));
+    return node;
+  };
+  return <>{render(children)}</>;
+}
+
 
 const REMARK: Options["remarkPlugins"] = [remarkGfm];
-const HIGHLIGHT: Options["rehypePlugins"] = [[rehypeHighlight, { detect: false, plainText: ["mermaid"], languages: commandLanguages, aliases: { powershell: ["pwsh", "ps1"] } }]];
 const MAX_HIGHLIGHT_CHARS = 96 * 1024;
 
 export function isSafeMarkdownUrl(value: string, image = false): boolean {
@@ -103,13 +147,14 @@ function componentsFor(streaming: boolean, magic: boolean, highlightEligible = f
   const cached = componentCache.get(key);
   if (cached !== undefined) return cached;
   const prose = (children: ReactNode) => magic ? withMagicKeywordChildren(children) : children;
-  const paragraphText = (children: ReactNode) => prose(staticPreview ? children : linkSpillText(children));
+  const paragraphText = (children: ReactNode) => <ResolvedAtomText>{prose(staticPreview ? children : linkSpillText(children))}</ResolvedAtomText>;
   const components: Components = {
     p: ({ children, node: _node, ...props }) => <p {...props}>{paragraphText(children)}</p>,
     li: ({ children, node: _node, ...props }) => <li {...props}>{paragraphText(children)}</li>,
     a: ({ href, children }) => {
       if (staticPreview) return <span className="md-static-link">{prose(children)}</span>;
       const url = typeof href === "string" ? href.trim() : "";
+      if (hasStudioInternalScheme(url)) return isStudioInternalUri(url) ? <SpillLink uri={url}>{children}</SpillLink> : <>{children}</>;
       if (isSpillUri(url)) return <SpillLink uri={url}>{children}</SpillLink>;
       return parseFileReference(url, true) ? <FileLink href={url}>{prose(children)}</FileLink> : <ExtensionAwareLink href={markdownWebUrl(url)} safe={isSafeMarkdownUrl(url)}>{prose(children)}</ExtensionAwareLink>;
     },
@@ -132,7 +177,7 @@ function componentsFor(streaming: boolean, magic: boolean, highlightEligible = f
       if (className) return <code className={className}>{children}</code>;
       if (staticPreview) return <code className="chip-code">{children}</code>;
       const text = nodeText(children);
-      if (isSpillUri(text)) return <code className="chip-code"><SpillLink uri={text}>{children}</SpillLink></code>;
+      if (isSpillUri(text) || isStudioInternalUri(text)) return <code className="chip-code"><SpillLink uri={text}>{children}</SpillLink></code>;
       return <code className="chip-code">{parseFileReference(text) ? <FileLink href={text} inline>{children}</FileLink> : children}</code>;
     },
     pre: ({ children }) => {
@@ -156,14 +201,18 @@ function componentsFor(streaming: boolean, magic: boolean, highlightEligible = f
   return components;
 }
 
-const MarkdownBlock = memo(function MarkdownBlock({ text, streaming, magic, staticPreview, sourceOffset }: { text: string; streaming: boolean; magic: boolean; staticPreview: boolean; sourceOffset?: number | undefined }) {
+const MarkdownBlock = memo(function MarkdownBlock({ text, streaming, magic, staticPreview, sourceOffset, historical = false }: { text: string; streaming: boolean; magic: boolean; staticPreview: boolean; sourceOffset?: number | undefined; historical?: boolean }) {
   const highlightEligible = !streaming && text.length <= MAX_HIGHLIGHT_CHARS;
   const plugins = highlightEligible && !performanceOptions.highlightWorker ? HIGHLIGHT : undefined;
   const components = useMemo(() => {
     const base = componentsFor(streaming, magic, highlightEligible, staticPreview);
     return sourceOffset === undefined ? base : withMarkdownSource(base, sourceOffset);
   }, [streaming, magic, highlightEligible, staticPreview, sourceOffset]);
-  return <ReactMarkdown urlTransform={(url, key) => key === "href" || parseFileReference(url, true) ? url : defaultUrlTransform(url)} remarkPlugins={REMARK} rehypePlugins={plugins} components={components}>{text}</ReactMarkdown>;
+  if (historical && !streaming) {
+    const tree = historicalMarkdownTree(text, magic, staticPreview, sourceOffset, highlightEligible);
+    return toJsxRuntime(tree, { Fragment, jsx, jsxs, components, ignoreInvalidStyle: true, passKeys: true, passNode: true });
+  }
+  return <ReactMarkdown urlTransform={markdownUrlTransform} remarkPlugins={REMARK} rehypePlugins={plugins} components={components}>{text}</ReactMarkdown>;
 });
 
 const NO_CLOSED_BLOCKS: readonly string[] = [];
@@ -185,8 +234,9 @@ type MarkdownRenderParts = {
   readonly openFence?: StreamingCodeFence;
 };
 
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, truncated = false, mark, magicKeywords = false, sourceOffset, staticPreview = false }: {
+export const MarkdownText = memo(function MarkdownText({ text, streaming = false, truncated = false, mark, magicKeywords = false, sourceOffset, staticPreview = false, atomReferences, sessionId, historical = false }: {
   text: string; streaming?: boolean; truncated?: boolean; mark?: ReactNode; magicKeywords?: boolean; sourceOffset?: number | undefined; staticPreview?: boolean;
+  richText?: readonly RichTextPart[]; atomReferences?: ConversationAtomReferences; sessionId?: string; historical?: boolean;
 }) {
   /* 续扫状态。流式期间正文只在尾部追加，把上一帧的扫描结果传回去，分块代价就只跟
      「这一帧新增的字符」有关，而不是跟已经产出的全文有关。 */
@@ -200,11 +250,12 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     scan.current = next;
     return next;
   }, [streaming, text]);
-  return <div className="ev-body">
+  const atomContext = useMemo(() => ({ ...(sessionId ? { sessionId } : {}), ...(atomReferences ? { references: atomReferences } : {}) }), [sessionId, atomReferences]);
+  return <AtomContext.Provider value={atomContext}><div className="ev-body">
     <div className={`convo-md${streaming ? " is-streaming" : ""}`}>
       <MarkdownBlockList blocks={parts.frozen} magic={magicKeywords} staticPreview={staticPreview} scope="frozen" />
       <MarkdownBlockList blocks={parts.pending} magic={magicKeywords} staticPreview={staticPreview} scope="pending" />
-      {parts.tail.length > 0 ? <MarkdownBlock text={parts.tail} streaming={streaming} magic={magicKeywords} staticPreview={staticPreview} sourceOffset={sourceOffset} /> : null}
+      {parts.tail.length > 0 ? <MarkdownBlock text={parts.tail} streaming={streaming} magic={magicKeywords} staticPreview={staticPreview} sourceOffset={sourceOffset} historical={historical} /> : null}
       {parts.openFence?.language.toLowerCase() === "svg" ? <SvgFigureImage source={parts.openFence.code} alt="SVG" streaming/> : parts.openFence !== undefined ? (
         <CodeFrame language={parts.openFence.language} text={parts.openFence.code} streaming>
           <code className={parts.openFence.language ? `language-${parts.openFence.language}` : undefined}>{parts.openFence.code}</code>
@@ -212,9 +263,9 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       ) : null}
     </div>
     {truncated ? mark : null}
-  </div>;
+  </div></AtomContext.Provider>;
 });
 
 export const MarkdownInline = memo(function MarkdownInline({ text, magicKeywords = false }: { text: string; magicKeywords?: boolean; k?: string }) {
-  return <span className="md-inline"><ReactMarkdown urlTransform={(url, key) => key === "href" || parseFileReference(url, true) ? url : defaultUrlTransform(url)} remarkPlugins={REMARK} components={componentsFor(false, magicKeywords)} unwrapDisallowed>{text}</ReactMarkdown></span>;
+  return <span className="md-inline"><ReactMarkdown urlTransform={markdownUrlTransform} remarkPlugins={REMARK} components={componentsFor(false, magicKeywords)} unwrapDisallowed>{text}</ReactMarkdown></span>;
 });

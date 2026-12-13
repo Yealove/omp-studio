@@ -38,5 +38,5 @@ it("respects the task notification preference", () => {
 it("does not focus-gate approval notices", () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   expect(desktopNotice("ask", "Confirmation required")).toBe(true);
-  expect(notify).toHaveBeenCalledWith({ title: "Confirmation required" });
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Confirmation required", kind: "confirm" }));
 });

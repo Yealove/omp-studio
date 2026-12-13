@@ -229,12 +229,12 @@ export class StudioDictationCapture {
 								total: progress.total,
 							},
 						}),
-					clearStatus: () => this.#patch({ message: undefined }),
 					showStatus: message =>
 						this.#patch({
 							message: message.slice(0, 1024),
 							...(message === "No speech detected." ? { notice: "no-speech" } : {}),
 						}),
+					clearStatus: () => this.#patch({ message: undefined, notice: undefined }),
 					showWarning: message => this.fail("STT_FAILED", message),
 					onStateChange: state => {
 						if (!this.#current()) return;

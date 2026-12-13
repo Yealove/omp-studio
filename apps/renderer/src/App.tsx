@@ -1,7 +1,10 @@
+import { ConversationActionNoticeHost } from "./conversation/ConversationActionNotice";
 import { FileCloseDialog } from "./files/FileCloseDialog";
 import { revealWorkbenchAfterPaint } from "./bootSplash";
 import { ConversationWorkspace } from "./conversationWorkspace/Workspace";
+import { useOwnerRef, useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
 import { initializeConversationClient, resyncConversationClient } from "./conversationWorkspace/client";
+import { isDraftInteractiveReady } from "./conversationWorkspace/model";
 import { ShellReadinessContext, useConversationView } from "./conversationWorkspace/Context";
 import { DockStore } from "./dock/store";
 import { DockProvider } from "./dock/DockContext";
@@ -15,7 +18,7 @@ import { RemoteScopeNotice } from "./workspaces/RemoteScopeNotice";
 import { modelConfigHasUnsavedChanges } from "./models/modelConfigState";
 import { EMBED_SET_ROUTE_EVENT, WEBSITE_EMBED_SOURCE, consumePendingEmbedRoute, isEmbedMode, postEmbedMessage, setCurrentEmbedRoute } from "./embed/websiteEmbed";
 import { conversationViewLeases } from "./conversation/conversationViews";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConversationWidthProvider } from "./settings/ConversationWidthContext";
 import type { SessionHistoryEntry, SessionHistoryReadModel, StudioClient, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import { type ClientState } from "@omp-studio/client";
@@ -29,7 +32,7 @@ import "./agents/agents.css";
 import { PreviewModeProvider, usePreviewMode } from "./preview/PreviewContext";
 import { getAppSettings, writeLastRoute } from "./settings/appSettings";
 import { OnboardingHost } from "./onboarding/OnboardingHost";
-import { type ClientStateSource, type Route } from "./workbench/types";
+import { type Action, type ClientStateSource, type Route, type ViewState } from "./workbench/types";
 import { asError, initialRouteFromSettings, notifyFromEvent, reduce, unavailableBootstrap } from "./workbench/shellState";
 import { Titlebar } from "./workbench/Titlebar";
 import { AppShell } from "./workbench/AppShell";
@@ -51,9 +54,12 @@ export { RealFileTree } from "./sidebar/WorkspaceTree";
 export { AppSidebar } from "./sidebar/AppSidebar";
 import { WebAccess } from "./web/WebAccess";
 import { WebAccessProvider } from "./web/WebAccessContext";
+import { AppUpdateDialogHost } from "./AppUpdateDialogHost";
+import { DesktopShellBridge } from "./notifications/DesktopShellBridge";
+import { GlobalToastStack } from "./ToastHost";
 
 export function App({ client }: { readonly client: StudioClient }) {
-  return <PreviewModeProvider><FileCloseDialog /><ConversationWidthProvider><I18nProvider><WebAccessProvider><TerminalSessionsProvider>{client.supportsContexts === true || (client.supportsContexts === undefined && client.openContext) ? <ExecutionTargets client={client}>{() => <ConversationWorkspace client={client} renderDocument={renderConversationDocument} />}</ExecutionTargets> : <LegacyWorkbench client={client} />}<WebAccess /><TipHost /></TerminalSessionsProvider></WebAccessProvider></I18nProvider></ConversationWidthProvider></PreviewModeProvider>;
+  return <PreviewModeProvider><FileCloseDialog /><ConversationWidthProvider><I18nProvider><WebAccessProvider><TerminalSessionsProvider>{client.supportsContexts === true || (client.supportsContexts === undefined && client.openContext) ? <ExecutionTargets client={client}>{() => <ConversationWorkspace client={client} renderDocument={renderConversationDocument} />}</ExecutionTargets> : <LegacyWorkbench client={client} />}<DesktopShellBridge /><AppUpdateDialogHost /><GlobalToastStack /><WebAccess /><TipHost /><ConversationActionNoticeHost /></TerminalSessionsProvider></WebAccessProvider></I18nProvider></ConversationWidthProvider></PreviewModeProvider>;
 }
 
 function renderConversationDocument(client: StudioClient) { return <TargetApp client={client} />; }
@@ -64,6 +70,7 @@ function LegacyWorkbench({ client }: { client: StudioClient }) {
 }
 
 function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
+  const { scope } = useSessionLifetime();
   const mdi = useConversationView();
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -74,8 +81,8 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
   const client = inputClient as ClientStateSource;
   const executionTarget = useExecutionTarget();
   const connectionStatus = executionTarget.inventory.statuses.find(status => status.id === executionTarget.id)?.state;
-  const connectionRevision = useRef(executionTarget.syncRevision);
-  const previousConnectionStatus = useRef(connectionStatus);
+  const connectionRevision = useOwnerRef(scope, executionTarget.syncRevision);
+  const previousConnectionStatus = useOwnerRef(scope, connectionStatus);
   useEffect(() => {
     if (!mdi || mdi.store.demo || executionTarget.id === null) return;
     const previousStatus = previousConnectionStatus.current;
@@ -90,14 +97,24 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
       void resyncConversationClient(client).catch(() => {});
     }
   }, [client, executionTarget.id, executionTarget.syncRevision, connectionStatus]);
-  const [committedModelScope, setCommittedModelScope] = useState<string | null>(null);
-  const [projectsSettled, setProjectsSettled] = useState(false);
-  const [state, dispatch] = useReducer(reduce, undefined, () => {
-    const cached = mdi?.store.catalog(executionTarget.id), workspaceId = mdi?.document.ref.workspaceId;
+  // Bootstrap, subscriptions and model reads come from this client. A real
+  // workspace change replaces it; a demo draft changing tabs does not.
+  const readOwner = mdi?.store.demo ? client : scope;
+  const [committedModelScope, setCommittedModelScope] = useOwnerState<string | null>(readOwner, null);
+  const [projectsSettled, setProjectsSettled] = useOwnerState(readOwner, false);
+  const [state, setState] = useOwnerState<ViewState>(readOwner, () => {
+    const cached = mdi?.store.catalog(executionTarget.id);
+    const workspaceId = mdi?.document.ref.workspaceId ?? cached?.activeWorkspaceId;
     const workspaces = cached && workspaceId ? { ...cached, activeWorkspaceId: workspaceId as WorkspaceId, workspaces: cached.workspaces.map(workspace => ({ ...workspace, active: workspace.workspaceId === workspaceId })) } : cached;
-    return { loading: true, model: workspaces ? { workspaces } : {}, events: [], route: "workbench" as const };
+    const history = mdi && workspaceId ? mdi.store.history(executionTarget.id).getProject(workspaceId as WorkspaceId)?.model : undefined;
+    return { loading: true, model: { ...(workspaces ? { workspaces } : {}), ...(history ? { history } : {}) }, events: [], route: "workbench" as const };
   });
-  useEffect(() => { if (state.model.workspaces && mdi) mdi.store.rememberCatalog(executionTarget.id, state.model.workspaces); }, [state.model.workspaces, mdi?.store, executionTarget.id]);
+  const dispatch = useCallback((action: Action) => setState(current => reduce(current, action)), [setState]);
+  useEffect(() => {
+    if (!state.model.workspaces) return;
+    if (mdi) mdi.store.rememberCatalog(executionTarget.id, state.model.workspaces);
+    executionTarget.reportCatalog(executionTarget.id, state.model.workspaces);
+  }, [state.model.workspaces, mdi?.store, executionTarget.id, executionTarget.reportCatalog]);
   const [targetRoute, setTargetRoute] = useTargetMemory<Route>("route", initialRouteFromSettings);
   const route = mdi?.document.route ?? targetRoute;
   const setRoute = useCallback((next: Route) => {
@@ -140,23 +157,53 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
     window.addEventListener(EMBED_SET_ROUTE_EVENT, onSetRoute);
     return () => window.removeEventListener(EMBED_SET_ROUTE_EVENT, onSetRoute);
   }, [embed, setRoute]);
+  const confirmRouteChange = useCallback((next: Route) => (
+    embed || next === routeRef.current || !modelConfigHasUnsavedChanges()
+    || window.confirm(zhRef.current ? "有未保存的模型配置更改，确定离开吗？" : "You have unsaved model configuration changes. Leave anyway?")
+  ), [embed]);
   const navigate = useCallback((next: Route) => {
-    if (!embed && next !== routeRef.current && modelConfigHasUnsavedChanges() && !window.confirm(zhRef.current ? "有未保存的模型配置更改，确定离开吗？" : "You have unsaved model configuration changes. Leave anyway?")) return false;
+    if (!confirmRouteChange(next)) return false;
     hostRouteRef.current = null;
     routeRef.current = next;
     setRoute(next);
     return true;
-  }, [embed, setRoute]);
-  const changeHistory = useCallback((history: SessionHistoryReadModel) => dispatch({ type: "model", model: { history } }), []);
-  const changeWorkspaces = useCallback((workspaces: WorkspaceListReadModel) => dispatch({ type: "model", model: { workspaces } }), []);
+  }, [confirmRouteChange, setRoute]);
+  const changeHistory = useCallback((history: SessionHistoryReadModel) => dispatch({ type: "model", model: { history } }), [dispatch]);
+  const changeWorkspaces = useCallback((workspaces: WorkspaceListReadModel) => dispatch({ type: "model", model: { workspaces } }), [dispatch]);
   const selectHistory = useCallback((entry: SessionHistoryEntry) => { if (navigate("workbench")) setSelectedHistoryId(entry.historyId); }, [setSelectedHistoryId, navigate]);
   const newThread = useCallback(() => setSelectedHistoryId(null), [setSelectedHistoryId]);
   const modelLoader = useMemo(() => createShellModelLoader(client, { coalesce: true }), [client]);
 
+  const notifyContextRef = useRef<{
+    zh: boolean;
+    targetId: string | null;
+    workspaceId?: string;
+    workspaceName?: string;
+    sessionId?: string;
+    sessionTitle?: string;
+    activeSession: boolean;
+  }>({ zh, targetId: executionTarget.id, activeSession: (!mdi || mdi.active) && route === "workbench" });
+  const liveSnap = state.clientState?.entities.snapshot;
+  const activeWsId = liveSnap?.sessionId
+    ? (state.clientState?.entities.residents?.residents.find((row) => row.sessionId === liveSnap.sessionId)?.workspaceId
+      ?? state.model.workspaces?.activeWorkspaceId
+      ?? mdi?.document.ref.workspaceId)
+    : (mdi?.document.ref.workspaceId ?? state.model.workspaces?.activeWorkspaceId);
+  const activeWsName = state.model.workspaces?.workspaces.find((ws) => ws.workspaceId === activeWsId)?.name;
+  notifyContextRef.current = {
+    zh,
+    targetId: executionTarget.id,
+    ...(activeWsId ? { workspaceId: String(activeWsId) } : {}),
+    ...(activeWsName ? { workspaceName: activeWsName } : {}),
+    ...(liveSnap?.sessionId ? { sessionId: String(liveSnap.sessionId) } : mdi?.document.ref.sessionId ? { sessionId: String(mdi.document.ref.sessionId) } : {}),
+    ...(liveSnap?.sessionTitle ? { sessionTitle: liveSnap.sessionTitle } : mdi?.document.title ? { sessionTitle: mdi.document.title } : {}),
+    activeSession: (!mdi || mdi.active) && route === "workbench",
+  };
+
   useEffect(() => {
     let cancelled = false;
     const offEvent = client.subscribe({ scope: "all" }, (event) => {
-      if (!mdi?.store.demo && (!mdi || mdi.active)) notifyFromEvent(event, tRef.current);
+      if (!mdi?.store.demo) notifyFromEvent(event, tRef.current, notifyContextRef.current);
       if (!cancelled && shouldRecordShellEvent(event)) dispatch({ type: "event", event });
     });
     let lastShell: ClientState | undefined;
@@ -194,7 +241,8 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
   }, [client]);
 
   const preview = usePreviewMode().preview;
-  const startupReady = (!mdi || mdi.active) && (preview || !state.loading);
+  const draftInteractiveReady = isDraftInteractiveReady(mdi?.document, preview, state.model.workspaces !== undefined);
+  const startupReady = (!mdi || mdi.active) && (preview || !state.loading || draftInteractiveReady);
   useEffect(() => { if (startupReady) return revealWorkbenchAfterPaint(); }, [startupReady]);
   const runtimeEpoch = state.clientState?.connection.runtimeEpoch;
   useEffect(() => { conversationViewLeases.setEpoch(runtimeEpoch ?? undefined); }, [runtimeEpoch]);
@@ -234,7 +282,7 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
 
   /* 启动时恢复最近会话：仅冷启动一次性尝试——无驻留 Runtime 会话、
      用户尚未选择过会话时，选中最近活跃的历史会话。 */
-  const sessionRestoreTried = useRef(false);
+  const sessionRestoreTried = useOwnerRef(scope, false);
   useEffect(() => {
     if (sessionRestoreTried.current || state.loading || runtimeStatus === "connecting") return;
     if (mdi?.document.ref.draftId && mdi.document.ref.draftId !== "initial") return;
@@ -280,6 +328,7 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
       healthReady={committedModelScope === modelScope && !state.loading && runtimeStatus !== "connecting"}
       state={routedState}
       client={client}
+      confirmRouteChange={confirmRouteChange}
       onRoute={navigate}
       selectedHistoryId={selectedHistoryId}
       onSelectThread={selectHistory}
@@ -291,8 +340,8 @@ function TargetApp({ client: inputClient }: { readonly client: StudioClient }) {
   );
   return (
     <>
-        <RemoteScopeNotice />
-        <ShellReadinessContext.Provider value={!state.loading}>{body}</ShellReadinessContext.Provider>
+        <RemoteScopeNotice route={route} />
+        <ShellReadinessContext.Provider value={!state.loading || draftInteractiveReady}>{body}</ShellReadinessContext.Provider>
         {(!mdi || mdi.active) ? <OnboardingHost /> : null}
     </>
   );

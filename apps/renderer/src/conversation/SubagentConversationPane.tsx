@@ -51,6 +51,8 @@ function SubagentConversationSurface({
   pendingInteraction,
   workspaceId,
   loadMentions,
+  nativeMentionsAvailable = false,
+  mentionCatalogAvailable = false,
   composerId,
   autoFocusComposer,
   previewComposer,
@@ -69,6 +71,8 @@ function SubagentConversationSurface({
   readonly liveSessionId?: SessionId;
   readonly pendingInteraction?: boolean;
   readonly workspaceId?: string;
+  readonly nativeMentionsAvailable?: boolean;
+  readonly mentionCatalogAvailable?: boolean;
   readonly loadMentions?: (trigger: "@" | "/" | "^", query: string) => Promise<readonly MentionCandidate[]>;
   readonly composerId?: string;
   readonly autoFocusComposer?: boolean;
@@ -107,6 +111,7 @@ function SubagentConversationSurface({
   const readyToSend = visible && snapshot.state.hydrateStatus === "ready" && (preview || runtimeConnected && (parentSessionId === undefined || parentSessionId === liveSessionId));
   const composer = useSubagentComposer({
     enabled: composerAllowed && readyToSend,
+    supportsRichText: nativeMentionsAvailable,
     running,
     pendingInteraction: pendingInteractionSessionId === undefined ? pendingInteraction === true : pendingInteractionSessionId === snapshot.state.identity?.sessionId,
     client: sendClient,
@@ -115,6 +120,7 @@ function SubagentConversationSurface({
     ...(preview ? { preview: true } : {}),
     ...(viewState === undefined ? {} : { viewState }),
   });
+  const queueDraft = running && !composer.commandDraft;
   const scroll = useConversationScroll({
     scrollerRef,
     identityKey: snapshot.identityKey,
@@ -181,7 +187,7 @@ function SubagentConversationSurface({
               <p>{zh ? "正在读取子 Agent 对话…" : "Loading subagent conversation…"}</p>
             </div>
           ) : (
-            <RuntimeToolProvider client={client} actions={sendClient} sessionId={liveSessionId} sourceSessionId={snapshot.state.identity?.sessionId} agentId={parentSessionId === liveSessionId ? target.agentId : undefined} enabled={visible && (preview || runtimeConnected)}><ConvoTranscript scrollerRef={scrollerRef} rows={snapshot.rows} stateScopeKey={snapshot.state.identity?.sessionId ?? target.agentId} {...(snapshot.demo ? { demo: true } : {})} /></RuntimeToolProvider>
+            <RuntimeToolProvider client={client} actions={sendClient} sessionId={liveSessionId} sourceSessionId={snapshot.state.identity?.sessionId} agentId={parentSessionId !== undefined && parentSessionId === liveSessionId ? target.agentId : undefined} enabled={visible && (preview || runtimeConnected)}><ConvoTranscript scrollerRef={scrollerRef} rows={snapshot.rows} stateScopeKey={snapshot.state.identity?.sessionId ?? target.agentId} {...(snapshot.demo ? { demo: true } : {})} /></RuntimeToolProvider>
           )}
           {state.hydrateStatus === "resyncing" ? (
             <div className="convo-notice info" role="status">{zh ? "正在同步" : "Syncing"}</div>
@@ -236,13 +242,18 @@ function SubagentConversationSurface({
           <label className="sr-only" htmlFor={composerDomId}>{zh ? "发给子 Agent 的消息" : "Message to subagent"}</label>
           <ChipComposer
             ref={composer.composerRef}
+            secrets={false}
+            sessionReferences
+            nativeMentionsAvailable={preview || nativeMentionsAvailable}
+            mentionCatalogAvailable={preview || mentionCatalogAvailable}
             id={composerDomId}
             placeholder={queuePlaceholder(composer.queueEdit !== undefined, running, zh)}
             describedBy={hintId}
             compact={running}
             {...(workspaceId === undefined ? {} : { workspaceId })}
             {...(loadMentions === undefined ? {} : { loadMentions })}
-            onRunCommand={() => composer.rejectSlash()}
+            slashCatalog={composer.slashCatalog}
+            onRunCommand={composer.runCommand}
             onChange={composer.setDraft}
             onSubmit={composer.submitPrompt}
             onQueue={composer.enqueueDraft}
@@ -264,11 +275,11 @@ function SubagentConversationSurface({
               </button>
             </div>
             <div className="cb-group">
-              <button type="button" className="send-btn" disabled={running ? !composer.queueEnabled : !composer.promptEnabled}
-                aria-label={running
+              <button type="button" className="send-btn" disabled={queueDraft ? !composer.queueEnabled : !composer.promptEnabled}
+                aria-label={running && !composer.commandDraft
                   ? (zh ? `排队发送给 ${target.agentId}` : `Queue message for ${target.agentId}`)
                   : (zh ? `发送给 ${target.agentId}` : `Send to ${target.agentId}`)}
-                data-tip={running ? (zh ? "排队发送" : "Queue") : (zh ? "发送" : "Send")} onClick={running ? composer.enqueueDraft : composer.submitPrompt}>
+                data-tip={queueDraft ? (zh ? "排队发送" : "Queue") : (zh ? "发送" : "Send")} onClick={queueDraft ? composer.enqueueDraft : composer.submitPrompt}>
                 <Icon name="arrow-u" extra="sm" />
               </button>
             </div>
@@ -276,7 +287,7 @@ function SubagentConversationSurface({
           <p className="sr-only" id={hintId}>{
             composer.queueEdit !== undefined
               ? (zh ? "正在编辑排队消息。Enter 写回原位，Escape 取消。" : "Editing queued message. Press Enter to save in place, or Escape to cancel.")
-              : running
+              : queueDraft
                 ? (zh
                     ? `按 Enter 将消息加入排队栏，本轮结束后发给子 Agent。${formatShortcut(SHORTCUTS.followUp, "hint")} 作为后续消息发送。`
                     : `Press Enter to queue for subagent after this turn. ${formatShortcut(SHORTCUTS.followUp, "hint")} to send as follow-up.`)

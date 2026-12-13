@@ -3,7 +3,7 @@ import type { GitRepositoryReadModel, StudioClient, WorkspaceId } from "@omp-stu
 import { hostErrorMessage } from "../hostError";
 import { pickLocale } from "../i18n";
 import { useExecutionTarget } from "../workspaces/ExecutionTargets";
-import { projectReadsFor } from "../conversationWorkspace/projectReads";
+import { getConnectionCached, invalidateConnectionCached, readConnectionCached } from "../conversationWorkspace/projectReads";
 
 type RepositorySnapshot = {
   readonly repository?: GitRepositoryReadModel;
@@ -23,7 +23,9 @@ const repositories = new WeakMap<StudioClient, Map<string, RepositoryStore>>();
 const storeKey = (workspaceId: WorkspaceId, repositoryPath?: string) => `${workspaceId}\0${repositoryPath ?? ""}`;
 
 function createRepositoryStore(client: StudioClient, workspaceId: WorkspaceId, repositoryPath: string | undefined, release: () => void): RepositoryStore {
-  let snapshot = emptySnapshot;
+  const scope = { workspaceId, key: repositoryPath };
+  const cached = getConnectionCached<GitRepositoryReadModel>(client, "git.repository.get", scope);
+  let snapshot: RepositorySnapshot = cached ? { repository: cached, loading: false } : emptySnapshot;
   const listeners = new Set<() => void>();
   let unsubscribe: (() => void) | undefined;
   let request: Promise<void> | undefined;
@@ -47,10 +49,10 @@ function createRepositoryStore(client: StudioClient, workspaceId: WorkspaceId, r
           reading = true;
           const requestGeneration = generation;
           try {
-            const repository = await client.query("git.repository.get", {
+            const repository = await readConnectionCached(client, "git.repository.get", scope, () => client.query("git.repository.get", {
               workspaceId,
               ...(repositoryPath === undefined || repositoryPath === "" ? {} : { repositoryPath }),
-            });
+            }));
             if (requestGeneration === generation) publish({ repository, loading: false });
           } catch (cause) {
             if (requestGeneration === generation) publish({ loading: false, error: hostErrorMessage(cause, pickLocale("无法读取 Git 仓库状态", "Cannot read Git repository status")) });
@@ -69,7 +71,7 @@ function createRepositoryStore(client: StudioClient, workspaceId: WorkspaceId, r
   };
   const refresh = (): Promise<void> => {
     if (listeners.size === 0) return Promise.resolve();
-    projectReadsFor(client)?.invalidate("git.");
+    invalidateConnectionCached(client, workspaceId, "git.");
     generation += 1;
     // Reads not yet started already include this refresh; running reads do not.
     if (reading) dirty = true;

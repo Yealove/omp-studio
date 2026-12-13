@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  prepareSvg,
-  closePartialSvg,
-} from "@omp-vendor/svg-source";
+import { closePartialSvg, prepareSvg } from "@omp-vendor/svg-source";
 import { useI18n } from "../i18n";
 const TOKENS: Record<string, string> = {
   fg: "text",

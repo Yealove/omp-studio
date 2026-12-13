@@ -264,7 +264,30 @@ const BOOTSTRAP: ClientBootstrap = {
   residents: RESIDENTS,
 };
 
+const TAN = {
+  tanId: "tan-fixture", agentId: AGENT_ID, name: "Queue review", work: "Inspect the failing queue test.",
+  startedAt: T0, status: "completed", completedAt: T_ACCEPTED, report: "The queue test passed on retry.",
+  followUps: [], canFollowUp: true,
+} as const;
+const BRANCH_LEAVES = [
+  { id: "leaf-a", label: "Retry", prompt: "Retry the queue test." },
+  { id: "leaf-b", label: "Inspect", prompt: "Inspect the queue implementation." },
+];
+
 const QUERY_INPUTS = {
+  "extensions.layers.get": { sessionId: SESSION_ID },
+  "secrets.session.list": { sessionId: SESSION_ID },
+  "session.handoff.local.prepare": { sessionId: SESSION_ID },
+  "loop.draftHold": { sessionId: SESSION_ID, holding: true },
+  "tan.list": { sessionId: SESSION_ID },
+  "tan.get": { sessionId: SESSION_ID, tanId: TAN.tanId },
+  "session.tree.graph": { sessionId: SESSION_ID },
+  "session.tree.compare": { sessionId: SESSION_ID, forkPointId: "fork-root", branchLeafIds: ["leaf-a", "leaf-b"] },
+  "diagnostics.request.read": { sessionId: SESSION_ID, mode: "request" },
+  "diagnostics.perf.read": { sessionId: SESSION_ID, days: 1 },
+  "composer.attachment.import": { sessionId: "s", name: "paste.md", data: "" },
+  "composer.mentions.read": { sessionId: "s", query: "" },
+  "composer.preferences.get": {},
  "archive.search": { sessionId: SESSION_ID, scope: "workspace", query: "queue" },
  "archive.transcript.read": { sessionId: SESSION_ID, targetSessionId: SESSION_ID },
  "archive.calls.list": { sessionId: SESSION_ID, scope: "workspace" },
@@ -278,6 +301,14 @@ const QUERY_INPUTS = {
   "commit.draft.release": { sessionId: SESSION_ID, draftId: "draft-fixture" },
   "history.prompts.list": { sessionId: SESSION_ID },
   "history.prompts.read": { sessionId: SESSION_ID, scope: "workspace", id: 1, revision: "0".repeat(64) },
+  "runtime.settings.get": {},
+  "settings.registry.read": { sessionId: SESSION_ID },
+  "session.speed.get": { sessionId: SESSION_ID },
+  "session.warming.get": { sessionId: SESSION_ID },
+  "models.presets.list": { sessionId: SESSION_ID },
+  "search.credentials.list": { sessionId: SESSION_ID, providers: ["test"] },
+  "accounts.status": {},
+  "accounts.status.details": {},
   "models.available.read": { sessionId: SESSION_ID },
   "models.available.release": { sessionId: SESSION_ID, snapshotId: "models-fixture" },
   "models.antigravity.readiness": { sessionId: SESSION_ID },
@@ -296,10 +327,12 @@ const QUERY_INPUTS = {
   "interaction.form.read": { sessionId: SESSION_ID, interactionId: "form-fixture", leaseGeneration: 1 },
   "agent.spawn.options.read": { sessionId: SESSION_ID, definition: "reviewer" },
   "agent.messages.list": { sessionId: SESSION_ID },
+  "agent.peers.list": { sessionId: SESSION_ID },
   "session.lease.read": { sessionId: SESSION_ID, targetSessionIds: [SESSION_ID] },
   "extensions.links.list": { sessionId: SESSION_ID },
   "browser.webmcp.list": { sessionId: SESSION_ID, pageId: "page-fixture" },
   "session.cache.get": { sessionId: SESSION_ID },
+  "session.rewind.preview": { sessionId: SESSION_ID, targetId: "rewind-user" },
   "shell.view.read": { sessionId: SESSION_ID, toolCallId: "shell-fixture" },
   "shell.view.release": { sessionId: SESSION_ID, toolCallId: "shell-fixture" },
   "live.webrtc.connect": { sessionId: SESSION_ID, audioId: "rtc-fixture", sdpOffer: "v=0\r\n" },
@@ -331,6 +364,7 @@ const QUERY_INPUTS = {
   "session.state": {},
   "home.get": {},
   "models.get": {},
+  "models.provider.iconPreview": { value: "cpu" },
   "models.adaptation.resolve": { providerId: "gateway", api: "openai-completions", modelId: "example" },
   "skills.get": {},
   "mcp.get": {},
@@ -379,13 +413,62 @@ const QUERY_INPUTS = {
   "github.pr.list": { workspaceId: WORKSPACE_ID, state: "open" },
   "github.pr.get": { workspaceId: WORKSPACE_ID, number: 1 },
   "github.pr.checks": { workspaceId: WORKSPACE_ID, number: 1 },
+  "gitlab.repositories.list": { workspaceId: WORKSPACE_ID },
+  "gitlab.auth.get": { workspaceId: WORKSPACE_ID },
+  "gitlab.items.list": { workspaceId: WORKSPACE_ID, kind: "pr" },
+  "gitlab.items.get": { workspaceId: WORKSPACE_ID, kind: "pr", number: 1 },
+  "gitlab.discussion.list": { workspaceId: WORKSPACE_ID, kind: "pr", number: 1 },
+  "gitlab.mr.files": { workspaceId: WORKSPACE_ID, number: 1, headOid: "abc" },
+  "gitlab.mr.diff": { workspaceId: WORKSPACE_ID, number: 1, headOid: "abc", path: "src/index.ts" },
+  "gitlab.pipelines.list": { workspaceId: WORKSPACE_ID },
+  "gitlab.pipeline.get": { workspaceId: WORKSPACE_ID, id: 1 },
   "computer.workspace.get": { sessionId: SESSION_ID },
   "computer.activity.list": { sessionId: SESSION_ID, limit: 50 },
   "computer.frame.get": { sessionId: SESSION_ID, frameId: "11111111-1111-4111-8111-111111111111" },
   "computer.structure.get": { sessionId: SESSION_ID, leaseId: "fixture-lease", targetId: "display:fixture" },
+  "secrets.detectPaste": { sessionId: SESSION_ID, text: "fixture plain text" },
+  "secrets.register": { sessionId: SESSION_ID, name: "fixture-secret", value: "" },
+  "secrets.listMeta": { sessionId: SESSION_ID },
+  "secrets.remove": { sessionId: SESSION_ID, id: "fixture-secret" },
+  "secrets.activate": { sessionId: SESSION_ID, id: "fixture-secret" },
 } satisfies { readonly [K in QueryName]: QueryInput<K> };
 
 const QUERY_RESPONSES = {
+  "extensions.layers.get": { ok: true, queryName: "extensions.layers.get", result: {
+    activeScope: "project", projectAvailable: true,
+    items: [{ id: "fixture-extension", name: "Example extension", source: "project", enabled: true, locked: false, globalState: "default", projectState: "enabled" }],
+  } },
+  "secrets.session.list": { ok: true, queryName: "secrets.session.list", result: { items: [{ ref: "#1", n: 1 }] } },
+  "session.handoff.local.prepare": { ok: true, queryName: "session.handoff.local.prepare", result: { sessionId: SESSION_ID, source: "local", brief: "Review the failing queue test in src/index.ts." } },
+  "loop.draftHold": { ok: true, queryName: "loop.draftHold", result: { holding: true } },
+  "tan.list": { ok: true, queryName: "tan.list", result: { items: [TAN] } },
+  "tan.get": { ok: true, queryName: "tan.get", result: { tan: TAN } },
+  "session.tree.graph": { ok: true, queryName: "session.tree.graph", result: {
+    sessionId: SESSION_ID, activeLeafId: "leaf-a", emptyBranchesFiltered: 0, supportsFineGrainedRewind: true,
+    nodes: [
+      { id: "fork-root", messageId: "fork-root", parentId: null, kind: "user", label: "Queue test", preview: "Investigate the failed queue test.", createdAt: T0, onActivePath: true, lane: 0, branchCount: 2 },
+      ...BRANCH_LEAVES.map((leaf, lane) => ({ id: leaf.id, messageId: leaf.id, parentId: "fork-root", kind: "user" as const, label: leaf.label, preview: leaf.prompt, createdAt: T_ACCEPTED, onActivePath: lane === 0, lane, branchCount: 0 })),
+    ],
+  } },
+  "session.tree.compare": { ok: true, queryName: "session.tree.compare", result: {
+    forkPointId: "fork-root",
+    branches: BRANCH_LEAVES.map(leaf => ({
+      branchLeafId: leaf.id, label: leaf.label, firstPrompt: leaf.prompt, createdAt: T_ACCEPTED,
+      entries: [{ id: leaf.id, role: "user", kind: "message", preview: leaf.prompt }],
+    })),
+  } },
+  "diagnostics.request.read": { ok: true, queryName: "diagnostics.request.read", result: {
+    sessionId: SESSION_ID, phase: "streaming", requestId: "request-fixture", keepaliveCount: 0, eventCount: 1,
+    retries: [], timeline: [{ at: Date.parse(T_ACCEPTED), kind: "first-event" }],
+  } },
+  "diagnostics.perf.read": { ok: true, queryName: "diagnostics.perf.read", result: {
+    enabled: true, days: 1, sampleCount: 1, summary: { totalStalls: 1, maxLagMs: 24, avgLagMs: 24 },
+    cpuHotspots: [{ name: "readQueue", selfMs: 4, totalMs: 8, share: 0.5 }],
+    eventLoopStalls: [{ bucketAt: T0, maxLagMs: 24, p95LagMs: 24, stallCount: 1 }],
+  } },
+  "composer.attachment.import": { ok: true, queryName: "composer.attachment.import", result: { uri: "local://paste.md", path: "/workspace/paste.md" } },
+  "composer.mentions.read": { ok: true, queryName: "composer.mentions.read", result: { items: [] } },
+  "composer.preferences.get": { ok: true, queryName: "composer.preferences.get", result: { "paste.largeMenuThreshold": 100, "tools.approvalKeys": "default", "input.confirmClear": "off", "input.confirmExit": "off", "input.confirmInterrupt": false } },
  "archive.search": { ok: false, queryName: "archive.search", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
  "archive.transcript.read": { ok: false, queryName: "archive.transcript.read", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
  "archive.calls.list": { ok: false, queryName: "archive.calls.list", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
@@ -399,6 +482,14 @@ const QUERY_RESPONSES = {
   "commit.draft.release": { ok: true, queryName: "commit.draft.release", result: { released: false } },
   "history.prompts.list": { ok: true, queryName: "history.prompts.list", result: { sessionId: SESSION_ID, scope: "workspace", items: [], truncated: false } },
   "history.prompts.read": { ok: false, queryName: "history.prompts.read", error: { code: "CAPABILITY_UNAVAILABLE", message: "No prompt history row in this contract fixture" } },
+  "runtime.settings.get": { ok: true, queryName: "runtime.settings.get", result: { values: {} } },
+  "settings.registry.read": { ok: true, queryName: "settings.registry.read", result: { items: [], version: "1" } },
+  "session.speed.get": { ok: true, queryName: "session.speed.get", result: { model: null, selected: "normal", supported: [], fastActive: false, slowEnabled: false } },
+  "session.warming.get": { ok: true, queryName: "session.warming.get", result: { mode: "off", state: "inactive", source: "default" } },
+  "models.presets.list": { ok: true, queryName: "models.presets.list", result: { presets: [] } },
+  "search.credentials.list": { ok: true, queryName: "search.credentials.list", result: { providers: [] } },
+  "accounts.status": { ok: true, queryName: "accounts.status", result: { accounts: [], unassigned: [], refreshing: false, usageUnavailable: true, truncated: false } },
+  "accounts.status.details": { ok: true, queryName: "accounts.status.details", result: { accounts: [], unassigned: [], refreshing: false, usageUnavailable: true, truncated: false } },
   "models.available.read": { ok: true, queryName: "models.available.read", result: { sessionId: SESSION_ID, snapshotId: "models-fixture", version: "models-v1", expiresAt: 0, cursor: "models-page-1", total: 0, truncated: false, models: [] } },
   "models.available.release": { ok: true, queryName: "models.available.release", result: { released: true } },
   "models.antigravity.readiness": { ok: true, queryName: "models.antigravity.readiness", result: { providerId: "antigravity-cli", installed: false, authenticated: false, bridgeReady: false, status: "not-installed" } },
@@ -417,6 +508,7 @@ const QUERY_RESPONSES = {
   "interaction.form.read": { ok: false, queryName: "interaction.form.read", error: { code: "CAPABILITY_UNAVAILABLE", message: "No pending form in this contract fixture" } },
   "agent.spawn.options.read": { ok: true, queryName: "agent.spawn.options.read", result: { stepsAdvertised: false, autoParallel: "off", effortSelection: false, modelSelection: false, maxEffort: "max", models: [] } },
   "agent.messages.list": { ok: true, queryName: "agent.messages.list", result: { messages: [], truncated: false } },
+  "agent.peers.list": { ok: true, queryName: "agent.peers.list", result: { peers: [], peerMessagingEnabled: false } },
   "session.lease.read": { ok: true, queryName: "session.lease.read", result: { held: [SESSION_ID], unknown: [] } },
   "extensions.links.list": { ok: true, queryName: "extensions.links.list", result: { schemes: [] } },
   "browser.webmcp.list": { ok: true, queryName: "browser.webmcp.list", result: { pageId: "page-fixture", status: "unavailable", tools: [], truncated: false, untrusted: true, invocationAvailable: false, reason: "No connected browser" } },
@@ -430,6 +522,11 @@ const QUERY_RESPONSES = {
   "fs.file.readText": { ok: false, queryName: "fs.file.readText", error: { code: "CAPABILITY_UNAVAILABLE", message: "No system files in this contract fixture" } },
   "fs.file.readChunk": { ok: false, queryName: "fs.file.readChunk", error: { code: "CAPABILITY_UNAVAILABLE", message: "No system files in this contract fixture" } },
   "session.cache.get": { ok: true, queryName: "session.cache.get", result: { cache: null } },
+  "session.rewind.preview": { ok: true, queryName: "session.rewind.preview", result: {
+    targetId: "rewind-user", previousLeafId: "rewind-assistant", newLeafId: null,
+    droppedTurns: 1, droppedMessages: 2, droppedTurnIds: ["rewind-user"],
+    files: [], hasUntrackedShellCommands: false, approximate: false, previewToken: "rewind-preview-fixture",
+  } },
   "shell.view.read": { ok: true, queryName: "shell.view.read", result: { available: false, reason: "No recorded trace" } },
   "shell.view.release": { ok: true, queryName: "shell.view.release", result: { released: true } },
   "live.webrtc.connect": { ok: false, queryName: "live.webrtc.connect", error: { code: "UNAVAILABLE", message: "No Live account" } },
@@ -479,6 +576,7 @@ const QUERY_RESPONSES = {
   "residents.list": { ok: true, queryName: "residents.list", result: RESIDENTS },
   "session.state": { ok: true, queryName: "session.state", result: SNAPSHOT },
   "home.get": { ok: true, queryName: "home.get", result: HOME },
+  "models.provider.iconPreview": { ok: true, queryName: "models.provider.iconPreview", result: {} },
   "models.get": {
     ok: true,
     queryName: "models.get",
@@ -757,6 +855,15 @@ const QUERY_RESPONSES = {
     result: { workspaceId: WORKSPACE_ID, oid: UPSTREAM_COMMIT, path: "src/index.ts", patch: "", binary: false, truncated: false },
   },
   "github.repositories.list": { ok: true, queryName: "github.repositories.list", result: { workspaceId: WORKSPACE_ID, repositories: [] } },
+  "gitlab.repositories.list": { ok: true, queryName: "gitlab.repositories.list", result: { workspaceId: WORKSPACE_ID, repositories: [{ remote: "gitlab", host: "gitlab.example.com", ownerRepo: "group/subgroup/project", url: "https://gitlab.example.com/group/subgroup/project" }] } },
+  "gitlab.auth.get": { ok: true, queryName: "gitlab.auth.get", result: { host: "gitlab.example.com", available: true, authenticated: true } },
+  "gitlab.items.list": { ok: true, queryName: "gitlab.items.list", result: { repository: { remote: "gitlab", host: "gitlab.example.com", ownerRepo: "group/subgroup/project", url: "https://gitlab.example.com/group/subgroup/project" }, items: [], totalCount: 0 } },
+  "gitlab.items.get": { ok: true, queryName: "gitlab.items.get", result: { repository: { remote: "gitlab", host: "gitlab.example.com", ownerRepo: "group/subgroup/project", url: "https://gitlab.example.com/group/subgroup/project" }, item: { kind: "pr", number: 1, title: "Fixture MR", body: "", url: "https://gitlab.example.com/group/subgroup/project/-/merge_requests/1", state: "open", author: "fixture", updatedAt: "2026-11-01T00:00:00Z", labels: [], commentCount: 0 }, checks: [] } },
+  "gitlab.discussion.list": { ok: true, queryName: "gitlab.discussion.list", result: { comments: [] } },
+  "gitlab.mr.files": { ok: true, queryName: "gitlab.mr.files", result: { files: [], headOid: "abc" } },
+  "gitlab.mr.diff": { ok: true, queryName: "gitlab.mr.diff", result: { path: "src/index.ts", patch: "", headOid: "abc" } },
+  "gitlab.pipelines.list": { ok: true, queryName: "gitlab.pipelines.list", result: { pipelines: [] } },
+  "gitlab.pipeline.get": { ok: true, queryName: "gitlab.pipeline.get", result: { pipeline: { id: 1, ref: "main", status: "success", sha: "abc", updatedAt: "2026-11-01T00:00:00Z", url: "https://gitlab.example.com/group/subgroup/project/-/pipelines/1" }, checks: [] } },
   "github.items.list": { ok: true, queryName: "github.items.list", result: { repository: { remote: "origin", host: "github.com", ownerRepo: "acme/repo", url: "https://github.com/acme/repo" }, items: [], totalCount: 0 } },
   "github.items.get": { ok: true, queryName: "github.items.get", result: { repository: { remote: "origin", host: "github.com", ownerRepo: "acme/repo", url: "https://github.com/acme/repo" }, item: { kind: "issue", number: 1, title: "Example", body: "", url: "https://github.com/acme/repo/issues/1", state: "open", author: "fixture", updatedAt: "2026-11-01T00:00:00Z", labels: [], commentCount: 0 }, checks: [] } },
   "github.discussion.list": { ok: true, queryName: "github.discussion.list", result: { comments: [] } },
@@ -782,6 +889,11 @@ const QUERY_RESPONSES = {
     queryName: "github.pr.checks",
     result: { workspaceId: WORKSPACE_ID, pullRequestNumber: 1, checks: [], overall: "neutral" },
   },
+  "secrets.detectPaste": { ok: false, queryName: "secrets.detectPaste", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
+  "secrets.register": { ok: false, queryName: "secrets.register", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
+  "secrets.listMeta": { ok: false, queryName: "secrets.listMeta", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
+  "secrets.remove": { ok: false, queryName: "secrets.remove", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
+  "secrets.activate": { ok: false, queryName: "secrets.activate", error: { code: "CAPABILITY_UNAVAILABLE", message: "No Runtime for this contract fixture" } },
 } satisfies { readonly [K in QueryName]: ClientQueryResponse<K> };
 
 const COMMAND_RUNTIME_INSTALL: ClientCommandRequest<"runtime.install"> = {
@@ -801,6 +913,24 @@ const COMMAND_SESSION_RESUME: ClientCommandRequest<"session.resume"> = {
 const COMMAND_REQUESTS: ReadonlyArray<ClientCommandRequest> = [
   COMMAND_RUNTIME_INSTALL,
   COMMAND_SESSION_RESUME,
+  {
+    commandName: "workspace.move",
+    requestId: "cmd-workspace-move" as CommandRequestId,
+    idempotencyKey: "idem-workspace-move" as IdempotencyKey,
+    input: { workspaceId: WORKSPACE_ID, destination: "/workspace/renamed" },
+  },
+  {
+    commandName: "agent.command.invoke",
+    requestId: "cmd-agent-invoke" as CommandRequestId,
+    idempotencyKey: "idem-agent-invoke" as IdempotencyKey,
+    input: { agentId: AGENT_ID, expectedGeneration: 1, command: "session", args: "info" },
+  },
+  {
+    commandName: "agent.view.focus",
+    requestId: "cmd-agent-focus" as CommandRequestId,
+    idempotencyKey: "idem-agent-focus" as IdempotencyKey,
+    input: { agentId: AGENT_ID },
+  },
 ];
 
 /**
@@ -809,20 +939,12 @@ const COMMAND_REQUESTS: ReadonlyArray<ClientCommandRequest> = [
  * carries exactly the requestId its request carried — the adapter must
  * never rewrite or re-derive it.
  */
-const COMMAND_ACCEPTED: ReadonlyArray<ClientCommandAccepted> = [
-  {
-    commandName: "runtime.install",
-    requestId: COMMAND_RUNTIME_INSTALL.requestId,
-    status: "accepted",
-    acceptedAt: T_ACCEPTED,
-  },
-  {
-    commandName: "session.resume",
-    requestId: COMMAND_SESSION_RESUME.requestId,
-    status: "accepted",
-    acceptedAt: T_ACCEPTED,
-  },
-];
+const COMMAND_ACCEPTED: ReadonlyArray<ClientCommandAccepted> = COMMAND_REQUESTS.map(request => ({
+  commandName: request.commandName,
+  requestId: request.requestId,
+  status: "accepted",
+  acceptedAt: T_ACCEPTED,
+}));
 
 const SNAPSHOT_EVENT: ClientEvent = {
   authorityEpoch: AUTHORITY_EPOCH,

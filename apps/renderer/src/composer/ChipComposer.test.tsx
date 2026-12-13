@@ -1,6 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
+import { CHAT_WORKSPACE_ID, type StudioClient } from "@omp-studio/client-contract";
+import { Runtime195Provider } from "../client/Runtime195Context";
+import { resolveRuntimeCapabilities } from "../client/runtimeCapabilities";
+import { filePanelDrop } from "../files/fileCapsule";
+import { inputMode } from "./inputMode";
+import { PreviewModeProvider } from "../preview/PreviewContext";
 
 import { ChipComposer, type ChipComposerHandle } from "./ChipComposer";
 import { CHIP_SCROLL_FADE_PX, CHIP_SCROLL_PX_PER_SEC, chipScrollMotion, insertPlainText } from "./editorDom";
@@ -12,12 +18,66 @@ import { splitChipLabel, type PromptImage } from "./types";
 import { I18nProvider } from "../i18n";
 import * as ingest from "./ingest";
 import { dragComposerCapsule } from "./capsuleDrag";
-import { composerDropAt } from "./composerDrop";
+import { SpatialHitIndex } from "../dock/interaction/SpatialHitIndex";
 import { PreviewFileTree } from "../preview/surfaces";
+import { DEFAULT_INPUT_PREFERENCES, InputPreferencesContext } from "./InputPreferences";
+
+it.each(["wrapped", "inline", "editable", "file"])("large paste supports %s after secret detection", async choice => {
+  const ref = createRef<ChipComposerHandle>();
+  const importAttachment = vi.fn(async () => ({ uri: "local://notes.md", path: "notes.md" }));
+  render(<I18nProvider forcedLanguage="en"><InputPreferencesContext.Provider value={{ ...DEFAULT_INPUT_PREFERENCES, "paste.largeMenuThreshold": 3 }}>
+    <ChipComposer ref={ref} secrets={passthroughSecrets()} importAttachment={importAttachment} />
+  </InputPreferencesContext.Provider></I18nProvider>);
+  const editor = editorOf(); editor.focus(); stubNativeEditing(editor);
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? "line one\nline two\nline three\nline four" : "" } });
+  const names = { wrapped: /Attach as wrapped block/, inline: /Attach as inline text/, editable: /Insert editable text/, file: /Save as session file/ };
+  fireEvent.click(await screen.findByRole("button", { name: names[choice as keyof typeof names] }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toContain(choice === "file" ? "local://notes.md" : "line one"));
+  if (choice === "wrapped" || choice === "inline") {
+    expect(ref.current!.getSnapshot().richText).toContainEqual(expect.objectContaining({ type: "paste", wrapped: choice === "wrapped" }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste1" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Expand/ }));
+    await waitFor(() => expect(ref.current!.getSnapshot().doc.nodes.some(n => n.type === "chip" && n.chip.kind === "paste")).toBe(false));
+  }
+});
+
+it("secret-bearing large pastes never offer a plain file and preview does not reveal the value", async () => {
+  const ref = createRef<ChipComposerHandle>();
+  const query = vi.fn(async () => ({ detected: true, richText: ["safe\n", { type: "secret", id: "protected", ephemeral: true, ref: "hidden" }], atoms: [] }));
+  render(<I18nProvider forcedLanguage="en"><InputPreferencesContext.Provider value={{ ...DEFAULT_INPUT_PREFERENCES, "paste.largeMenuThreshold": 2 }}>
+    <ChipComposer ref={ref} secrets={{ sessionId: "s", client: { query: query as unknown as StudioClient["query"] } }} importAttachment={vi.fn()} />
+  </InputPreferencesContext.Provider></I18nProvider>);
+  const editor = editorOf(); editor.focus();
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? "safe\nprivate-value\nend" : "" } });
+  const choice = await screen.findByRole("button", { name: /Attach as inline text/ });
+  expect(screen.queryByRole("button", { name: /Save as session file/ })).toBeNull();
+  fireEvent.click(choice);
+  fireEvent.click(await screen.findByRole("button", { name: "Paste1" }));
+  expect((await screen.findByRole("dialog")).textContent).not.toContain("private-value");
+  expect(screen.getByRole("dialog").textContent).toContain("Protected secret");
+});
+
+it("cancelling a pending video chip aborts the upload and never inserts its late result", async () => {
+  const ref = createRef<ChipComposerHandle>();
+  const pending = Promise.withResolvers<{ uri: string; path: string }>();
+  let signal: AbortSignal | undefined;
+  const importAttachment = vi.fn((_name: string, _data: string, options?: { signal?: AbortSignal }) => { signal = options?.signal; return pending.promise; });
+  render(<I18nProvider forcedLanguage="en"><ChipComposer ref={ref} secrets={false} importAttachment={importAttachment} /></I18nProvider>);
+  const editor = editorOf(); editor.focus();
+  fireEvent.paste(editor, { clipboardData: { files: [new File(["video"], "clip.mp4", { type: "video/mp4" })], getData: () => "" } });
+  await waitFor(() => expect(importAttachment).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel clip.mp4" }));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve({ uri: "local://clip.mp4", path: "clip.mp4" }));
+  expect(ref.current!.getSnapshot().doc.nodes.some(n => n.type === "chip")).toBe(false);
+});
 
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(globalThis, "ompStudioChrome");
+  window.history.replaceState({}, "", "/");
 });
 
 it("switches draft image labels without changing text, image bytes, or sending", () => {
@@ -108,19 +168,22 @@ it("keeps rich paste at its original caret when clipboard image decoding finishe
   const image = png("aW1hZ2U=");
   const readImage = vi.spyOn(ingest, "fileToPromptImage").mockReturnValue(pending.promise);
   try {
-    render(<ChipComposer ref={ref} onSubmit={send} />);
+    render(<ChipComposer ref={ref} onSubmit={send} secrets={passthroughSecrets()} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "left right");
+    typeText(editor, "left right");
     selectText(editor.firstChild!, 5);
     const html = '<p><strong>PASTE</strong></p><img src="file:///clipboard.png" alt="picture"><p>TAIL</p>';
-    fireEvent.paste(editor, { clipboardData: {
-      files: [new File(["bytes"], "clipboard.png", { type: "image/png" })],
-      getData: (type: string) => type === "text/html" ? html : "PASTE TAIL",
-    } });
+    const values = new Map([["text/html", html], ["text/plain", "PASTE TAIL"]]);
+    const files = [new File(["bytes"], "clipboard.png", { type: "image/png" })];
+    fireEvent.paste(editor, { clipboardData: { files, getData: (type: string) => values.get(type) ?? "" } });
+    // Chromium releases clipboard contents as soon as the synchronous event exits.
+    values.clear();
+    files.splice(0);
     await waitFor(() => expect(readImage).toHaveBeenCalledOnce());
     selectText(editor.firstChild!, 10);
     await act(async () => { pending.resolve(image); });
+    await waitFor(() => expect(ref.current!.getSnapshot().images).toEqual([image]));
     const snapshot = ref.current!.getSnapshot();
     const imageIndex = snapshot.doc.nodes.findIndex(node => node.type === "chip" && node.chip.kind === "image");
     const textOf = (nodes: typeof snapshot.doc.nodes) => nodes.map(node => node.type === "text" ? node.value : "").join("");
@@ -167,9 +230,82 @@ function binding(): ComposerDictationBinding {
   return { enabled: true, active: false, toggleShortcut: "", onStart: vi.fn(), onStop: vi.fn(), onCancel: vi.fn(), onInterrupt: vi.fn() };
 }
 
-function pasteText(editor: HTMLElement, text: string): void {
-  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? text : "" } });
+// Keyboard/menu/dictation tests seed actual typed input. Clipboard tests below
+// explicitly connect the Runtime detection channel and await its result.
+function typeText(editor: HTMLElement, text: string): void {
+  act(() => insertPlainText(editor, text));
+  fireEvent.input(editor, { inputType: "insertText", data: text });
 }
+
+function passthroughSecrets() {
+  return {
+    sessionId: "session-test",
+    client: {
+      query: vi.fn(async (_name: string, input: { text?: string }) => ({
+        detected: false,
+        richText: input?.text ? [input.text] : [],
+        atoms: [],
+      })) as unknown as import("@omp-studio/client-contract").StudioClient["query"],
+    },
+  };
+}
+
+it.each([
+  { label: "plain text", plain: "ordinary clipboard text", html: "", expected: "ordinary clipboard text" },
+  { label: "HTML", plain: "heading", html: "<h1>heading</h1>", expected: "# heading" },
+])("inserts $label after clipboard contents expire during secret detection", async ({ plain, html, expected }) => {
+  const ref = createRef<ChipComposerHandle>();
+  const pending = Promise.withResolvers<{ detected: boolean; richText: string[]; atoms: [] }>();
+  const detect = vi.fn(() => pending.promise);
+  const secrets = { sessionId: "session-test", client: { query: detect as unknown as StudioClient["query"] } };
+  render(<ChipComposer ref={ref} secrets={secrets} />);
+  const editor = editorOf();
+  editor.focus();
+  const values = new Map([["text/plain", plain], ["text/html", html]]);
+  const files: File[] = [];
+  fireEvent.paste(editor, { clipboardData: { files, getData: (type: string) => values.get(type) ?? "" } });
+  values.clear();
+  files.splice(0);
+  await waitFor(() => expect(detect).toHaveBeenCalled());
+  expect(ref.current!.getSnapshot().text).toBe("");
+  await act(async () => { pending.resolve({ detected: false, richText: [plain], atoms: [] }); });
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toBe(expected));
+});
+
+it("captures plain-only once and leaves the next HTML paste rich while detection is pending", async () => {
+  const ref = createRef<ChipComposerHandle>();
+  const pending = Promise.withResolvers<{ detected: boolean; richText: string[]; atoms: [] }>();
+  const secrets = { sessionId: "session-test", client: { query: vi.fn(() => pending.promise) as unknown as StudioClient["query"] } };
+  render(<ChipComposer ref={ref} secrets={secrets} />);
+  const editor = editorOf();
+  editor.focus();
+  fireEvent.keyDown(editor, { key: "v", ctrlKey: true, shiftKey: true });
+  const first = new Map([["text/plain", "first"], ["text/html", "<h1>first</h1>"]]);
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => first.get(type) ?? "" } });
+  first.clear();
+  const second = new Map([["text/plain", "second"], ["text/html", "<h1>second</h1>"]]);
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => second.get(type) ?? "" } });
+  second.clear();
+  await act(async () => { pending.resolve({ detected: false, richText: [], atoms: [] }); });
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toContain("# second"));
+  expect(ref.current!.getSnapshot().text).toContain("first");
+  expect(ref.current!.getSnapshot().text).not.toContain("# first");
+});
+
+it.each([false, true])("allows ordinary HTML paste in intentional no-secret/preview mode, preview=%s", async preview => {
+  if (preview) window.history.replaceState({}, "", "/?preview=1&marks=off");
+  const ref = createRef<ChipComposerHandle>();
+  const onError = vi.fn();
+  render(<PreviewModeProvider><ChipComposer ref={ref} {...(preview ? {} : { secrets: false as const })} onError={onError} /></PreviewModeProvider>);
+  const editor = editorOf();
+  editor.focus();
+  const values = new Map([["text/plain", "ordinary heading"], ["text/html", "<h1>ordinary heading</h1>"]]);
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => values.get(type) ?? "" } });
+  values.clear();
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toBe("# ordinary heading"));
+  expect(onError).not.toHaveBeenCalled();
+  expect(screen.queryByText(/paste not inserted|粘贴未插入/u)).toBeNull();
+});
 
 describe("ChipComposer dictation", () => {
   afterEach(() => {
@@ -183,7 +319,7 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer ref={ref} onChange={onChange} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "before after");
+    typeText(editor,"before after");
     selectText(editor.firstChild!, 7);
     stubNativeEditing(editor);
     onChange.mockClear();
@@ -223,11 +359,11 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer ref={ref} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "left right");
+    typeText(editor,"left right");
     selectText(editor.firstChild!, 5);
     stubNativeEditing(editor);
     act(() => ref.current!.beginDictation("a"));
-    pasteText(editor, "typed ");
+    typeText(editor,"typed ");
     act(() => {
       ref.current!.updateDictation("a", "voice ", "partial");
       expect(ref.current!.commitDictation("a", "voice ")).toEqual({ applied: true, unchanged: false });
@@ -240,7 +376,7 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer ref={ref} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "left selected right");
+    typeText(editor,"left selected right");
     selectText(editor.firstChild!, 5, 13);
     stubNativeEditing(editor);
     act(() => ref.current!.beginDictation("a"));
@@ -260,7 +396,7 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer ref={ref} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "original");
+    typeText(editor,"original");
     selectText(editor.firstChild!, 2);
     stubNativeEditing(editor);
     act(() => {
@@ -304,7 +440,7 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer dictation={dictation} onSubmit={onSubmit} onFollowUp={onFollowUp} onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/model");
+    typeText(editor,"/model");
     fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
     fireEvent.keyDown(editor, { key: "Enter", repeat: true });
     expect(dictation.onStop).toHaveBeenCalledTimes(1);
@@ -322,7 +458,7 @@ describe("ChipComposer dictation", () => {
     render(<ChipComposer ref={ref} dictation={dictation} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/model");
+    typeText(editor,"/model");
     fireEvent.keyDown(editor, { key: " ", code: "Space" });
     act(() => vi.advanceTimersByTime(1000));
     expect(dictation.onStart).not.toHaveBeenCalled();
@@ -400,12 +536,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "keep this draft" : ""),
-      },
-    });
+    typeText(editor, "keep this draft");
     act(() => {
       ref.current?.openCommandMenu();
     });
@@ -420,12 +551,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "keep this draft" : ""),
-      },
-    });
+    typeText(editor, "keep this draft");
     act(() => {
       ref.current?.openCommandMenu();
     });
@@ -451,22 +577,17 @@ describe("ChipComposer", () => {
     expect(modes).toEqual(["vibe"]);
   });
 
-  it("writes /compact into the composer from the overlay menu", () => {
+  it("appends /compact on a new line without replacing a draft from the overlay menu", () => {
     const ref = createRef<ChipComposerHandle>();
     render(<ChipComposer ref={ref} placeholder="msg" />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "keep this draft" : ""),
-      },
-    });
+    typeText(editor, "keep this draft");
     act(() => {
       ref.current?.openCommandMenu();
     });
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/compact/ }));
-    expect(ref.current?.getSnapshot().text).toBe("/compact ");
+    expect(ref.current?.getSnapshot().text).toBe("keep this draft\n/compact ");
   });
 
   it("keeps the instruction after a typed /fast when the menu inserts a capsule", () => {
@@ -475,14 +596,9 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "/fast" : ""),
-      },
-    });
+    typeText(editor, "/fast");
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/fast/ }));
-    pasteText(editor, "帮我加速");
+    typeText(editor,"帮我加速");
     expect(onRunCommand).not.toHaveBeenCalled();
     const snapshot = ref.current?.getSnapshot();
     expect(snapshot?.text).toBe("帮我加速");
@@ -495,12 +611,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "keep this draft" : ""),
-      },
-    });
+    typeText(editor, "keep this draft");
     act(() => {
       ref.current?.openCommandMenu();
     });
@@ -515,12 +626,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" onRunCommand={onRunCommand} />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "/model" : ""),
-      },
-    });
+    typeText(editor, "/model");
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/model/ }));
     expect(onRunCommand).toHaveBeenCalledWith(expect.objectContaining({ name: "model" }), "");
     expect(ref.current?.getSnapshot().text).toBe("");
@@ -531,12 +637,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "see src/app" : ""),
-      },
-    });
+    typeText(editor, "see src/app");
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
     expect(ref.current?.getSnapshot().text).toBe("see src/app");
   });
@@ -546,12 +647,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "a/model" : ""),
-      },
-    });
+    typeText(editor, "a/model");
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
     act(() => {
       ref.current?.openCommandMenu();
@@ -565,12 +661,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} placeholder="msg" />);
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "/model" : ""),
-      },
-    });
+    typeText(editor, "/model");
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
@@ -586,11 +677,11 @@ describe("ChipComposer", () => {
     render(<><button type="button">Outside</button><ChipComposer ref={ref} /></>);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/mod");
+    typeText(editor,"/mod");
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
     if (close === "Escape") fireEvent.keyDown(editor, { key: "Escape" });
     else fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
-    pasteText(editor, "el");
+    typeText(editor,"el");
     expect(ref.current!.getSnapshot().text).toBe("/model");
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
     screen.getByRole("button", { name: "Outside" }).focus();
@@ -599,7 +690,7 @@ describe("ChipComposer", () => {
     act(() => ref.current!.openCommandMenu());
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
     act(() => ref.current!.clear());
-    pasteText(editor, "/");
+    typeText(editor,"/");
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
   });
 
@@ -608,11 +699,11 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} onSubmit={onSubmit} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/compact");
+    typeText(editor,"/compact");
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
-    pasteText(editor, separator);
+    typeText(editor,separator);
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
-    pasteText(editor, "keep the decisions");
+    typeText(editor,"keep the decisions");
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
     if (separator === " ") {
       fireEvent.keyDown(editor, { key: "Enter" });
@@ -626,11 +717,11 @@ describe("ChipComposer", () => {
     render(<ChipComposer ref={ref} />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/compac");
+    typeText(editor,"/compac");
     if (accept === "Tab") fireEvent.keyDown(editor, { key: "Tab" });
     else fireEvent.mouseDown(screen.getByRole("option", { name: /\/compact/ }));
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
-    pasteText(editor, "keep this context\nthen continue");
+    typeText(editor,"keep this context\nthen continue");
     expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
     expect(ref.current!.getSnapshot().text).toBe("/compact keep this context\nthen continue");
   });
@@ -639,7 +730,7 @@ describe("ChipComposer", () => {
     render(<ChipComposer />);
     const editor = editorOf();
     editor.focus();
-    pasteText(editor, "/mod");
+    typeText(editor,"/mod");
     expect(screen.getByRole("listbox", { name: "指令" })).toBeDefined();
     act(() => {
       selectText(editor.firstChild!, 0);
@@ -845,10 +936,10 @@ describe("ChipComposer", () => {
     expect(ref.current?.getSnapshot().text).toContain("/skill:beta");
   });
 
-  it("pastes a path as plain text instead of a capsule", () => {
+  it("pastes a path as plain text instead of a capsule", async () => {
     const ref = createRef<ChipComposerHandle>();
     const onChange = vi.fn();
-    render(<ChipComposer ref={ref} placeholder="msg" onChange={onChange} />);
+    render(<ChipComposer ref={ref} placeholder="msg" onChange={onChange} secrets={passthroughSecrets()} />);
     const editor = editorOf();
     editor.focus();
 
@@ -859,13 +950,13 @@ describe("ChipComposer", () => {
       },
     });
 
-    expect(ref.current?.getSnapshot().text).toBe("apps/renderer/src/App.tsx");
+    await waitFor(() => expect(ref.current?.getSnapshot().text).toBe("apps/renderer/src/App.tsx"));
     expect(editor.querySelector(".cm-chip")).toBeNull();
   });
 
-  it("strips markup from a rich-text paste", () => {
+  it("strips markup from a rich-text paste", async () => {
     const ref = createRef<ChipComposerHandle>();
-    render(<ChipComposer ref={ref} placeholder="msg" />);
+    render(<ChipComposer ref={ref} placeholder="msg" secrets={passthroughSecrets()} />);
     const editor = editorOf();
     editor.focus();
 
@@ -876,8 +967,8 @@ describe("ChipComposer", () => {
       },
     });
 
+    await waitFor(() => expect(ref.current?.getSnapshot().text).toBe("hello"));
     expect(editor.querySelector("b")).toBeNull();
-    expect(ref.current?.getSnapshot().text).toBe("hello");
   });
 
   it("folds the toolbar @ into an agent capsule and does not show @", async () => {
@@ -904,6 +995,18 @@ describe("ChipComposer", () => {
       (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").includes("@"),
     );
     expect(leftoverAt).toBe(false);
+  });
+
+  it("uses mention-read capability for scoped empty hints independently of RichText submission", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    const loadMentions = vi.fn(async () => []);
+    render(<I18nProvider forcedLanguage="en"><PreviewModeProvider switchEnabled={false}>
+      <ChipComposer ref={ref} secrets={false} nativeMentionsAvailable mentionCatalogAvailable={false} loadMentions={loadMentions} />
+    </PreviewModeProvider></I18nProvider>);
+    act(() => ref.current!.openMention("@"));
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Git" }));
+    expect(await screen.findByText("This Runtime does not support this mention category.")).toBeTruthy();
+    expect(loadMentions).toHaveBeenCalled();
   });
 
   it("opens a preview from a thumbnail and closes it without deleting the chip", () => {
@@ -1016,12 +1119,7 @@ describe("ChipComposer", () => {
     );
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "later" : ""),
-      },
-    });
+    typeText(editor, "later");
     fireEvent.keyDown(editor, { key: "Enter" });
     expect(onQueue).toHaveBeenCalledTimes(1);
     expect(onFollowUp).not.toHaveBeenCalled();
@@ -1041,12 +1139,7 @@ describe("ChipComposer", () => {
     );
     const editor = editorOf();
     editor.focus();
-    fireEvent.paste(editor, {
-      clipboardData: {
-        files: [],
-        getData: (type: string) => (type === "text/plain" ? "/btw why the rename?" : ""),
-      },
-    });
+    typeText(editor, "/btw why the rename?");
     fireEvent.keyDown(editor, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onQueue).not.toHaveBeenCalled();
@@ -1146,18 +1239,34 @@ describe("ChipComposer", () => {
 
 describe("dragging capsules", () => {
   const under = (elements: () => Element[]) => Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: vi.fn(elements) });
-  const caretAt = (pick: () => Range) => Object.defineProperty(document, "caretRangeFromPoint", { configurable: true, value: vi.fn(pick) });
+  const caretAt = (pick: (x: number) => Range) => Object.defineProperty(document, "caretRangeFromPoint", { configurable: true, value: vi.fn(pick) });
   afterEach(() => { Reflect.deleteProperty(document, "elementsFromPoint"); Reflect.deleteProperty(document, "caretRangeFromPoint"); vi.unstubAllGlobals(); });
   const mountComposer = () => {
     vi.stubGlobal("PointerEvent", MouseEvent);
     const ref = createRef<ChipComposerHandle>();
     const change = vi.fn();
     render(<div className="composer"><ChipComposer ref={ref} onChange={change} dropTarget={{ documentId: "doc-a", sessionId: "session-a", fileScope: { targetId: null, workspaceId: "preview-workspace" } }} onCapsuleDrag={(event, chip, target) => dragComposerCapsule(event, chip, target, { store: null, zh: true })} /></div>);
-    return { ref, change, editor: screen.getByRole("textbox") };
+    const editor = screen.getByRole("textbox");
+    vi.spyOn(editor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 220, 45));
+    return { ref, change, editor };
   };
   const order = (ref: { current: ChipComposerHandle | null }) => ref.current!.getSnapshot().doc.nodes.map(node => node.type === "chip" ? `[${node.chip.label}]` : node.value).join("");
 
-  it("moves a capsule to where it is dropped in the text and keeps the draft in sync", () => {
+  it("copies an open image window to the matching input only", () => {
+    const { editor, ref } = mountComposer();
+    under(() => [editor]);
+    const file = { fileId: "photo", targetId: null, scope: "workspace" as const, title: "photo.png", path: "dir/photo.png", workspaceId: "preview-workspace" };
+    const point = { x: 10, y: 20 };
+    for (const workspaceId of ["elsewhere", file.workspaceId]) {
+      const drag = filePanelDrop(document, { ...file, workspaceId }, true)!;
+      act(() => { drag.hover(point); drag.drop(point); });
+      expect(editor.querySelectorAll(".cm-chip-image")).toHaveLength(workspaceId === file.workspaceId ? 1 : 0);
+    }
+    expect(ref.current!.getSnapshot().doc.nodes).toContainEqual(expect.objectContaining({ type: "chip", chip: expect.objectContaining({ path: file.path }) }));
+    expect(editor.closest("[data-capsule-over]")).toBeNull();
+  });
+
+  it("moves a capsule to where it is dropped in the text and keeps the draft in sync", async () => {
     const { ref, change, editor } = mountComposer();
     act(() => ref.current!.setSnapshot({ text: "", images: [], doc: { nodes: [{ type: "chip", chip: { id: "skill-1", kind: "skill", label: "review", name: "review" } }, { type: "text", value: " check this file" }] } }));
     const text = [...editor.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.includes("check")) as Text;
@@ -1168,10 +1277,42 @@ describe("dragging capsules", () => {
     fireEvent.pointerDown(chip, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { clientX: 80, clientY: 12 });
     expect(chip.classList.contains("is-drag-origin")).toBe(true);
+    await waitFor(() => expect(document.querySelector("[data-capsule-over]")).not.toBeNull());
     fireEvent.pointerUp(window, { clientX: 80, clientY: 12 });
     expect(order(ref)).toBe("check this [review] file");
     expect(chip.classList.contains("is-drag-origin")).toBe(false);
     expect(change).toHaveBeenCalled();
+  });
+
+  it("tracks the insertion caret across the editor and accepts a quick capsule reorder", () => {
+    const { ref, editor } = mountComposer();
+    act(() => ref.current!.setSnapshot({ text: "", images: [], doc: { nodes: [
+      { type: "chip", chip: { id: "skill-1", kind: "skill", label: "review", name: "review" } },
+      { type: "text", value: " check this file" },
+    ] } }));
+    const text = [...editor.childNodes].find(node => node.textContent?.includes("check")) as Text;
+    caretAt(x => {
+      const range = document.createRange();
+      range.setStart(text, text.data.indexOf(x < 100 ? " this" : " file"));
+      range.collapse(true);
+      return Object.assign(range, { getClientRects: () => [new DOMRect(x, 8, 0, 20)] });
+    });
+    const caret = document.querySelector<HTMLElement>(".cm-drop-caret")!;
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(editor.querySelector(".cm-chip")!, { button: 0, clientX: 10, clientY: 10 });
+      for (const x of [70, 140]) {
+        fireEvent.pointerMove(window, { clientX: x, clientY: 12 });
+        act(() => vi.advanceTimersToNextFrame());
+        expect(caret.style.transform).toBe(`translate(${x - 1}px, 8px)`);
+      }
+      fireEvent.pointerUp(window, { clientX: 140, clientY: 12 });
+      expect(order(ref)).toBe("check this [review] file");
+      expect(caret.classList.contains("is-visible")).toBe(false);
+    } finally {
+      fireEvent.keyDown(window, { key: "Escape" });
+      vi.useRealTimers();
+    }
   });
 
   it("puts the capsule back when the drag is cancelled", () => {
@@ -1189,8 +1330,15 @@ describe("dragging capsules", () => {
   it("does not add the same conversation twice and never targets the box's own conversation", () => {
     const { ref, editor } = mountComposer();
     under(() => [editor]);
-    expect(composerDropAt(document, { x: 1, y: 1 }, { sessionId: "session-a" })).toBeNull();
-    const target = composerDropAt(document, { x: 1, y: 1 }, { documentId: "doc-b", sessionId: "session-b" })!;
+    const targetFor = (sessionId: string) => {
+      const index = new SpatialHitIndex({ surface: document, composer: { sessionId } }, () => {});
+      index.hit({ x: 1, y: 1 }, false, 0);
+      const result = index.hit({ x: 1, y: 1 }, false, 120);
+      index.dispose();
+      return result?.composer;
+    };
+    expect(targetFor("session-a")).toBeUndefined();
+    const target = targetFor("session-b")!;
     const chip = { kind: "session" as const, label: "Other", sessionReference: { sessionId: "session-b", source: { targetId: null, workspaceId: "ws" as never, title: "Other" }, messages: [] } };
     act(() => { target.insertAt(chip, { x: 1, y: 1 }); target.insertAt(chip, { x: 1, y: 1 }); });
     expect(editor.querySelectorAll(".cm-chip-session")).toHaveLength(1);
@@ -1220,8 +1368,98 @@ describe("dragging capsules", () => {
     under(() => [editor]);
     fireEvent.pointerDown(row, { button: 0, clientX: 10, clientY: 300 });
     fireEvent.pointerMove(window, { clientX: 60, clientY: 20 });
-    await waitFor(() => expect(document.querySelector(".capsule-ghost")?.textContent).toContain(row.querySelector(".fname")!.textContent!));
+    await waitFor(() => expect(document.querySelector("[data-capsule-over]")).not.toBeNull());
+    expect(document.querySelector(".capsule-ghost")?.textContent).toContain(row.querySelector(".fname")!.textContent!);
     fireEvent.pointerUp(window, { clientX: 60, clientY: 20 });
     expect(editor.querySelector(".cm-chip")?.getAttribute("title")).toBe(row.dataset.file);
   });
+});
+
+it("keeps Chat mention scopes and the long-paste actions compatible with a tool-free session", async () => {
+  const ref = createRef<ChipComposerHandle>();
+  render(<I18nProvider forcedLanguage="en"><InputPreferencesContext.Provider value={{ ...DEFAULT_INPUT_PREFERENCES, "paste.largeMenuThreshold": 2 }}>
+    <ChipComposer ref={ref} sessionKind="chat" secrets={false} importAttachment={vi.fn()} />
+  </InputPreferencesContext.Provider></I18nProvider>);
+  act(() => ref.current!.openMention("@"));
+  expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Files", "Models", "Chat", "Secrets"]);
+  act(() => ref.current!.clear());
+  const editor = editorOf();
+  editor.focus();
+  fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? "one\ntwo\nthree" : "" } });
+  const inline = await screen.findByRole("button", { name: /Attach as inline text/ });
+  expect(screen.queryByRole("button", { name: /Save as session file/ })).toBeNull();
+  fireEvent.click(inline);
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toContain("one"));
+});
+
+it("attaches a local Chat PDF and video as absolute file mentions", async () => {
+  const files = [new File(["document"], "a report.pdf"), new File(["video"], "clip.mp4", { type: "video/mp4" })];
+  const resolveDroppedPaths = vi.fn(async (_workspace: string, paths: readonly string[]) => paths.map((path, index) => ({
+    ok: true, kind: "file", scope: "absolute", path, name: files[index]!.name,
+  })));
+  Object.assign(globalThis, { ompStudioChrome: {
+    getPathForFile: (file: File) => "D:/Notes/" + file.name,
+    resolveDroppedPaths,
+  } });
+  const ref = createRef<ChipComposerHandle>();
+  render(<ChipComposer ref={ref} sessionKind="chat" secrets={false} workspaceId={CHAT_WORKSPACE_ID} />);
+  fireEvent.paste(editorOf(), { clipboardData: { files, getData: () => "" } });
+  await waitFor(() => expect(ref.current!.getSnapshot().text).toContain("@D:/Notes/clip.mp4"));
+  expect(ref.current!.getSnapshot().text).toContain('@"D:/Notes/a report.pdf"');
+  expect(resolveDroppedPaths).toHaveBeenCalledWith(CHAT_WORKSPACE_ID, ["D:/Notes/a report.pdf", "D:/Notes/clip.mp4"]);
+});
+
+it.each([true, false])("completes partial mention categories without a catalog (modern %s)", async modern => {
+  const ref = createRef<ChipComposerHandle>();
+  const onSubmit = vi.fn();
+  render(<Runtime195Provider value={resolveRuntimeCapabilities({ version: modern ? "19.5.0" : "19.4.3" })}>
+    <ChipComposer ref={ref} secrets={false} onSubmit={onSubmit} loadMentions={async () => []} />
+  </Runtime195Provider>);
+  const editor = screen.getByRole("textbox");
+  typeText(editor, "notes @mc");
+  expect(await screen.findByRole("option", { name: /@mcp:/i })).toBeTruthy();
+  fireEvent.keyDown(editor, { key: "Tab" });
+  expect(ref.current!.getSnapshot().text).toBe(modern ? "notes @int:" : "notes @mcp:");
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it("runs a space-delimited command without sending surrounding text or losing a chip", () => {
+  const ref = createRef<ChipComposerHandle>(), run = vi.fn(), submit = vi.fn();
+  render(<ChipComposer ref={ref} secrets={false} onSubmit={submit} onRunCommand={run} />);
+  const editor = screen.getByRole("textbox");
+  act(() => ref.current!.insertChip({ kind: "file", path: "notes.md", label: "notes.md" }));
+  typeText(editor, "keep a/b /tree");
+  fireEvent(document, new Event("selectionchange"));
+  fireEvent.keyDown(editor, { key: "Enter" });
+  expect(run.mock.calls[0]?.[0].name).toBe("tree");
+  expect(ref.current!.getSnapshot().text).toContain("keep a/b");
+  expect(ref.current!.getSnapshot().text).not.toContain("/tree");
+  expect(editor.querySelector(".cm-chip-file")).toBeTruthy();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each(["? ", "! ", "!! ", "$ ", "$$ "])("removes just the leading mode %s on Backspace", prefix => {
+  const ref = createRef<ChipComposerHandle>();
+  render(<ChipComposer ref={ref} secrets={false} dropTarget={{ documentId: "doc", sessionId: "s" }} />);
+  const editor = screen.getByRole("textbox");
+  typeText(editor, prefix + "keep");
+  window.getSelection()!.collapse(editor.firstChild, prefix.length);
+  fireEvent.keyDown(editor, { key: "Backspace" });
+  expect(ref.current!.getSnapshot().text).toBe("keep");
+});
+
+it("treats a shell prefix as ordinary draft text in Chat", () => {
+  render(<ChipComposer sessionKind="chat" secrets={false} dropTarget={{ documentId: "chat", sessionId: "s" }} />);
+  const editor = screen.getByRole("textbox");
+  typeText(editor, "!! keep");
+  window.getSelection()!.collapse(editor.firstChild, 3);
+  expect(fireEvent.keyDown(editor, { key: "Backspace" })).toBe(true);
+  expect(editor.textContent).toBe("!! keep");
+});
+
+it("distinguishes native cells from shell variables and copied shell prompts", () => {
+  expect(inputMode("$HOME")).toBeUndefined();
+  expect(inputMode("$ git status")).toBeUndefined();
+  expect(inputMode("$ print(42)")).toMatchObject({ kind: "python", body: "print(42)" });
+  expect(inputMode("!!echo ok")).toMatchObject({ kind: "bash", prefix: "!!", body: "echo ok" });
 });

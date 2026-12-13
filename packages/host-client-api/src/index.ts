@@ -23,6 +23,7 @@ export type {
   HostCatalogEntry,
   HostDiagnosticsFactory,
   HostExtensibilityService,
+  HostManagedSkillSources,
   HostMcpService,
   HostAgentDefinitionsService,
   HostInteractionRespondInput,
@@ -49,6 +50,7 @@ export type {
   HostSystemFileService,
   HostGitService,
   HostGitHubService,
+  HostGitLabService,
 } from "./services.js";
 
 export {
@@ -68,3 +70,5 @@ export { mapRemoteInteractionToClient, sanitizeApprovalDetail } from "./interact
 export { HostEventBus, HostEventCursor, eventMatchesScope } from "./events.js";
 export type { HostEventContext, HostEventSeed, HostEventSeedBase } from "./events.js";
 export * from "./shared-reads.js";
+export * from "./shared-environment-reads.js";
+export { readInputPreferences } from "./input-preferences.js";

@@ -1,3 +1,7 @@
+import type { RichTextPart } from "@omp-studio/studio-protocol";
+import { composerDocToRichText, richTextToComposerDoc } from "../composer/richTextAdapter";
+import { copyRichMessage, writeRichClipboard } from "../composer/richPaste";
+import { chipPayload } from "../composer/ingest";
 import { GitHubReferencePreview } from "../composer/GitHubReferencePreview";
 import { SessionReferenceDialog } from "../composer/SessionReferenceDialog";
 import { useSessionReferences } from "../composer/SessionReferences";
@@ -16,13 +20,14 @@ import {
 import { ImagePreview, type ImagePreviewSubject } from "../composer/ImagePreview";
 import { chipIconName, imagePreviewUrl } from "../composer/ingest";
 import { chipCopyToken, displayDocForUserMessage, docHasDisplayChips } from "../composer/serialize";
-import type { ComposerChip, ComposerDoc } from "../composer/types";
+import type { ComposerChip, ComposerDoc, ComposerNode } from "../composer/types";
 import { splitChipLabel } from "../composer/types";
 import { Icon } from "../icons";
 import { renderMagicKeywordText } from "../MagicKeywordText";
 import { syncChipTruncation } from "../composer/editorDom";
 import { MarkdownText } from "./markdown";
 import { attachUserThumbs, type UserMessageThumb } from "./userMessageThumbs";
+import "../composer/capabilityPills.css";
 
 function ChipLabel({ label }: { label: string }) {
   const { stem, ext } = splitChipLabel(label);
@@ -55,7 +60,7 @@ function SessionUserCapsule({ chip, reference }: { chip: ComposerChip; reference
     count ? t("sessionReference.attached", { count }) : "",
   ].filter(Boolean).join(" · ");
   return <>
-    <span className="cm-chip cm-chip-session is-static" title={reference.sessionId} data-copy={chipCopyToken(chip)}
+    <span className="cm-chip cm-chip-session is-static" title={reference.sessionId} data-chip={chipPayload(chip)}
       role="button" tabIndex={0} aria-label={[label, note].filter(Boolean).join(" · ")} onClick={() => setOpen(true)}
       onKeyDown={event => {
         if (event.key !== "Enter" && event.key !== " ") return;
@@ -66,7 +71,7 @@ function SessionUserCapsule({ chip, reference }: { chip: ComposerChip; reference
       <ChipLabel label={label} />
       {note ? <span className="session-chip-note" aria-hidden="true">{note}</span> : null}
     </span>
-    {open ? <SessionReferenceDialog reference={reference} initialSources={reference.matches} onClose={() => setOpen(false)} /> : null}
+    {open ? <SessionReferenceDialog reference={reference} initialSources={reference.matches} nativeAvailable={chip.atom?.type === "mention"} onClose={() => setOpen(false)} /> : null}
   </>;
 }
 
@@ -79,13 +84,12 @@ function UserCapsule({
 }) {
   const [referenceOpen, setReferenceOpen] = useState(false);
   if (chip.sessionReference) return <SessionUserCapsule chip={chip} reference={chip.sessionReference} />;
-  const copy = chipCopyToken(chip);
   const clickable = chip.kind === "image" && chip.image !== undefined && onOpenImage !== undefined;
   return (<>
     <span
-      className={`cm-chip cm-chip-${chip.kind} is-static`}
-      title={chip.path ?? chip.name ?? chip.label}
-      data-copy={copy}
+      className={`cm-chip cm-chip-${chip.kind}${chip.capability ? ` cm-chip-capability capability-${chip.capability.kind}` : ""} is-static`}
+      title={chip.kind === "secret" ? undefined : chip.path ?? chip.name ?? chip.label}
+      data-chip={chipPayload(chip)}
       {...(chip.reference ? { role: "button", tabIndex: 0,
         onClick: () => setReferenceOpen(true), onKeyDown: (event: KeyboardEvent<HTMLSpanElement>) => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setReferenceOpen(true); }
@@ -125,38 +129,30 @@ function UserCapsule({
   );
 }
 
-function sliceTextNode(node: Text, range: Range): string {
-  const text = node.data;
-  let start = 0;
-  let end = text.length;
-  if (node === range.startContainer) start = range.startOffset;
-  if (node === range.endContainer) end = range.endOffset;
-  return text.slice(start, end);
+export type CopyRichMessage = (document: Document) => boolean;
+
+function messageClipboardParts(doc: ComposerDoc) {
+  return composerDocToRichText({ nodes: doc.nodes.map(node => {
+    if (node.type !== "chip" || node.chip.kind !== "image" || node.chip.path) return node;
+    // A sent thumbnail is not a new attachment. Keep the original atom/ordinal or just its [图N] marker.
+    const { image: _thumbnail, ...chip } = node.chip;
+    return chip.atom ? { type: "chip", chip } : { type: "text", value: chipCopyToken(chip) };
+  }) });
 }
 
-/** Rebuild serialized @ / /skill: / [图N] tokens from a selection that includes capsules. */
-export function serializedCopyFromHost(host: HTMLElement, range: Range): string {
-  let out = "";
-  const walk = (node: Node): void => {
-    if (!range.intersectsNode(node)) return;
-    if (node.nodeType === Node.TEXT_NODE) {
-      out += sliceTextNode(node as Text, range);
-      return;
-    }
-    if (node instanceof HTMLElement) {
-      if (node.classList.contains("cm-chip")) {
-        out += node.dataset.copy ?? "";
-        return;
-      }
-      if (node.tagName === "BR") {
-        out += "\n";
-        return;
-      }
-    }
-    for (const child of node.childNodes) walk(child);
-  };
-  walk(host);
-  return out;
+/** RichUserText renders one span per node. Clip prose to the range, but keep touched capsules whole. */
+function selectedMessageDoc(host: HTMLElement, range: Range, doc: ComposerDoc): ComposerDoc {
+  const nodes = doc.nodes.flatMap<ComposerNode>((node, index) => {
+    const span = host.children[index];
+    if (!span || !range.intersectsNode(span)) return [];
+    if (node.type === "chip") return [node];
+    const slice = range.cloneRange();
+    slice.selectNodeContents(span);
+    if (span.contains(range.startContainer)) slice.setStart(range.startContainer, range.startOffset);
+    if (span.contains(range.endContainer)) slice.setEnd(range.endContainer, range.endOffset);
+    return [{ type: "text", value: slice.toString() }];
+  });
+  return { nodes };
 }
 
 function imageSubjectsFromDoc(doc: ComposerDoc): ImagePreviewSubject[] {
@@ -196,7 +192,7 @@ function RichUserText({
     }
     nodes.push(
       <UserCapsule
-        key={node.chip.id}
+        key={node.chip.sessionReference ? `${index}:session:${node.chip.sessionReference.sessionId}` : node.chip.id}
         chip={node.chip}
         {...(node.chip.kind === "image" && node.chip.image !== undefined ? { onOpenImage } : {})}
       />,
@@ -207,31 +203,38 @@ function RichUserText({
 
 export function UserMessageBody({
   text,
+  historical = false,
   doc,
+  richText,
+  sessionId,
   thumbs,
   magicKeywords,
   copyText,
   actions,
 }: {
   text: string;
+  historical?: boolean;
   doc?: ComposerDoc;
+  richText?: readonly RichTextPart[];
+  sessionId?: string;
   thumbs?: readonly UserMessageThumb[];
   magicKeywords?: boolean;
   copyText?: string;
-  actions?: ReactNode;
+  actions?: ReactNode | ((copyRich: CopyRichMessage) => ReactNode);
 }) {
   const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [preview, setPreview] = useState<ImagePreviewSubject | null>(null);
   const display = useMemo(
-    () => attachUserThumbs(displayDocForUserMessage(text, doc, undefined, zh), thumbs ?? []),
-    [text, doc, thumbs, zh],
+    () => attachUserThumbs(richText ? richTextToComposerDoc(richText, { ...(sessionId ? { sessionId } : {}), zh }) : displayDocForUserMessage(text, doc, undefined, zh), thumbs ?? []),
+    [text, doc, richText, sessionId, thumbs, zh],
   );
-    const chips = docHasDisplayChips(display);
-    // 每个 subject 都带一份等长的 data URL（`imagePreviewUrl` 是字符串拼接），
-    // 不 memo 的话流式期间挂载中的每条用户消息每帧都要重新拼出几 MB 的字符串。
-    const subjects = useMemo(() => imageSubjectsFromDoc(display), [display]);
-    const paintKeywords = magicKeywords === true;
+  const chips = docHasDisplayChips(display);
+  const copyRich: CopyRichMessage = owner => chips && copyRichMessage(owner, copyText ?? text, richText ?? messageClipboardParts(display), sessionId);
+  // 每个 subject 都带一份等长的 data URL（`imagePreviewUrl` 是字符串拼接），
+  // 不 memo 的话流式期间挂载中的每条用户消息每帧都要重新拼出几 MB 的字符串。
+  const subjects = useMemo(() => imageSubjectsFromDoc(display), [display]);
+  const paintKeywords = magicKeywords === true;
 
   useLayoutEffect(() => {
     if (bodyRef.current === null) return;
@@ -239,18 +242,16 @@ export function UserMessageBody({
   }, [display]);
 
   const onCopy = (event: ClipboardEvent<HTMLDivElement>): void => {
-    if (event.clipboardData === null) return;
-    const selection = window.getSelection();
     const host = bodyRef.current;
-    if (selection === null || selection.rangeCount === 0 || selection.isCollapsed || host === null) return;
-    if (!host.contains(selection.anchorNode) && !host.contains(selection.focusNode)) return;
+    const selection = host?.ownerDocument.getSelection();
+    if (!event.clipboardData || !host || !selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
-    if (!range.intersectsNode(host)) return;
-    if (host.querySelector(".cm-chip") === null) return;
-    const serialized = serializedCopyFromHost(host, range);
-    if (serialized.length === 0) return;
+    if (!host.contains(range.commonAncestorContainer)) return;
+    const selected = selectedMessageDoc(host, range, display);
+    if (!docHasDisplayChips(selected)) return;
+    const plain = selected.nodes.map(node => node.type === "chip" ? chipCopyToken(node.chip) : node.value).join("");
     event.preventDefault();
-    event.clipboardData.setData("text/plain", serialized);
+    writeRichClipboard(event.clipboardData, messageClipboardParts(selected), sessionId, plain);
   };
 
   const body = chips ? (
@@ -263,7 +264,7 @@ export function UserMessageBody({
       onOpenImage={setPreview}
     />
   ) : (
-    <MarkdownText text={text} {...(paintKeywords ? { magicKeywords: true } : {})} />
+    <MarkdownText text={text} historical={historical} {...(paintKeywords ? { magicKeywords: true } : {})} />
   );
 
   const thumbsRow = subjects.length === 0 ? null : (
@@ -287,7 +288,7 @@ export function UserMessageBody({
     <ImagePreview image={preview} onClose={() => setPreview(null)} />
   );
 
-  if (actions === undefined && (copyText === undefined || copyText.length === 0) && thumbsRow === null) {
+  if (!chips && actions === undefined && (copyText === undefined || copyText.length === 0) && thumbsRow === null) {
     return (
       <>
         {body}
@@ -299,7 +300,7 @@ export function UserMessageBody({
     <div className="ev-copy-host" onCopy={onCopy}>
       {thumbsRow}
       {body}
-      {actions}
+      {typeof actions === "function" ? actions(copyRich) : actions}
       {previewLayer}
     </div>
   );

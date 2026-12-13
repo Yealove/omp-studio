@@ -1,7 +1,9 @@
+import "../client/runtime195.css";
+import { BranchNavPill, type ConversationTreeActionsProps } from "./BranchNavPill";
 import { AnnotationButton } from "../annotations/Annotations";
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ConversationMessageError } from "@omp-studio/client-contract";
-import type { StudioAgentSnapshot } from "@omp-studio/studio-protocol";
+import type { ConversationAtomReferences, StudioAgentSnapshot } from "@omp-studio/studio-protocol";
 import { Icon } from "../icons";
 import { PlanCreatedCard, type PlanCreatedLink } from "../deck/PlanCreatedCard";
 import { useAppSettings, type ToolActivityDetail } from "../settings/appSettings";
@@ -13,7 +15,7 @@ import { TurnDiffCard } from "./TurnDiffCard";
 import { compactRuleLabel, compactSummaryFoldable } from "./compactSummary";
 import type { AssistantSegment, TimelineRow } from "./conversationViewModel";
 import type { SubagentHubTarget, ThinkView, TurnFileChange } from "./toolMeta";
-import { UserMessageBody } from "./UserMessageBody";
+import { UserMessageBody, type CopyRichMessage } from "./UserMessageBody";
 import { afterConversationLayoutChange, beforeConversationLayoutChange } from "./conversationReflow";
 
 function formatTime(iso: string): string {
@@ -25,14 +27,22 @@ function formatTime(iso: string): string {
 
 function MessageBody({
   text,
+  historical,
+  atomReferences,
+  sessionId,
   streaming,
   truncated,
   magicKeywords,
   copyText,
   restore,
   branch,
+  treeActions,
 }: {
+  treeActions?: ReactNode;
   text: string;
+  historical: boolean;
+  atomReferences?: ConversationAtomReferences;
+  sessionId?: string;
   streaming?: boolean;
   truncated?: boolean;
   magicKeywords?: boolean;
@@ -51,6 +61,9 @@ function MessageBody({
   const body = (
     <MarkdownText
       text={text}
+      historical={historical}
+      {...(atomReferences === undefined ? {} : { atomReferences })}
+      {...(sessionId === undefined ? {} : { sessionId })}
       {...(streaming === true ? { streaming: true } : {})}
       {...(truncated === true ? { truncated: true, mark: <TruncationMark /> } : {})}
       {...(magicKeywords === true ? { magicKeywords: true } : {})}
@@ -68,11 +81,11 @@ function MessageBody({
       </div>
     );
   }
-  if (copyText === undefined || copyText.length === 0) return body;
+  if (copyText === undefined || copyText.length === 0) return <>{body}{treeActions ? <div className="ev-msg-actions">{treeActions}</div> : null}</>;
   return (
     <div className="ev-copy-host">
       {body}
-      <MessageCopyActions text={copyText} />
+      <MessageCopyActions text={copyText} treeActions={treeActions} />
     </div>
   );
 }
@@ -154,17 +167,61 @@ function AssistantStatus({ status }: { status: Extract<TimelineRow, { type: "ass
   return null;
 }
 
-function ProviderErrorDetail({ error }: { error: ConversationMessageError }) {
-  const { resolvedLanguage } = useI18n();
+export function ProviderErrorDetail({ error }: { error: ConversationMessageError }) {
+  const { resolvedLanguage, t } = useI18n();
   const zh = resolvedLanguage === "zh";
+  const [open, setOpen] = useState(true);
+  const [dismissed, setDismissed] = useState(false);
+  const bodyId = useId();
+  useEffect(() => {
+    setOpen(true);
+    setDismissed(false);
+  }, [error.message, error.source, error.status, error.provider, error.model]);
   const meta = [error.status !== undefined ? String(error.status) : undefined, error.provider, error.model]
     .filter((part): part is string => part !== undefined && part.length > 0)
     .join(" · ");
+  if (dismissed) return null;
+  const summary = meta || t("conversation.providerError.label");
   return (
-    <div className="ev-provider-error">
-      {error.source === "agentLoop" || meta ? <div className="ev-provider-error-meta">{error.source === "agentLoop" ? <span className="chip amber xs">{zh ? "Agent 执行流程错误" : "Agent loop error"}</span> : null}{meta ? <span className="muted small">{meta}</span> : null}</div> : null}
-      <p className="ev-provider-error-text">{error.message}</p>
-    </div>
+    <section className={`ev-provider-error${open ? " is-open" : " is-collapsed"}`} aria-label={summary}>
+      <div className="ev-provider-error-head">
+        <button
+          type="button"
+          className="ev-provider-error-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label={t(`conversation.providerError.${open ? "collapse" : "expand"}`)}
+          onClick={() => setOpen((current) => !current)}
+        >
+          <Icon name="alert" extra="sm" />
+          <span className="ev-provider-error-summary">
+            {error.source === "agentLoop" ? <span className="chip amber xs">{zh ? "Agent 执行流程错误" : "Agent loop error"}</span> : null}
+            <span className="muted small">{summary}</span>
+          </span>
+          <Icon name="chevron-d" extra="sm ev-provider-error-chevron" />
+        </button>
+        <button
+          type="button"
+          className="ev-msg-copy ev-provider-error-close"
+          aria-label={t("conversation.providerError.dismiss")}
+          data-tip={t("conversation.providerError.dismiss")}
+          onClick={() => setDismissed(true)}
+        >
+          <Icon name="x" extra="sm" />
+        </button>
+      </div>
+      <div id={bodyId} className="ev-provider-error-body">
+        {open ? <p className="ev-provider-error-text">{error.message}</p> : null}
+        {open && error.skippedFallbackModels?.length ? <div className="ev-fallback-skipped">
+          <p className="ev-fallback-skipped-title">{t("r195.fallback.title", { count: error.skippedFallbackModels.length })}</p>
+          <ul>{error.skippedFallbackModels.map(item => <li key={item.model}>
+            <span className="mono">{item.model}</span>
+            <span className="muted">{item.reason}</span>
+            {item.contextWindow !== undefined ? <span className="ev-fallback-ctx">{t("r195.fallback.context", { tokens: item.contextWindow.toLocaleString() })}</span> : null}
+          </li>)}</ul>
+        </div> : null}
+      </div>
+    </section>
   );
 }
 
@@ -184,7 +241,7 @@ function concludingReplyText(segments: readonly AssistantSegment[]): Extract<Ass
   return last;
 }
 
-export function MessageCopyButton({ text, label }: { text: string; label?: string }) {
+export function MessageCopyButton({ text, label, copyRich }: { text: string; label?: string; copyRich?: CopyRichMessage | undefined }) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const [copied, setCopied] = useState(false);
@@ -202,17 +259,14 @@ export function MessageCopyButton({ text, label }: { text: string; label?: strin
       className="ev-msg-copy"
       aria-label={copied ? (zh ? "已复制" : "Copied") : label ?? (zh ? "复制消息" : "Copy message")}
       data-tip={copied ? (zh ? "已复制" : "Copied") : label ?? (zh ? "复制" : "Copy")}
-      onClick={() => {
-        const clipboard = typeof navigator === "object" ? navigator.clipboard : undefined;
-        if (!clipboard) return;
-        clipboard
-          .writeText(text)
-          .then(() => {
-            setCopied(true);
-            if (timerRef.current !== undefined) clearTimeout(timerRef.current);
-            timerRef.current = setTimeout(() => setCopied(false), 1500);
-          })
-          .catch(() => {});
+      onClick={event => {
+        const owner = event.currentTarget.ownerDocument;
+        const write = copyRich?.(owner) ? Promise.resolve() : owner.defaultView?.navigator.clipboard?.writeText(text);
+        write?.then(() => {
+          setCopied(true);
+          if (timerRef.current !== undefined) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => setCopied(false), 1500);
+        }).catch(() => {});
       }}
     >
       <Icon name={copied ? "check" : "copy"} extra="sm" />
@@ -220,10 +274,11 @@ export function MessageCopyButton({ text, label }: { text: string; label?: strin
   );
 }
 
-function MessageCopyActions({ text }: { text: string }) {
+function MessageCopyActions({ text, treeActions }: { text: string; treeActions?: ReactNode }) {
   if (text.length === 0) return null;
   return (
     <div className="ev-msg-actions">
+      {treeActions}
       <MessageCopyButton text={text} />
       <AnnotationButton small source={{ kind: "message", label: "Reply", text }} />
     </div>
@@ -232,10 +287,14 @@ function MessageCopyActions({ text }: { text: string }) {
 
 function MessageUserActions({
   text,
+  copyRich,
   restore,
   branch,
+  nav,
 }: {
+  nav?: ReactNode;
   text: string;
+  copyRich?: CopyRichMessage;
   restore?: {
     disabled?: boolean;
     reason?: string;
@@ -251,12 +310,13 @@ function MessageUserActions({
   if (text.length === 0 && restore === undefined && branch === undefined) return null;
   return (
     <div className="ev-msg-actions">
+      {nav}
       {restore ? (
         <button
           type="button"
           className="ev-msg-copy"
-          aria-label={t("conversation.restore")}
-          data-tip={restore.disabled === true ? (restore.reason ?? t("conversation.cannotRestore")) : t("conversation.restore")}
+          aria-label={t("conversationTree.rewind")}
+          data-tip={restore.disabled === true ? (restore.reason ?? t("conversation.cannotRestore")) : t("conversationTree.rewind")}
           disabled={restore.disabled === true}
           onClick={() => restore.onRestore()}
         >
@@ -267,17 +327,28 @@ function MessageUserActions({
         <button
           type="button"
           className="ev-msg-copy"
-          aria-label={t("conversation.branchSession")}
-          data-tip={branch.disabled === true ? (branch.reason ?? t("conversation.cannotCreate")) : t("conversation.branchSession")}
+          aria-label={t("conversationTree.forkUser")}
+          data-tip={branch.disabled === true ? (branch.reason ?? t("conversation.cannotCreate")) : t("conversationTree.forkUser")}
           disabled={branch.disabled === true}
           onClick={() => branch.onBranch()}
         >
           <Icon name="branch" extra="sm" />
         </button>
       ) : null}
-      {text.length > 0 ? <MessageCopyButton text={text} /> : null}
+      {text.length > 0 ? <MessageCopyButton text={text} copyRich={copyRich} /> : null}
     </div>
   );
+}
+
+function AssistantTreeActions({ row, ...actions }: ConversationTreeActionsProps & { row: Extract<TimelineRow, { type: "assistant" }> }) {
+  const { t } = useI18n();
+  const reason = row.persisted !== true ? t("conversationTree.unpersisted") : actions.assistantForkDisabledReason;
+  const text = row.segments.filter(segment => segment.type === "text").map(segment => segment.text).join("\n");
+  return <>
+    {row.branchNav ? <BranchNavPill nav={row.branchNav} {...actions} /> : null}
+    {actions.onForkAssistant ? <button type="button" className="ev-msg-copy" aria-label={t("conversationTree.forkAssistant")} data-tip={reason ?? t("conversationTree.forkAssistant")}
+      disabled={reason !== undefined} onClick={() => actions.onForkAssistant?.(row.itemId, text)}><Icon name="branch" extra="sm" /></button> : null}
+  </>;
 }
 
 export type RowPlanBind = {
@@ -302,12 +373,15 @@ function renderAssistantSegments(
     showToolIntent?: boolean;
     /** 设置 → 常规：流式输出（关闭后不带流式光标渲染）。 */
     showStreaming?: boolean;
+    isHistory: (segment: AssistantSegment) => boolean;
     onInspectSubagent?: (target: SubagentHubTarget) => void;
     liveAgents?: readonly StudioAgentSnapshot[];
     allowCopy?: boolean;
+    replyActions?: ReadonlyMap<AssistantSegment, ReactNode> | undefined;
     inlinePlans?: Readonly<Record<string, PlanCreatedLink>>;
     demo?: boolean;
-  } = {},
+    sessionId?: string;
+  },
 ): ReactNode[] {
   const showThinking = options.showThinking !== false;
   const showStreaming = options.showStreaming !== false;
@@ -321,6 +395,8 @@ function renderAssistantSegments(
   let bodyCount = 0;
   let chainCount = 0;
   let planCount = 0;
+  // 每个 batch 段是一次模型响应（一轮）的工具调用；链内按轮次奇偶交替左侧竖线颜色。
+  let roundCount = 0;
   while (index < segments.length) {
     const segment = segments[index]!;
     if (segment.type === "text") {
@@ -328,6 +404,10 @@ function renderAssistantSegments(
         <MessageBody
           key={`body-${bodyCount}`}
           text={segment.text}
+          treeActions={options.replyActions?.get(segment)}
+          historical={options.isHistory(segment) && segment.streaming !== true}
+          {...(segment.atomReferences === undefined ? {} : { atomReferences: segment.atomReferences })}
+          {...(options.sessionId === undefined ? {} : { sessionId: options.sessionId })}
           {...(showStreaming && segment.streaming === true ? { streaming: true } : {})}
           {...(segment.truncated === true ? { truncated: true } : {})}
           {...(lastText === segment ? { copyText: lastText.text } : {})}
@@ -376,6 +456,7 @@ function renderAssistantSegments(
       const process = segments[index]!;
       if (process.type === "thinking") {
         const text = process.text.trim();
+        if (text.length > 0 && items.some((item) => item.kind === "tool")) flushChain(false);
         if (showThinking && text.length > 0) {
           pendingThink =
             pendingThink === undefined
@@ -387,6 +468,8 @@ function renderAssistantSegments(
                 };
         }
       } else if (process.type === "batch" && process.tools.length > 0) {
+        const round = roundCount;
+        roundCount += 1;
         for (const tool of process.tools) {
           const inlinePlan = options.inlinePlans?.[tool.toolCallId];
           if (inlinePlan !== undefined) {
@@ -405,7 +488,7 @@ function renderAssistantSegments(
           }
           if (toolActivity !== "hidden") {
             flushThink();
-            items.push({ kind: "tool", tool });
+            items.push({ kind: "tool", tool, round });
           }
         }
       }
@@ -428,6 +511,7 @@ export type AssistantRunEntry = {
 /** Render one visual assistant response for all assistant rows in a turn. */
 function AssistantRunViewInner({
   entries,
+  sessionId,
   expandAll = false,
   tail = true,
   demo,
@@ -435,8 +519,10 @@ function AssistantRunViewInner({
   onInspectSubagent,
   liveAgents,
   retryTurn,
-}: {
+  ...treeActions
+}: ConversationTreeActionsProps & {
   entries: readonly AssistantRunEntry[];
+  sessionId?: string;
   expandAll?: boolean;
   tail?: boolean;
   demo?: boolean;
@@ -456,8 +542,18 @@ function AssistantRunViewInner({
   const last = entries.at(-1);
   if (first === undefined || last === undefined) return null;
   const segments = entries.flatMap((entry) => entry.row.segments);
+  const replyActions = new Map<AssistantSegment, ReactNode>();
+  for (const { row } of entries) {
+    const reply = [...row.segments].reverse().find(segment => segment.type === "text");
+    if (reply) replyActions.set(reply, <AssistantTreeActions row={row} {...treeActions} />);
+  }
   let inlinePlans: Record<string, PlanCreatedLink> | undefined;
+  let streamingSegments: Set<AssistantSegment> | undefined;
   for (const entry of entries) {
+    if (entry.row.status === "streaming") {
+      streamingSegments ??= new Set();
+      for (const segment of entry.row.segments) streamingSegments.add(segment);
+    }
     if (entry.planBind?.byToolCallId !== undefined) {
       inlinePlans = inlinePlans === undefined
         ? { ...entry.planBind.byToolCallId }
@@ -465,6 +561,8 @@ function AssistantRunViewInner({
     }
   }
   const displayOptions = {
+    replyActions,
+    isHistory: (segment: AssistantSegment) => !streamingSegments?.has(segment),
     showThinking: appSettings.showThinkingSummary,
     toolActivity: appSettings.toolActivity,
     showToolIntent: appSettings.showToolIntent,
@@ -473,6 +571,7 @@ function AssistantRunViewInner({
     ...(liveAgents === undefined ? {} : { liveAgents }),
     ...(inlinePlans === undefined ? {} : { inlinePlans }),
     ...(demo === true ? { demo: true } : {}),
+    ...(sessionId === undefined ? {} : { sessionId }),
   } as const;
   const process = entries.every((entry) => entry.row.presentation === "process");
   const gallery = entries.length === 1 && expandAll && !hasAssistantText(segments);
@@ -497,8 +596,9 @@ function AssistantRunViewInner({
     );
   });
   const errors = entries.map((entry) => entry.row.error === undefined ? null : <ProviderErrorDetail key={`error-${entry.row.itemId}`} error={entry.row.error} />);
+  const orphanBranchActions = entries.filter(entry => entry.row.branchNav && !entry.row.segments.some(segment => segment.type === "text")).map(entry => <div className="ev-msg-actions" key={`branches-${entry.row.itemId}`}><AssistantTreeActions row={entry.row} {...treeActions} /></div>);
   if (gallery) {
-    return <div data-item-id={first.row.itemId}>{renderAssistantSegments(segments, { expandAll: true, standalone: true, ...displayOptions })}{errors}{plans}{changes}{retryTurn === undefined ? null : (
+    return <div data-item-id={first.row.itemId}>{renderAssistantSegments(segments, { expandAll: true, standalone: true, ...displayOptions })}{orphanBranchActions}{errors}{plans}{changes}{retryTurn === undefined ? null : (
       <div className="ev-msg-actions ev-retry-actions">
         <button
           type="button"
@@ -517,7 +617,7 @@ function AssistantRunViewInner({
       </div>
     )}</div>;
   }
-  if (process && segments.length === 0 && errors.every((entry) => entry === null) && changes.every((entry) => entry === null) && plans.every((entry) => entry === null)) return null;
+  if (process && orphanBranchActions.length === 0 && segments.length === 0 && errors.every((entry) => entry === null) && changes.every((entry) => entry === null) && plans.every((entry) => entry === null)) return null;
   return (
     <div className={`ev ev-assistant${process ? " ev-process" : ""}`} data-item-id={first.row.itemId}>
       {process ? null : (
@@ -535,6 +635,7 @@ function AssistantRunViewInner({
         ...displayOptions,
         ...(!process && last.row.status !== "streaming" ? { allowCopy: true } : {}),
       })}
+      {orphanBranchActions}
       {errors}
       {plans}
       {changes}
@@ -561,10 +662,11 @@ function AssistantRunViewInner({
 }
 
 export const AssistantRunView = memo(AssistantRunViewInner, (previous, next) => {
-  if (previous.expandAll !== next.expandAll || previous.tail !== next.tail || previous.demo !== next.demo) return false;
+  if (previous.expandAll !== next.expandAll || previous.tail !== next.tail || previous.demo !== next.demo || previous.sessionId !== next.sessionId) return false;
   if (previous.onReviewChanges !== next.onReviewChanges || previous.onInspectSubagent !== next.onInspectSubagent || previous.liveAgents !== next.liveAgents) return false;
   if (previous.retryTurn?.disabled !== next.retryTurn?.disabled || previous.retryTurn?.reason !== next.retryTurn?.reason) return false;
   if (previous.retryTurn?.onRetry !== next.retryTurn?.onRetry) return false;
+  if (previous.onForkAssistant !== next.onForkAssistant || previous.assistantForkDisabledReason !== next.assistantForkDisabledReason || previous.onNavigateBranch !== next.onNavigateBranch || previous.branchNavigateDisabledReason !== next.branchNavigateDisabledReason) return false;
   if (previous.entries.length !== next.entries.length) return false;
   for (let index = 0; index < previous.entries.length; index += 1) {
     const left = previous.entries[index]!;
@@ -604,7 +706,7 @@ function CompactionRule({ item }: { item: Extract<TimelineRow, { type: "compacti
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const [open, setOpen] = useState(false);
-  const label = compactRuleLabel(item, zh);
+  const label = [compactRuleLabel(item, zh), item.nativeMethod, item.cold && (zh ? "冷启动" : "Cold")].filter(Boolean).join(" · ");
   const summary = (item.summary.trim() || item.shortSummary?.trim() || "");
   const foldable = compactSummaryFoldable(item, zh);
   const showBody = summary.length > 0 && (foldable ? open : summary !== label);
@@ -636,6 +738,7 @@ function CompactionRule({ item }: { item: Extract<TimelineRow, { type: "compacti
 
 export const ConversationItemView = memo(function ConversationItemView({
   row,
+  sessionId,
   onRestore,
   onRestoreUserMessage,
   onBranchUserMessage,
@@ -653,8 +756,10 @@ export const ConversationItemView = memo(function ConversationItemView({
   planLink,
   advisorOpen,
   onToggleAdvisor,
-}: {
+  ...treeActions
+}: ConversationTreeActionsProps & {
   row: TimelineRow;
+  sessionId?: string;
   onRestore?: (requestId: string) => void;
   onRestoreUserMessage?: (itemId: string, text: string) => void;
   onBranchUserMessage?: (itemId: string, text: string) => void;
@@ -679,7 +784,7 @@ export const ConversationItemView = memo(function ConversationItemView({
   if (row.type === "advisor") return <AdvisorMessage row={row} {...(advisorOpen === undefined ? {} : { open: advisorOpen })} {...(onToggleAdvisor === undefined ? {} : { onToggle: onToggleAdvisor })} />;
   if (row.type === "extension") return <div className="ev ev-extension" data-item-id={row.itemId}>
     <div className="ev-head"><span className="who">{row.asyncNotify ? resolvedLanguage === "zh" ? "后台输出通知" : "Background output" : resolvedLanguage === "zh" ? "扩展通知" : "Extension notice"}</span>{row.excludeFromContext && <span className="chip gray xs ev-context-excluded" data-tip={resolvedLanguage === "zh" ? "这条消息只显示在界面里，模型看不到" : "Shown here only. The model does not see this message."}><Icon name="eye-off" extra="xs" />{resolvedLanguage === "zh" ? "仅界面可见" : "UI only"}</span>}<span>{formatTime(row.createdAt)}</span></div>
-    <MessageBody text={row.text} copyText={row.text} />
+    <MessageBody text={row.text} historical={row.historical === true} copyText={row.text} {...(row.atomReferences === undefined ? {} : { atomReferences: row.atomReferences })} {...(sessionId === undefined ? {} : { sessionId })} />
   </div>;
   if (row.type === "user") {
     const committed = isCommittedUserRow(row);
@@ -713,16 +818,21 @@ export const ConversationItemView = memo(function ConversationItemView({
         </div>
         <UserMessageBody
           text={row.text}
+          historical={row.historical === true}
           magicKeywords
           {...(row.doc === undefined ? {} : { doc: row.doc })}
+          {...(row.richText === undefined ? {} : { richText: row.richText })}
+          {...(sessionId === undefined ? {} : { sessionId })}
           {...(row.thumbs === undefined ? {} : { thumbs: row.thumbs })}
           {...(row.text.length > 0 ? { copyText: row.text } : {})}
           {...(restore === undefined && branch === undefined && row.text.length === 0
             ? {}
             : {
-                actions: (
+                actions: (copyRich: CopyRichMessage) => (
                   <MessageUserActions
+                    nav={row.branchNav ? <BranchNavPill nav={row.branchNav} {...treeActions} /> : null}
                     text={row.text}
+                    copyRich={copyRich}
                     {...(restore === undefined ? {} : { restore })}
                     {...(branch === undefined ? {} : { branch })}
                   />
@@ -757,8 +867,17 @@ export const ConversationItemView = memo(function ConversationItemView({
         {...(fallbackPlan.demo === true || demo === true ? { demo: true } : {})}
       />
     );
+    const latency = row.turnLatency;
+    const timing = latency && [
+      latency.ttftMs !== undefined && `${resolvedLanguage === "zh" ? "首个 token" : "First token"} ${latency.ttftMs} ms`,
+      latency.requestId && `Request ID · ${latency.requestId}`,
+      latency.maxSilenceMs !== undefined && `${resolvedLanguage === "zh" ? "最长静默" : "Longest silence"} ${latency.maxSilenceMs} ms`,
+    ].filter(Boolean).join(" · ");
     const gallery = expandAll && !hasAssistantText(row.segments);
+    const lastText = [...row.segments].reverse().find(segment => segment.type === "text");
     const displayOptions = {
+      replyActions: lastText ? new Map([[lastText, <AssistantTreeActions row={row} {...treeActions} />]]) : undefined,
+      isHistory: () => row.status !== "streaming",
       showThinking: appSettings.showThinkingSummary,
       toolActivity: appSettings.toolActivity,
       showToolIntent: appSettings.showToolIntent,
@@ -767,11 +886,13 @@ export const ConversationItemView = memo(function ConversationItemView({
       ...(liveAgents === undefined ? {} : { liveAgents }),
       ...(planBind?.byToolCallId === undefined ? {} : { inlinePlans: planBind.byToolCallId }),
       ...(demo === true ? { demo: true } : {}),
+      ...(sessionId === undefined ? {} : { sessionId }),
     } as const;
     if (gallery) {
       return (
         <div data-item-id={row.itemId}>
           {renderAssistantSegments(row.segments, { expandAll: true, standalone: true, ...displayOptions })}
+          {row.stepSummary ? <p className="muted small">{row.stepSummary}</p> : null}
           {row.error ? <ProviderErrorDetail error={row.error} /> : null}
           {createdPlan}
           {changes}
@@ -792,6 +913,7 @@ export const ConversationItemView = memo(function ConversationItemView({
             <span className="who"><span className="role-badge a">π</span>OMP</span>
             <span className="muted">{formatTime(row.createdAt)}</span>
             <AssistantStatus status={row.status} />
+            {timing ? <span className="chip gray xs" data-tip={timing}>{latency?.totalMs !== undefined ? `${(latency.totalMs / 1000).toFixed(1)} s` : "TTFT"}</span> : null}
           </div>
         )}
         {renderAssistantSegments(row.segments, {
@@ -800,6 +922,7 @@ export const ConversationItemView = memo(function ConversationItemView({
           ...displayOptions,
           ...(!process && row.status !== "streaming" ? { allowCopy: true } : {}),
         })}
+        {row.stepSummary ? <p className="muted small">{row.stepSummary}</p> : null}
         {row.error ? <ProviderErrorDetail error={row.error} /> : null}
         {createdPlan}
         {changes}

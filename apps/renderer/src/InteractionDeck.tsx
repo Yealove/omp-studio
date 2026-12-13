@@ -1,3 +1,4 @@
+import { useConversationOwner, useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientInteraction, InteractionResponseValue } from "@omp-studio/client-contract";
 import { ApprovalCard } from "./deck/ApprovalCard";
@@ -28,6 +29,24 @@ import { isZh, useI18n } from "./i18n/I18nContext";
 export type { DeckQueue } from "./deck/PromptHead";
 export { PromptHead, QueueNav } from "./deck/PromptHead";
 
+export type ExternalApprovalResolution = {
+  readonly by: "extension";
+  readonly toolCallId: string;
+  readonly parentToolCallId?: string;
+  readonly toolName?: string;
+  readonly approved?: boolean;
+  readonly interactionId?: string;
+  readonly leaseGeneration?: number;
+};
+
+function externalApprovalMatches(interaction: ClientInteraction | null, resolution: ExternalApprovalResolution | null | undefined): boolean {
+  if (interaction?.kind !== "approval" || !resolution) return false;
+  if (resolution.interactionId !== undefined && resolution.interactionId !== interaction.interactionId) return false;
+  if (resolution.leaseGeneration !== undefined && resolution.leaseGeneration !== interaction.leaseGeneration) return false;
+  return interaction.detail.toolCallId === resolution.toolCallId
+    && (resolution.parentToolCallId === undefined || interaction.detail.parentToolCallId === resolution.parentToolCallId);
+}
+
 export type InteractionCaption = {
   readonly title: string;
   readonly description?: string;
@@ -50,47 +69,41 @@ export function InteractionPrompt({ interaction, onRespond, onRefresh, disabled,
   const [answer, setAnswer] = useState<DeckAskAnswer>(NO_ASK_ANSWER);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<InteractionFailureDetail | null>(null);
+  const identity = `${interaction.interactionId}:${interaction.leaseGeneration}`;
+  const currentIdentity = useRef(identity); currentIdentity.current = identity;
+  const responding = useRef<string | null>(null);
   useEffect(() => {
     if (interaction.kind === "editor") setText(interaction.content ?? "");
     else setText("");
     setAnswer(interaction.kind === "select" ? initialAskAnswer(selectToAskView(interaction).question) : NO_ASK_ANSWER);
-    setSubmitError(null);
+    setSubmitError(null); setSubmitting(false); responding.current = null;
   }, [interaction.interactionId, interaction.leaseGeneration]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = disabled || submitting;
-  const submit = async (value?: InteractionResponseValue) => {
-    if (busy) return;
-    setSubmitting(true);
-    setSubmitError(null);
+  const respond = async (decision: "submit" | "cancel", value?: InteractionResponseValue) => {
+    if (busy || responding.current === identity) return;
+    responding.current = identity;
+    setSubmitting(true); setSubmitError(null);
     try {
-      if (await onRespond("submit", value) === false) setSubmitError({});
+      const accepted = decision === "cancel" ? await onRespond(decision) : await onRespond(decision, value);
+      if (currentIdentity.current === identity && accepted === false) setSubmitError({});
     } catch (cause) {
-      setSubmitError({ cause });
+      if (currentIdentity.current === identity) setSubmitError({ cause });
     } finally {
-      setSubmitting(false);
+      if (currentIdentity.current === identity) { setSubmitting(false); responding.current = null; }
     }
   };
-  const cancel = async () => {
-    if (busy) return;
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      if (await onRespond("cancel") === false) setSubmitError({});
-    } catch (cause) {
-      setSubmitError({ cause });
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const submit = (value?: InteractionResponseValue) => respond("submit", value);
+  const cancel = () => respond("cancel");
   const refresh = async () => {
     if (submitting || !onRefresh) return;
     setSubmitting(true);
     try {
       await onRefresh();
-      setSubmitError(null);
+      if (currentIdentity.current === identity) setSubmitError(null);
     } catch (cause) {
-      setSubmitError({ cause });
+      if (currentIdentity.current === identity) setSubmitError({ cause });
     } finally {
-      setSubmitting(false);
+      if (currentIdentity.current === identity) setSubmitting(false);
     }
   };
   const retryNote = submitError ? <InteractionFailure failure={submitError} onRefresh={onRefresh ? () => { void refresh(); } : undefined} refreshing={submitting} /> : null;
@@ -291,8 +304,9 @@ function liveAskValue(
   return submitSelectValue(view, answers[view.question.id] ?? NO_ASK_ANSWER, interaction.multiple);
 }
 
-export function InteractionDeck({ interaction, onRespond, onRefresh, disabled, leaving, readForm, partialAsk }: {
+export function InteractionDeck({ interaction, onRespond, onRefresh, disabled, leaving, readForm, partialAsk, externalResolution }: {
   interaction: ClientInteraction | null;
+  externalResolution?: ExternalApprovalResolution | null | undefined;
   onRespond: (decision: "submit" | "cancel", value?: InteractionResponseValue) => void | Promise<boolean>;
   onRefresh?: (() => Promise<unknown>) | undefined;
   disabled: boolean;
@@ -304,23 +318,37 @@ export function InteractionDeck({ interaction, onRespond, onRefresh, disabled, l
   const zh = resolvedLanguage === "zh";
   useFormInteractionLifecycle(interaction);
   useEffect(() => { if (interaction?.kind === "form" && leaving) closeFormSession(interaction); }, [interaction?.interactionId, interaction?.leaseGeneration, leaving]);
-  if (interaction?.kind === "form") return <LiveFormQueue key={`${interaction.interactionId}:${interaction.leaseGeneration}`} interaction={interaction} onRespond={onRespond} readForm={readForm} disabled={disabled} {...(leaving === undefined ? {} : { leaving })} />;
-  if (interaction === null) {
-    return <div className="deck" role="region" aria-label={zh ? "待处理的审批与提问" : "Pending approvals & questions"} />;
+  const owner = useConversationOwner();
+  const { scope } = useSessionLifetime();
+  const [notice, setNotice] = useOwnerState<ExternalApprovalResolution | null>(scope, externalResolution ?? null);
+  useEffect(() => { if (externalResolution) setNotice(externalResolution); }, [externalResolution]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  const resolutionNotice = notice ? <p className="tc-note" role="status" aria-live="polite" data-tool-call-id={notice.toolCallId} data-parent-tool-call-id={notice.parentToolCallId}>
+    {notice.approved === true ? (zh ? "已由外部扩展批准" : "Approved by external extension")
+      : notice.approved === false ? (zh ? "已由外部扩展拒绝" : "Denied by external extension")
+        : (zh ? "已由外部扩展处理" : "Resolved by external extension")}
+  </p> : null;
+  if (interaction?.kind === "form") return <>{resolutionNotice}<LiveFormQueue key={`${owner}:${interaction.interactionId}:${interaction.leaseGeneration}`} interaction={interaction} onRespond={onRespond} readForm={readForm} disabled={disabled} {...(leaving === undefined ? {} : { leaving })} /></>;
+  if (interaction === null || externalApprovalMatches(interaction, externalResolution)) {
+    return <>{resolutionNotice}<div className="deck" role="region" aria-label={zh ? "待处理的审批与提问" : "Pending approvals & questions"} /></>;
   }
   if (interaction.kind === "ask" || interaction.kind === "select") {
     return (
-      <LiveAskQueue partialAsk={partialAsk}
-        key={`${interaction.interactionId}:${interaction.leaseGeneration}`}
+      <>{resolutionNotice}<LiveAskQueue partialAsk={partialAsk}
+        key={`${owner}:${interaction.interactionId}:${interaction.leaseGeneration}`}
         interaction={interaction}
         onRespond={onRespond}
         disabled={disabled}
         {...(leaving === true ? { leaving: true } : {})}
-      />
+      /></>
     );
   }
   return (
-    <PromptDeckShell key={`${interaction.interactionId}:${interaction.leaseGeneration}`} interaction={interaction} onRespond={onRespond} onRefresh={onRefresh} disabled={disabled} leaving={leaving === true} />
+    <>{resolutionNotice}<PromptDeckShell key={`${owner}:${interaction.interactionId}:${interaction.leaseGeneration}`} interaction={interaction} onRespond={onRespond} onRefresh={onRefresh} disabled={disabled} leaving={leaving === true} /></>
   );
 }
 
@@ -347,7 +375,8 @@ function LiveFormQueue({ interaction, readForm, onRespond, disabled, leaving }: 
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const session = useFormSession(interaction, readForm);
-  const items = useMemo<readonly QueuedDeckItem[]>(() => [{ kind: "form", id: interaction.interactionId, title: interaction.title, summary: interaction.summary, session }], [session]);
+  const { interactionId, title, summary } = interaction;
+  const items = useMemo<readonly QueuedDeckItem[]>(() => [{ kind: "form", id: interactionId, title, summary, session }], [interactionId, title, summary, session]);
   return <QueuedDeck items={items} regionLabel={zh ? "待处理的审批与提问" : "Pending approvals & questions"} disabled={disabled} {...(leaving === undefined ? {} : { leaving })} onFormRespond={(_item, decision, value) => onRespond(decision, value)} />;
 }
 

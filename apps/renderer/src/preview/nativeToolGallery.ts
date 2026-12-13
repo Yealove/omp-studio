@@ -14,8 +14,8 @@ export function getNativeToolGallery(zh = isZh()): readonly { readonly [key: str
       kind: "think", name: "Think", status: "done", dur: "8s",
       preview: zh ? "先按 TUI 分型画每张展开卡，Plan 不再单独占一行。" : "Render each expanded card by TUI variant; Plan no longer occupies a separate row.",
       full: zh
-        ? "对话只保留文本块和工具批次。\nThinking 进链，限高往上滚。\n每张工具卡对齐 OMP 原生 renderer，没有 renderer 的走 Args + Output 默认卡。"
-        : "Conversation keeps only text blocks and tool batches.\nThinking enters the chain and scrolls within its height cap.\nEach tool card aligns with native OMP renderers, falling back to Args + Output when none exists.",
+        ? "### 展示结构\n\n对话只保留**文本块**和工具批次。\n\n- Thinking 进链，限高往上滚。\n- 每张工具卡对齐 OMP 原生 `renderer`。\n\n```ts\nconst fallback = [\"Args\", \"Output\"];\n```\n\n| 类型 | 展示 |\n| --- | --- |\n| 思考 | Markdown |\n| 未知工具 | Args + Output |"
+        : "### Display structure\n\nConversation keeps **text blocks** and tool batches.\n\n- Thinking enters the chain and scrolls within its height cap.\n- Each tool card aligns with the native OMP `renderer`.\n\n```ts\nconst fallback = [\"Args\", \"Output\"];\n```\n\n| Kind | Display |\n| --- | --- |\n| Thinking | Markdown |\n| Unknown tool | Args + Output |",
     },
     {
       kind: "read", name: "Read", target: "src/tools/builtin-names.ts", status: "done", dur: "0.2s",
@@ -37,7 +37,11 @@ export function getNativeToolGallery(zh = isZh()): readonly { readonly [key: str
     },
     {
       kind: "bash", name: "Bash", target: "npm run typecheck", status: "done", dur: "11.2s",
-      cmd: "npm run typecheck", cwd: demoPath("omp-web"),
+      cmd: "npm ci && npm run typecheck", cwd: demoPath("omp-web"),
+      resultData: { hasExecutionTrace: true, programChain: [
+        { index: 0, program: "npm", command: "npm ci", status: "completed", durationMs: 7000, exitCode: 0 },
+        { index: 1, program: "npm", command: "npm run typecheck", status: "completed", durationMs: 4200, exitCode: 0 },
+      ] },
       output: [["> tsc --noEmit", "dim"], ["", ""], ["0 errors, 0 warnings", "ok"]], exit: 0,
       hasExecutionTrace: true,
       meta: { minimized: { filter: "tsc", inputBytes: 18240, outputBytes: 94, artifactId: "preview-typecheck-output" } },
@@ -80,6 +84,10 @@ export function getNativeToolGallery(zh = isZh()): readonly { readonly [key: str
         { label: zh ? "让我自己改" : "Let me edit it myself" },
       ],
       answer: zh ? "修复它" : "Fix it",
+      resultData: {
+        answers: [{ name: "decision", question: zh ? "是否一并修复这个类型错误？" : "Fix this type error as well?", answer: zh ? "修复它" : "Fix it" }],
+        notes: [{ name: "decision", option: zh ? "修复它" : "Fix it", text: zh ? "补一个回归测试。" : "Add a regression test." }],
+      },
     },
     {
       kind: "debug", name: "Debug", target: "launch · omp-web", status: "done", dur: "3.4s",

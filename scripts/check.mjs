@@ -7,8 +7,8 @@
 //   --fast            arch + selects + motion + compile only (no test run)
 //   --all             run every package test file, not only scripts/core-suites.mjs
 //   --production      also run the renderer / remote-host production build
-//   --only <target>   run one group or one unit; a unit rebuilds its dependency
-//                     closure first and then runs that unit's suites
+//   --only <target>   select a group or unit; repeat to combine targets and build
+//                     their shared dependencies once
 //   --list            print groups and units
 //
 // Groups: arch, selects, motion, types, packages, renderer, production
@@ -190,7 +190,7 @@ function usage() {
   --all          every package test file, not only the core list
   --production   also build the renderer bundle and the remote host bundle
   --only <x>     one group (arch, selects, motion, types, packages, renderer, production)
-                 or one unit (studio-host, client, renderer, ...)
+                 or one unit (studio-host, client, renderer, ...); repeat to combine
   --suite <x>    filter test filenames in one --only unit; repeat for multiple fragments
   --list         print groups and units`);
 }
@@ -206,14 +206,20 @@ function list() {
 }
 
 const argv = process.argv.slice(2);
-let only = null;
+const targets = new Set();
 const suiteFilters = [];
 const flags = new Set();
 for (let index = 0; index < argv.length; index += 1) {
   const arg = argv[index];
-  if (arg === "--only") only = argv[(index += 1)];
-  else if (arg.startsWith("--only=")) only = arg.slice("--only=".length);
-  else if (arg === "--suite" || arg.startsWith("--suite=")) {
+  if (arg === "--only" || arg.startsWith("--only=")) {
+    const target = arg === "--only" ? argv[(index += 1)] : arg.slice("--only=".length);
+    if (!target || target.startsWith("-")) {
+      console.error("--only needs a group or unit name");
+      usage();
+      process.exit(2);
+    }
+    targets.add(target);
+  } else if (arg === "--suite" || arg.startsWith("--suite=")) {
     const value = arg === "--suite" ? argv[(index += 1)] : arg.slice("--suite=".length);
     if (!value || value.startsWith("-")) { console.error("--suite needs a test filename fragment"); process.exit(2); }
     suiteFilters.push(value);
@@ -228,14 +234,9 @@ if (flags.has("--list")) {
   list();
   process.exit(0);
 }
-if (argv.some(arg => arg === "--only" || arg.startsWith("--only=")) && !only) {
-  console.error("--only needs a group or unit name");
-  usage();
-  process.exit(2);
-}
 
-if (suiteFilters.length && (!only || !byKey.has(only))) {
-  console.error("--suite requires --only with a specific unit, such as renderer or desktop");
+if (suiteFilters.length && (targets.size !== 1 || !byKey.has([...targets][0]))) {
+  console.error("--suite requires --only with exactly one unit, such as renderer or desktop");
   process.exit(2);
 }
 
@@ -250,17 +251,20 @@ function useEverything() {
   for (const key of allUnits()) plan.test.add(key);
 }
 
-if (only) {
+function selectTarget(only) {
   if (byKey.has(only)) {
-    for (const key of closure([only])) plan.build.add(key);
+    plan.build.add(only);
     plan.test.add(only);
   } else if (only === "arch") plan.arch = true;
   else if (only === "selects") plan.selects = true;
   else if (only === "motion") plan.motion = true;
   else if (only === "types") for (const key of allUnits()) plan.build.add(key);
   else if (only === "packages") {
-    for (const key of allUnits()) plan.build.add(key);
-    for (const key of allUnits()) plan.test.add(key);
+    for (const { key } of units) {
+      if (key === "renderer") continue;
+      plan.build.add(key);
+      plan.test.add(key);
+    }
   } else if (only === "production") {
     for (const key of allUnits()) plan.build.add(key);
     plan.production = true;
@@ -269,6 +273,10 @@ if (only) {
     usage();
     process.exit(2);
   }
+}
+
+if (targets.size) {
+  for (const target of targets) selectTarget(target);
 } else if (flags.has("--fast")) {
   plan.arch = true;
   plan.selects = true;
@@ -279,7 +287,7 @@ if (only) {
 }
 if (flags.has("--production")) plan.production = true;
 // `--all` widens the suite list; with `--only <unit>` it widens only that unit.
-if (flags.has("--all") && !only) plan.test = new Set(allUnits());
+if (flags.has("--all") && !targets.size) plan.test = new Set(allUnits());
 
 const failures = [];
 const started = Date.now();
@@ -287,6 +295,11 @@ const started = Date.now();
 // Static rules are independent reads. Finish all three before compiling.
 const staticChecks = [];
 if (plan.arch) {
+  staticChecks.push({
+    name: "protocol-mirror",
+    command: process.execPath,
+    args: [join(root, "scripts", "sync-studio-protocol.mjs"), "--check"],
+  });
   staticChecks.push({
     name: "arch",
     command: process.execPath,

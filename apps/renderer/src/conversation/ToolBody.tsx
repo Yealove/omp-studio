@@ -5,33 +5,49 @@ import { RasterPreview, TerminalGraphicView } from "../TerminalGraphicView";
 import { TerminalGraphicsDecoder } from "../terminalGraphics";
 import { createContext, memo, useContext, useMemo, useRef, type ComponentProps, type MouseEvent } from "react";
 import type { JsonValue } from "@omp-studio/client-contract";
-import { Icon } from "../icons";
+import { Icon, type IconName } from "../icons";
 import { bashDisplay } from "./bashDisplay";
 import { ChunkedRows, ChunkedText } from "./textChunks";
+import { renderGrepMatches, useGrepMatches, type GrepSearch } from "./grepHighlight";
+import type { GrepMatchRange } from "./grepMatches";
 import { jsonRecord, jsonString, type ToolView } from "./conversationViewModel";
+import { useToolFileLink } from "../files/fileLinks";
+import { useBrowserReveal } from "../browser/browserRevealContext";
 import {
   appliedEditResults,
   askAnswer,
+  askFormRows,
   computerToolMedia,
+  commandFileChanges,
+  durationText,
   editDiffRows,
   extractEditInputPaths,
   hasComputerMedia,
   jsonNumber,
   jsonStringArray,
+  openableToolFilePath,
   parseTaskBrief,
   resolveFileIconMeta,
   taskJobs,
   toolActionsView,
+  toolDeclineNotice,
   toolFields,
   toolFilePath,
   toolKind,
+  toolResultFields,
+  toolWorkTape,
   xdevToolName,
   type EditDiffRow,
 } from "./toolMeta";
 import { ToolCardScroll } from "./useToolCardFollowScroll";
 import { CompletionRing, JobTile, type JobTileData } from "./JobWidget";
 import { MarkdownText } from "./markdown";
+import { SpillLink, hasStudioInternalScheme, isStudioInternalUri } from "./SpillLink";
+import { parseMergeRequestLink } from "../git/mrLink";
+import { forgeTone, forgeToneIcon, useForgeStatus } from "../git/ForgeCollection";
+import "./gitlabTool.css";
 import type { JobWidgetView } from "@omp-studio/studio-protocol";
+import { WorkTapeDetailsView } from "./WorkTapeDetailsView";
 import { ComputerToolMedia } from "../computer/ComputerToolMedia";
 import { ActionsSteps } from "./ActionsSteps";
 import {
@@ -50,7 +66,7 @@ function ScrollPane(props: Omit<ComponentProps<typeof ToolCardScroll>, "follow">
 }
 
 export function TruncationMark() {
-  const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
+  const zh = useI18n().resolvedLanguage === "zh";
   return (
     <span className="chip gray xs" role="note" aria-label={zh ? "已截断" : "Truncated"}>
       {zh ? "已截断" : "Truncated"}
@@ -94,6 +110,9 @@ function ToolMedia({ tool }: { tool: ToolView }) {
   const items = useMemo(() => computer ? computerToolMedia(tool) : [], [computer, tool]);
   const graphics = useMemo(() => new TerminalGraphicsDecoder().push(tool.result?.output ?? tool.output ?? ""), [tool.result?.output, tool.output]);
   return <>
+    {tool.status === "running" && tool.images?.length ? <div className="tc-stream-images">
+      {tool.images.map((image, index) => <img key={index} src={`data:${image.mimeType};base64,${image.data}`} width={image.width} height={image.height} alt={zh ? `图${index + 1}` : `Img${index + 1}`} />)}
+    </div> : null}
     {computer ? <ComputerToolMedia items={items} /> : toolKind(tool) !== "eval" ? <MediaList value={data?.media} /> : null}
     {graphics.images.map((image, index) => <TerminalGraphicView key={index} image={image} />)}
     {graphics.errors.map((error, index) => <p role="status" key={index}>{error}</p>)}
@@ -120,13 +139,49 @@ function capRows<T>(rows: readonly T[], max = TOOL_ROWS_MAX): { rows: readonly T
 }
 
 function OmittedRows({ count }: { count: number }) {
-  return <div className="tc-note">\u53e6\u6709 {count} \u884c\u672a\u663e\u793a</div>;
+  const zh = useI18n().resolvedLanguage === "zh";
+  return <div className="tc-note">{zh ? `另有 ${count} 行未展示` : `${count} more ${count === 1 ? "line" : "lines"} omitted`}</div>;
 }
 
-function ToolFileRow({ path, suffix, allowDirectory = false }: { path: string; suffix?: string; allowDirectory?: boolean }) {
+function ToolMarkdown({ text }: { text: string }) {
+  const live = useContext(ToolCardLive);
+  const capped = useMemo(() => {
+    // 流式时不截尾，也不逐帧 split 全文；结束后再应用工具卡的行数上限。
+    if (live) return { text, omitted: 0 };
+    const { rows, omitted } = capRows(text.split("\n"));
+    return { text: omitted ? rows.join("\n") : text, omitted };
+  }, [live, text]);
+  return <>
+    <MarkdownText text={capped.text} streaming={live} />
+    {capped.omitted > 0 ? <OmittedRows count={capped.omitted} /> : null}
+  </>;
+}
+
+function parsePositiveLine(value: string | number | undefined): number | undefined {
+  if (typeof value === "number") return Number.isInteger(value) && value >= 1 ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const match = /^\s*(\d+)/.exec(value);
+  if (!match) return undefined;
+  const parsed = Number(match[1]);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
+}
+
+function hasTextSelection(target: EventTarget | null): boolean {
+  const doc = target instanceof Node ? target.ownerDocument : document;
+  const selection = doc?.defaultView?.getSelection?.() ?? window.getSelection?.();
+  return Boolean(selection && selection.toString().length > 0);
+}
+
+function ToolFileRow({ path, suffix, allowDirectory = false, probe = true }: { path: string; suffix?: string; allowDirectory?: boolean; probe?: boolean }) {
   const meta = resolveFileIconMeta(path, { allowBareName: true, allowDirectory });
-  return (
-    <div className="tt-file" data-ftype={meta?.ftype ?? undefined} data-secret={meta?.secret || undefined}>
+  const fileLink = useToolFileLink({
+    path: openableToolFilePath(path, { allowBareName: true, allowDirectory }),
+    allowDirectory,
+    probe,
+    defaultRegion: "right",
+  });
+  const inner = (
+    <>
       {meta ? (
         <span className="tt-file-icon" aria-hidden="true">
           <Icon name={meta.icon} extra="sm" />
@@ -134,7 +189,80 @@ function ToolFileRow({ path, suffix, allowDirectory = false }: { path: string; s
       ) : null}
       <span className="tt-file-name">{path}</span>
       {suffix ? <span className="tt-file-meta">{suffix}</span> : null}
-    </div>
+    </>
+  );
+  if (!fileLink.openable) {
+    return (
+      <div
+        className="tt-file"
+        data-ftype={meta?.ftype ?? undefined}
+        data-secret={meta?.secret || undefined}
+        onMouseEnter={meta ? fileLink.refresh : undefined}
+      >
+        {inner}
+      </div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className={`tt-file is-openable${fileLink.kind === "directory" ? " is-directory" : ""}`}
+        data-ftype={meta?.ftype ?? undefined}
+        data-secret={meta?.secret || undefined}
+        data-tip={fileLink.tip}
+        aria-busy={fileLink.opening || undefined}
+        onMouseEnter={fileLink.refresh}
+        onFocus={fileLink.refresh}
+        onContextMenu={fileLink.onContextMenu}
+        onClick={() => { void fileLink.activate(); }}
+      >
+        {inner}
+      </button>
+      {fileLink.menu}
+    </>
+  );
+}
+
+function MatchHitRow({
+  filePath,
+  line,
+  text,
+  tokens,
+  matchRanges,
+  probe,
+}: {
+  filePath: string;
+  line: string;
+  text: string;
+  tokens: ReturnType<typeof useHighlightedBatch>[number];
+  matchRanges: readonly GrepMatchRange[] | undefined;
+  probe: boolean;
+}) {
+  const lineNumber = parsePositiveLine(line);
+  const fileLink = useToolFileLink({
+    path: openableToolFilePath(filePath, { allowBareName: true }),
+    line: lineNumber,
+    probe,
+    defaultRegion: "right",
+  });
+  return (
+    <>
+      <div
+        className={`tt-hit${fileLink.openable ? " is-openable" : ""}`}
+        data-tip={fileLink.openable ? fileLink.tip : undefined}
+        onMouseEnter={fileLink.refresh}
+        onContextMenu={fileLink.onContextMenu}
+        onClick={fileLink.openable ? (event) => {
+          if (hasTextSelection(event.target)) return;
+          void fileLink.activate();
+        } : undefined}
+      >
+        <span className="m-line">{line}</span>
+        <span className="m-text">{renderGrepMatches(text, matchRanges, tokens)}</span>
+      </div>
+      {fileLink.menu}
+    </>
   );
 }
 
@@ -221,13 +349,6 @@ function outputText(value: JsonValue | undefined): string | undefined {
   return JSON.stringify(value, null, 2);
 }
 
-function durationText(value: JsonValue | undefined): string | undefined {
-  const milliseconds = jsonNumber(value);
-  if (milliseconds === undefined) return undefined;
-  if (milliseconds < 1000) return `${Math.round(milliseconds)}ms`;
-  return `${(milliseconds / 1000).toFixed(milliseconds % 1000 === 0 ? 1 : 2)}s`;
-}
-
 /**
  * Preview gallery cards pass their whole `{ kind, name, … }` display record as
  * arguments, so dumping it as Args is noise. A real tool that merely happens to
@@ -265,7 +386,7 @@ function DefaultBody({ tool }: { tool: ToolView }) {
   );
 }
 
-function MatchTree({ matches, count, lang }: { matches: JsonValue | undefined; count?: string; lang?: string | undefined }) {
+function MatchTree({ matches, count, lang, search }: { matches: JsonValue | undefined; count?: string; lang?: string | undefined; search?: GrepSearch | undefined }) {
   const files: Array<{ file: string; count?: number; rows: Array<{ line: string; text: string }> }> = [];
   if (Array.isArray(matches)) {
     const grouped = new Map<string, { count?: number; rows: Array<{ line: string; text: string }> }>();
@@ -317,25 +438,32 @@ function MatchTree({ matches, count, lang }: { matches: JsonValue | undefined; c
   const live = useContext(ToolCardLive);
   const rootRef = useRef<HTMLDivElement>(null);
   const highlighted = useHighlightedBatch(batchEntries, { disabled: live, rootRef });
+  const matchRanges = useGrepMatches(batchEntries.map((entry) => entry.text), search);
   return (
     <>
       {count ? <div className="tc-summary">{count}</div> : null}
       <ScrollPane containerRef={rootRef} className="tc-tree">
         {shown.map((file, fileIndex) => {
           const baseOffset = fileOffsets[fileIndex] ?? 0;
+          const probe = shown.length <= 64;
           return (
             <div key={file.file}>
-              <ToolFileRow path={file.file} {...(file.count === undefined ? {} : { suffix: ` · ${file.count}` })} />
+              <ToolFileRow path={file.file} probe={probe} {...(file.count === undefined ? {} : { suffix: ` · ${file.count}` })} />
               <ChunkedRows
                 count={file.rows.length}
                 renderRow={(index) => {
                   const row = file.rows[index]!;
                   const tokens = highlighted[baseOffset + index];
                   return (
-                    <div key={`${row.line}-${index}`} className="tt-hit">
-                      <span className="m-line">{row.line}</span>
-                      <span className="m-text">{tokens && tokens.length > 0 ? renderHighlightTokens(tokens) : row.text}</span>
-                    </div>
+                    <MatchHitRow
+                      key={`${row.line}-${index}`}
+                      filePath={file.file}
+                      line={row.line}
+                      text={row.text}
+                      tokens={tokens}
+                      matchRanges={matchRanges[baseOffset + index]}
+                      probe={probe}
+                    />
                   );
                 }}
               />
@@ -380,7 +508,9 @@ function ReadBody({ tool }: { tool: ToolView }) {
   const preview = stringLines(fields.preview) ?? stringLines(displayContent?.text);
   const summary = jsonString(fields.summary);
   const codeLang = languageFromFilePath(toolFilePath(tool));
-  const markdownLines = fields.contentType === "text/markdown" ? (preview ?? tool.output?.split("\n")) : undefined;
+  const markdownLines = fields.contentType === "text/markdown"
+    || (fields.contentType === undefined && /^skill:\/\/[^/:]+\/?$/i.test(jsonString(fields.path) ?? ""))
+    ? (preview ?? tool.output?.split("\n")) : undefined;
   const markdown = markdownLines?.slice(0, TOOL_ROWS_MAX).join("\n");
   return (
     <>
@@ -389,6 +519,18 @@ function ReadBody({ tool }: { tool: ToolView }) {
       <MediaList value={fields.media ?? fields.image ?? fields.images} alt={zh ? "读取结果" : "Read output"} />
     </>
   );
+}
+
+function DocumentationBody({ tool }: { tool: ToolView }) {
+  const zh = useI18n().resolvedLanguage === "zh";
+  const fields = toolFields(tool);
+  const text = jsonString(fields.output) ?? stringLines(fields.preview)?.join("\n") ?? tool.output ?? "";
+  return <>
+    <Kv pairs={[[zh ? "路径" : "Path", fields.path ?? fields.target]]} />
+    <ScrollPane className="tc-markdown tool-card-scroll" data-tool-scroll="both">
+      <ToolMarkdown text={text} />
+    </ScrollPane>
+  </>;
 }
 
 function WriteBody({ tool }: { tool: ToolView }) {
@@ -548,6 +690,26 @@ function EditBody({ tool }: { tool: ToolView }) {
   );
 }
 
+function CommandChanges({ tool }: { tool: ToolView }) {
+  const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
+  const changes = commandFileChanges(tool);
+  if (changes.length === 0) return null;
+  return <section className="tc-tree tc-edit-multi" aria-label={zh ? "已落盘的文件变更" : "Applied file changes"}>
+    {changes.some(change => change.partial) ? <p className="tc-note" role="note">{zh ? "命令未完整完成；以下文件变更已落盘。" : "The command did not finish successfully; these file changes were applied."}</p> : null}
+    {changes.map((change, index) => {
+      const rows = capRows(editDiffRows(change.fields.diff));
+      const label = change.operation === "create" ? (zh ? "新建" : "Created") : change.operation === "delete" ? (zh ? "删除" : "Deleted") : (zh ? "修改" : "Modified");
+      const code = contentLines(change.args.content);
+      return <div className="tc-edit-file" key={`${change.path}:${index}`} data-tool-call-id={change.toolCallId} data-parent-tool-call-id={change.parentToolCallId}>
+        <ToolFileRow path={change.path} suffix={label} probe={change.operation !== "delete"} />
+        {change.kind === "write" && code ? <CodeLines lines={code} language={languageFromFilePath(change.path)} /> : null}
+        {rows.rows.length > 0 ? <DiffRowsView rows={rows.rows} omitted={rows.omitted} singleGutter language={languageFromFilePath(change.path)} /> : null}
+        {change.fields.diffOmitted === true ? <p className="tc-note">{zh ? "文件已更改，差异预览已省略。" : "The file changed; its diff preview was omitted."}</p> : null}
+      </div>;
+    })}
+  </section>;
+}
+
 function BashBody({ tool }: { tool: ToolView }) {
   const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
   const fields = toolFields(tool);
@@ -559,7 +721,8 @@ function BashBody({ tool }: { tool: ToolView }) {
   // Streaming output re-renders this card on every published frame. `bashDisplay`
   // strips ANSI, slices the retained tail and merges same-class line runs, so it
   // must not rerun while the output itself is unchanged.
-  const blocks = useMemo(() => bashDisplay(fields.output).blocks, [fields.output]);
+  const output = fields.output ?? tool.result?.output;
+  const blocks = useMemo(() => bashDisplay(output).blocks, [output]);
   const live = useContext(ToolCardLive);
   const cmdRootRef = useRef<HTMLDivElement>(null);
   const shellLang = xdevToolName(tool) === "powershell" ? "powershell" : "bash";
@@ -578,6 +741,8 @@ function BashBody({ tool }: { tool: ToolView }) {
         ))}
       </ScrollPane>
       <ShellView toolCallId={tool.toolCallId} running={running} maxRows={TOOL_ROWS_MAX} />
+      <ToolWorkTape tool={tool} />
+      <CommandChanges tool={tool} />
       <div className="tc-foot">
         {running ? (
           <span className="chip blue xs">{zh ? "运行中" : "Running"}</span>
@@ -594,9 +759,26 @@ function BashBody({ tool }: { tool: ToolView }) {
   );
 }
 
+/** Work Tape projected from the tool's own result details (shell trace, eval status events, change counts). */
+function ToolWorkTape({ tool }: { tool: ToolView }) {
+  const data = tool.result?.data;
+  const tape = useMemo(() => toolWorkTape(data), [data]);
+  return <WorkTapeDetailsView tape={tape} defaultOpen={tool.status === "running"} />;
+}
+
 function AskBody({ tool }: { tool: ToolView }) {
   const { resolvedLanguage } = useI18n(), zh = resolvedLanguage === "zh";
   const fields = toolFields(tool);
+  const rows = askFormRows(tool);
+  if (rows.length) return <div className="tc-ask ask-history">
+    {rows.map(row => <section key={row.name}>
+      <div className="ask-q">{row.question || row.name}</div>
+      {row.answer && <div className="ask-response"><Icon name="check" extra="sm" /><span>{row.answer}</span></div>}
+      {row.notes.map((note, index) => <div className="ask-response-note" key={index}>
+        <strong>{zh ? "备注" : "Note"}{note.option && note.option !== row.answer ? " · " + note.option : ""}</strong> {note.text}
+      </div>)}
+    </section>)}
+  </div>;
   const question = jsonString(fields.question) ?? jsonString(fields.prompt) ?? jsonString(fields.target) ?? "";
   const picked = askAnswer(tool);
   const raw = fields.options;
@@ -713,8 +895,16 @@ function TaskBody({ tool }: { tool: ToolView }) {
   );
 }
 
+function GrepOutput({ text, search, codeFrame = false }: { text: string; search: GrepSearch | undefined; codeFrame?: boolean }) {
+  const ranges = useGrepMatches([text], search, codeFrame);
+  return <ScrollPane className="codeblock">{renderGrepMatches(text, ranges[0])}</ScrollPane>;
+}
+
 function GrepBody({ tool }: { tool: ToolView }) {
   const fields = toolFields(tool);
+  const pattern = jsonString(fields.pattern);
+  // AST patterns contain metavariables, not regular expressions.
+  const search = toolKind(tool) === "grep" && pattern ? { pattern, caseSensitive: fields.case !== false } : undefined;
   const matchCount = jsonNumber(fields.matchCount);
   const fileCount = jsonNumber(fields.fileCount);
   const count = jsonString(fields.count) ?? (matchCount === undefined
@@ -734,12 +924,14 @@ function GrepBody({ tool }: { tool: ToolView }) {
         <>
           <MatchTree
             matches={matches}
+            search={search}
             lang={jsonString(fields.lang)}
             {...(count === undefined ? {} : { count })}
           />
-          {display ? <ScrollPane className="codeblock">{display}</ScrollPane> : null}
+          {display ? <GrepOutput text={display} search={search} codeFrame /> : null}
         </>
-      ) : tool.output ? <ScrollPane className="codeblock">{tool.output}</ScrollPane> : null}
+      ) : display ? <GrepOutput text={display} search={search} codeFrame />
+        : tool.output ? <GrepOutput text={tool.output} search={search} /> : null}
     </>
   );
 }
@@ -760,7 +952,7 @@ function GlobBody({ tool }: { tool: ToolView }) {
           <>
             <ChunkedRows
               count={cappedFiles.rows.length}
-              renderRow={(index) => <ToolFileRow key={cappedFiles.rows[index]} path={cappedFiles.rows[index]!} allowDirectory />}
+              renderRow={(index) => <ToolFileRow key={cappedFiles.rows[index]} path={cappedFiles.rows[index]!} allowDirectory probe={cappedFiles.rows.length <= 64} />}
             />
             {cappedFiles.omitted > 0 ? <OmittedRows count={cappedFiles.omitted} /> : null}
           </>
@@ -943,13 +1135,46 @@ function EvalOutput({ output, views }: { output: string; views: readonly JsonVal
   );
 }
 
+function BrowserReopenBar() {
+  const browserReveal = useBrowserReveal();
+  const zh = useI18n().resolvedLanguage === "zh";
+  if (!browserReveal || browserReveal.pageCount <= 0) return null;
+  const label = browserReveal.activeTitle || browserReveal.activeUrl || (zh ? "实时浏览器" : "Live browser");
+  return (
+    <div className="tc-browser-reopen" role="status">
+      <Icon name="globe" extra="sm" />
+      <span title={browserReveal.activeUrl ?? label}>{label}</span>
+      <button type="button" className="btn small outline" onClick={browserReveal.open}>
+        {browserReveal.visible
+          ? (zh ? "定位浏览器" : "Focus browser")
+          : (zh ? "打开实时浏览器" : "Open live browser")}
+      </button>
+    </div>
+  );
+}
+
+function evalUsesBrowser(fields: Record<string, JsonValue>, cells: readonly JsonValue[]): boolean {
+  const pattern = /\bbrowser\b|\bpage\.(?:goto|click|screenshot|evaluate|content|locator|waitFor|title|url)\b|\bopenTab\b/i;
+  for (const entry of cells) {
+    const cell = jsonRecord(entry);
+    const code = jsonString(cell?.code);
+    if (code && pattern.test(code)) return true;
+  }
+  const code = jsonString(fields.code);
+  return !!code && pattern.test(code);
+}
+
 function EvalBody({ tool }: { tool: ToolView }) {
   const fields = toolFields(tool);
   const { resolvedLanguage } = useI18n();
   const cells = Array.isArray(fields.cells) ? fields.cells : [];
+  const showBrowserReopen = tool.status === "running" || evalUsesBrowser(fields, cells);
   return (
     <div className="tc-eval">
+      {showBrowserReopen ? <BrowserReopenBar /> : null}
       <Kv pairs={[["status", fields.status], ["id", fields.id], ["duration", fields.durationMs]]} />
+      <ToolWorkTape tool={tool} />
+      <CommandChanges tool={tool} />
       {!hasComputerMedia(tool) ? <MediaList value={fields.media ?? fields.image ?? fields.images ?? fields.screenshot ?? (fields.screenshotData !== undefined ? { data: fields.screenshotData, mimeType: fields.mimeType } : undefined)} alt={resolvedLanguage === "zh" ? "评估结果" : "Evaluation result"} /> : null}
       {cells.map((entry, index) => {
         const cell = jsonRecord(entry) ?? {};
@@ -999,6 +1224,177 @@ function GithubBody({ tool }: { tool: ToolView }) {
   );
 }
 
+function GitLabBody({ tool }: { tool: ToolView }) {
+  const { resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
+  const status = useForgeStatus();
+  const fields = toolFields(tool);
+  const data = toolResultFields(tool);
+  const op = jsonString(fields.op) ?? "";
+  const path = jsonString(fields.path);
+  const mr = path ? parseMergeRequestLink(path) : undefined;
+  const watch = jsonRecord(data.watch);
+  const rows = (value: JsonValue | undefined) => Array.isArray(value)
+    ? value.map(row => jsonRecord(row)).filter(row => row !== undefined) : [];
+  const jobs = rows(watch?.jobs);
+  const failed = rows(watch?.failedLogs);
+  const checkouts = rows(data.checkouts);
+  const failedNames = jsonStringArray(data.failedJobs) ?? [];
+  const output = tool.result?.output ?? tool.output ?? jsonString(data.output) ?? "";
+  const [headline, headIcon]: [string, IconName] = op === "job_log" ? [zh ? "任务日志" : "Job log", "console"]
+    : op === "mr_checkout" ? [zh ? "检出合并请求" : "Merge request checkouts", "worktree"]
+      : op.startsWith("pipeline") ? [zh ? "持续集成流水线" : "CI pipelines", "pulse"]
+        : op === "search_mrs" || mr?.kind === "list" ? [zh ? "合并请求列表" : "Merge requests", "pull-request"]
+          : mr?.kind === "diff" ? [zh ? "合并请求差异" : "Merge request diff", "diff"]
+            : op === "mr_discussions" ? [zh ? "合并请求讨论" : "Merge request discussions", "message"]
+              : op.startsWith("mr_") || mr ? [zh ? "合并请求" : "Merge request", "pull-request"] : ["GitLab", "branch"];
+  const pipelineId = watch?.pipelineId ?? data.pipelineId ?? fields.pipeline;
+  const jobId = data.jobId ?? fields.job;
+  const state = jsonString(watch?.status ?? data.status);
+  const stateTone = forgeTone(state);
+  const facts: Array<readonly [string, IconName, string]> = [];
+  const fact = (label: string, icon: IconName, value: JsonValue | undefined, id = false) => {
+    const text = displayValue(value);
+    if (text === undefined || text === "") return;
+    facts.push([label, icon, id && /^\d+$/.test(String(text)) ? `#${text}` : String(text)]);
+  };
+  fact(zh ? "项目" : "Project", "folder", data.repo ?? fields.repo);
+  fact(zh ? "流水线" : "Pipeline", "pulse", pipelineId, true);
+  fact(zh ? "任务" : "Job", "console", jobId, true);
+  fact(zh ? "分支" : "Branch", "branch", watch?.ref ?? data.branch ?? fields.ref);
+  const groupHead = (label: string, count: number) => <div className="tc-gl-group-head">{label}<span className="tc-gl-count">{count}</span></div>;
+  return <div className="tc-gitlab">
+    <div className="tc-gl-head">
+      <span className="tc-gl-icon" aria-hidden="true"><Icon name={headIcon} extra="sm" /></span>
+      <span className="tc-gl-title">{headline}</span>
+      {state ? <span className="tc-gl-pill" data-tone={stateTone}><Icon name={forgeToneIcon(stateTone)} extra="xs" />{status(state)}</span> : null}
+    </div>
+    {facts.length ? <div className="tc-gl-facts">{facts.map(([label, icon, value]) => <span className="tc-gl-fact" key={label}>
+      <Icon name={icon} extra="xs" /><span className="k">{label}</span><span className="v">{value}</span>
+    </span>)}</div> : null}
+    {path && mr ? <SpillLink uri={path}>{path}</SpillLink> : null}
+    {jobs.length ? <section className="tc-forge-group" aria-label={zh ? "流水线任务" : "Pipeline jobs"}>
+      {groupHead(zh ? "流水线任务" : "Pipeline jobs", jobs.length)}
+      {jobs.map((job, index) => {
+        const jobStatus = jsonString(job.status);
+        const tone = forgeTone(jobStatus);
+        return <div className="tc-forge-row" key={jsonNumber(job.id) ?? index}>
+          <span className="tc-gl-dot" data-tone={tone} aria-hidden="true"><Icon name={forgeToneIcon(tone)} extra="xs" /></span>
+          <strong>{jsonString(job.name)}</strong>
+          {jsonString(job.stage) ? <span className="tc-gl-stage">{jsonString(job.stage)}</span> : null}
+          <span className="tc-gl-pill" data-tone={tone}>{status(jobStatus)}</span>
+          {jsonString(job.failureReason) ? <small>{jsonString(job.failureReason)}</small> : null}
+        </div>;
+      })}
+    </section> : null}
+    {failed.length || failedNames.length ? <section className="tc-forge-group is-failed" aria-label={zh ? "失败任务" : "Failed jobs"}>
+      {groupHead(zh ? "失败任务" : "Failed jobs", failed.length || failedNames.length)}
+      {failed.length ? failed.map((job, index) => <details key={jsonNumber(job.jobId) ?? index} className="tc-forge-log">
+        <summary>
+          <Icon name="chevron-r" extra="xs" />
+          <span className="tc-gl-dot" data-tone="fail" aria-hidden="true"><Icon name="x" extra="xs" /></span>
+          <strong>{jsonString(job.jobName)}</strong>
+          {jsonString(job.stage) ? <span className="tc-gl-stage">{jsonString(job.stage)}</span> : null}
+        </summary>
+        {job.available === true && typeof job.tail === "string"
+          ? <ScrollPane className="tc-scroll"><ChunkedText text={job.tail} /></ScrollPane>
+          : <p className="tc-note">{jsonString(job.unavailableReason) ?? (zh ? "日志暂不可用" : "Log unavailable")}</p>}
+      </details>) : failedNames.map((name, index) => <div className="tc-forge-row" key={index}>
+        <span className="tc-gl-dot" data-tone="fail" aria-hidden="true"><Icon name="x" extra="xs" /></span><strong>{name}</strong>
+      </div>)}
+    </section> : null}
+    {checkouts.length ? <section className="tc-forge-group" aria-label={zh ? "检出结果" : "Checkout results"}>
+      {groupHead(zh ? "检出结果" : "Checkout results", checkouts.length)}
+      {checkouts.map((checkout, index) => <div className="tc-forge-checkout" key={index}>
+        <span className="tc-gl-dot" data-tone={checkout.reused === true ? "muted" : "pass"} aria-hidden="true"><Icon name="worktree" extra="xs" /></span>
+        <div className="tc-gl-checkout-main">
+          <div className="tc-gl-checkout-title">
+            {checkout.mrIid ? <strong>!{String(checkout.mrIid)}</strong> : null}
+            {jsonString(checkout.branch) ? <code>{jsonString(checkout.branch)}</code> : null}
+            {checkout.reused === true ? <span className="tc-gl-reused">{zh ? "已复用" : "Reused"}</span> : null}
+          </div>
+          <Kv pairs={[
+            [zh ? "远端" : "Remote", checkout.remote],
+            [zh ? "工作树" : "Worktree", checkout.worktreePath],
+          ]} />
+        </div>
+      </div>)}
+    </section> : null}
+    {output ? <div className="tc-forge-output">
+      {watch && tool.status === "running" ? <ScrollPane className="tc-scroll"><ChunkedText text={output} /></ScrollPane>
+        : <MarkdownText text={output} />}
+    </div> : null}
+  </div>;
+}
+
+function LspDiagnosticRow({
+  sev,
+  sevLabel,
+  file,
+  lineText,
+  text,
+  tokens,
+  probe,
+}: {
+  sev: string;
+  sevLabel: string;
+  file: string | undefined;
+  lineText: string;
+  text: string;
+  tokens: ReturnType<typeof useHighlightedBatch>[number];
+  probe: boolean;
+}) {
+  const meta = file ? resolveFileIconMeta(file, { allowBareName: true }) : undefined;
+  const lineNumber = parsePositiveLine(lineText);
+  const fileLink = useToolFileLink({
+    path: openableToolFilePath(file, { allowBareName: true }),
+    line: lineNumber,
+    probe,
+    defaultRegion: "right",
+  });
+  return (
+    <div
+      className={`lsp-row ${sev}`}
+      data-ftype={meta?.ftype ?? undefined}
+      data-secret={meta?.secret || undefined}
+      onMouseEnter={file ? fileLink.refresh : undefined}
+    >
+      <span className="lsp-sev">{sevLabel}</span>
+      {fileLink.openable ? (
+        <button
+          type="button"
+          className="lsp-file-link"
+          data-tip={fileLink.tip}
+          aria-busy={fileLink.opening || undefined}
+          onFocus={fileLink.refresh}
+          onContextMenu={fileLink.onContextMenu}
+          onClick={() => { void fileLink.activate(); }}
+        >
+          {meta ? (
+            <span className="tt-file-icon" aria-hidden="true">
+              <Icon name={meta.icon} extra="sm" />
+            </span>
+          ) : null}
+          <span className="m-file">{file}</span>
+          {lineText ? <span className="m-line">{lineText}</span> : null}
+        </button>
+      ) : (
+        <>
+          {meta ? (
+            <span className="tt-file-icon" aria-hidden="true">
+              <Icon name={meta.icon} extra="sm" />
+            </span>
+          ) : null}
+          <span className="m-file">{file}</span>
+          <span className="m-line">{lineText}</span>
+        </>
+      )}
+      <span className="m-text">{tokens && tokens.length > 0 ? renderHighlightTokens(tokens) : text}</span>
+      {fileLink.menu}
+    </div>
+  );
+}
+
 function LspBody({ tool }: { tool: ToolView }) {
   const fields = toolFields(tool);
   const rows = Array.isArray(fields.diagnostics) ? fields.diagnostics : Array.isArray(fields.refs) ? fields.refs : [];
@@ -1018,6 +1414,7 @@ function LspBody({ tool }: { tool: ToolView }) {
   const live = useContext(ToolCardLive);
   const rootRef = useRef<HTMLDivElement>(null);
   const highlighted = useHighlightedBatch(batchEntries, { disabled: live, rootRef });
+  const probe = cappedRows.rows.length <= 64;
   return (
     <>
       <Kv pairs={[["action", fields.action]]} />
@@ -1028,26 +1425,20 @@ function LspBody({ tool }: { tool: ToolView }) {
             const row = jsonRecord(cappedRows.rows[index]) ?? {};
             const sev = jsonString(row.sev) ?? "info";
             const file = jsonString(row.file);
-            const meta = file ? resolveFileIconMeta(file, { allowBareName: true }) : undefined;
+            const lineText = String(jsonNumber(row.line) ?? jsonString(row.line) ?? "");
             const text = jsonString(row.msg) ?? jsonString(row.text) ?? "";
             const tokens = highlighted[index];
             return (
-              <div
+              <LspDiagnosticRow
                 key={index}
-                className={`lsp-row ${sev}`}
-                data-ftype={meta?.ftype ?? undefined}
-                data-secret={meta?.secret || undefined}
-              >
-                <span className="lsp-sev">{jsonString(row.sev) ?? "ref"}</span>
-                {meta ? (
-                  <span className="tt-file-icon" aria-hidden="true">
-                    <Icon name={meta.icon} extra="sm" />
-                  </span>
-                ) : null}
-                <span className="m-file">{file}</span>
-                <span className="m-line">{String(jsonNumber(row.line) ?? jsonString(row.line) ?? "")}</span>
-                <span className="m-text">{tokens && tokens.length > 0 ? renderHighlightTokens(tokens) : text}</span>
-              </div>
+                sev={sev}
+                sevLabel={jsonString(row.sev) ?? "ref"}
+                file={file}
+                lineText={lineText}
+                text={text}
+                tokens={tokens}
+                probe={probe}
+              />
             );
           }}
         />
@@ -1066,7 +1457,7 @@ function InspectBody({ tool }: { tool: ToolView }) {
     <>
       <Kv pairs={[["mime", fields.mime], ["model", fields.model]]} />
       {jsonString(fields.question) ? <div className="tc-summary">{jsonString(fields.question)}</div> : null}
-      {answer ? <div className="tc-answer">{answer}</div> : null}
+      {answer ? <ScrollPane className="tc-answer tc-markdown tool-card-scroll" data-tool-scroll="both"><ToolMarkdown text={answer} /></ScrollPane> : null}
       <MediaList value={fields.media ?? fields.image ?? fields.images} alt={zh ? "图片问题结果" : "Image inspection result"} />
     </>
   );
@@ -1079,6 +1470,7 @@ function BrowserBody({ tool }: { tool: ToolView }) {
   const output = fields.output;
   return (
     <>
+      <BrowserReopenBar />
       {Array.isArray(fields.nativeWindowIds) && fields.nativeWindowIds.length > 0 && <div className="tc-native-windows">
         <Icon name="monitor" extra="sm" />
         <span className="tc-native-windows-copy">
@@ -1193,6 +1585,114 @@ function HubBody({ tool }: { tool: ToolView }) {
   return <DefaultBody tool={tool} />;
 }
 
+function FindSnippetLine({
+  filePath,
+  start,
+  end,
+  probe,
+}: {
+  filePath: string | undefined;
+  start: JsonValue | undefined;
+  end: JsonValue | undefined;
+  probe: boolean;
+}) {
+  const label = `${String(start ?? "")}–${String(end ?? "")}`;
+  const lineNumber = parsePositiveLine(jsonNumber(start) ?? jsonString(start));
+  const fileLink = useToolFileLink({
+    path: openableToolFilePath(filePath, { allowBareName: true }),
+    line: lineNumber,
+    probe,
+    defaultRegion: "right",
+  });
+  if (!fileLink.openable) return <span className="m-line">{label}</span>;
+  return (
+    <>
+      <button
+        type="button"
+        className="m-line is-openable"
+        data-tip={fileLink.tip}
+        onMouseEnter={fileLink.refresh}
+        onFocus={fileLink.refresh}
+        onContextMenu={fileLink.onContextMenu}
+        onClick={() => { void fileLink.activate(); }}
+      >
+        {label}
+      </button>
+      {fileLink.menu}
+    </>
+  );
+}
+
+function FindHitItem({
+  rel,
+  score,
+  ranges,
+  baseOffset,
+  highlighted,
+  probe,
+}: {
+  rel: string | undefined;
+  score: string;
+  ranges: readonly JsonValue[];
+  baseOffset: number;
+  highlighted: ReturnType<typeof useHighlightedBatch>;
+  probe: boolean;
+}) {
+  const meta = rel ? resolveFileIconMeta(rel, { allowBareName: true }) : undefined;
+  const fileLink = useToolFileLink({
+    path: openableToolFilePath(rel, { allowBareName: true }),
+    probe,
+    defaultRegion: "right",
+  });
+  return (
+    <details className="tc-find-hit">
+      <summary
+        className="tc-find-sum"
+        data-ftype={meta?.ftype ?? undefined}
+        data-secret={meta?.secret || undefined}
+        onMouseEnter={rel ? fileLink.refresh : undefined}
+      >
+        {fileLink.openable ? (
+          <button
+            type="button"
+            className="tc-find-file-link"
+            data-tip={fileLink.tip}
+            aria-busy={fileLink.opening || undefined}
+            onFocus={fileLink.refresh}
+            onContextMenu={fileLink.onContextMenu}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void fileLink.activate();
+            }}
+          >
+            {meta ? <span className="tt-file-icon" aria-hidden="true"><Icon name={meta.icon} extra="sm" /></span> : null}
+            <span className="tc-find-path">{rel ?? "—"}</span>
+          </button>
+        ) : (
+          <>
+            {meta ? <span className="tt-file-icon" aria-hidden="true"><Icon name={meta.icon} extra="sm" /></span> : null}
+            <span className="tc-find-path">{rel ?? "—"}</span>
+          </>
+        )}
+        {score ? <span className="tc-find-score">{score}</span> : null}
+        {fileLink.menu}
+      </summary>
+      {ranges.map((range, rangeIndex) => {
+        const item = jsonRecord(range) ?? {};
+        const snippet = jsonString(item.snippet) ?? "";
+        const tokens = highlighted[baseOffset + rangeIndex];
+        return (
+          <pre key={rangeIndex} className="tc-find-snippet">
+            <FindSnippetLine filePath={rel} start={item.start} end={item.end} probe={probe} />
+            {tokens && tokens.length > 0 ? renderHighlightTokens(tokens) : snippet}
+          </pre>
+        );
+      })}
+    </details>
+  );
+}
+
 function FindBody({ tool }: { tool: ToolView }) {
   const fields = toolFields(tool);
   const hits = Array.isArray(fields.hits) ? fields.hits : [];
@@ -1216,33 +1716,26 @@ function FindBody({ tool }: { tool: ToolView }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const highlighted = useHighlightedBatch(snippetEntries, { disabled: live, rootRef });
   if (!hits.length) return <DefaultBody tool={tool} />;
-  return <div ref={rootRef}>
+  const probe = shownHits.length <= 64;
+  return <div ref={rootRef} className="tc-find">
     <Kv pairs={[["query", fields.query], ["elapsed", fields.elapsedMs], ["hits", hits.length]]} />
     {shownHits.map((value, index) => {
       const hit = jsonRecord(value) ?? {};
       const rel = jsonString(hit.rel);
-      const meta = rel ? resolveFileIconMeta(rel, { allowBareName: true }) : undefined;
       const ranges = Array.isArray(hit.ranges) ? hit.ranges.slice(0, 20) : [];
       const baseOffset = hitOffsets[index] ?? 0;
       const score = typeof hit.contentScore === "number" && Number.isFinite(hit.contentScore) ? `${Math.round(Math.max(0, Math.min(1, hit.contentScore)) * 100)}%` : "";
-      return <details key={index} className="tc-find-hit">
-        <summary className="tc-find-sum" data-ftype={meta?.ftype ?? undefined} data-secret={meta?.secret || undefined}>
-          {meta ? <span className="tt-file-icon" aria-hidden="true"><Icon name={meta.icon} extra="sm" /></span> : null}
-          <span className="tc-find-path">{rel ?? "—"}</span>
-          {score ? <span className="tc-find-score">{score}</span> : null}
-        </summary>
-        {ranges.map((range, rangeIndex) => {
-          const item = jsonRecord(range) ?? {};
-          const snippet = jsonString(item.snippet) ?? "";
-          const tokens = highlighted[baseOffset + rangeIndex];
-          return (
-            <pre key={rangeIndex} className="tc-find-snippet">
-              <span className="m-line">{String(item.start ?? "")}–{String(item.end ?? "")}</span>
-              {tokens && tokens.length > 0 ? renderHighlightTokens(tokens) : snippet}
-            </pre>
-          );
-        })}
-      </details>;
+      return (
+        <FindHitItem
+          key={index}
+          rel={rel}
+          score={score}
+          ranges={ranges}
+          baseOffset={baseOffset}
+          highlighted={highlighted}
+          probe={probe}
+        />
+      );
     })}
   </div>;
 }
@@ -1303,6 +1796,7 @@ function WebSearchBody({ tool }: { tool: ToolView }) {
   const answer = jsonString(data?.answer) ?? jsonString(response.answer) ?? jsonString(fields.answer) ?? jsonString(fields.output);
   const provider = jsonString(data?.provider) ?? jsonString(response.provider) ?? jsonString(fields.provider);
   const openExternal = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
+    if (hasStudioInternalScheme(url)) { event.preventDefault(); return; }
     const chrome = (globalThis as { ompStudioChrome?: { openUrl?: (args: { url: string }) => unknown } }).ompStudioChrome;
     if (chrome?.openUrl === undefined) return;
     event.preventDefault(); chrome.openUrl({ url });
@@ -1315,11 +1809,14 @@ function WebSearchBody({ tool }: { tool: ToolView }) {
     <>
       <Kv pairs={[["provider", provider], ["sources", cites.length]]} />
       {failures.length ? <details className="tc-note"><summary>{zh ? "搜索回退" : "Search fallbacks"} · {failures.length}</summary>{failures.map((item, index) => { const failure = jsonRecord(item); return <p key={index}><strong>{jsonString(failure?.label) ?? jsonString(failure?.provider)}</strong> · {jsonNumber(failure?.status)} {jsonString(failure?.reason)}</p>; })}</details> : null}
-      {answer ? <div className="tc-answer">{answer}</div> : null}
+      {answer ? <ScrollPane className="tc-answer tc-markdown tool-card-scroll" data-tool-scroll="both"><ToolMarkdown text={answer} /></ScrollPane> : null}
       {cites.length > 0 ? <div className="tc-cites">
         {cites.map((entry, index) => {
           const cite = jsonRecord(entry) ?? {};
           const rawUrl = jsonString(cite.url) ?? (typeof entry === "string" ? entry : undefined);
+          if (rawUrl && hasStudioInternalScheme(rawUrl)) {
+            return isStudioInternalUri(rawUrl) ? <SpillLink key={index} uri={rawUrl}>{jsonString(cite.title) ?? rawUrl}</SpillLink> : null;
+          }
           const url = rawUrl === undefined ? undefined : normalizeUrl(rawUrl);
           if (url === undefined) return null;
           const title = jsonString(cite.title) ?? rawUrl;
@@ -1362,11 +1859,13 @@ function RecallBody({ tool }: { tool: ToolView }) {
 
 function GoalBody({ tool }: { tool: ToolView }) {
   const fields = toolFields(tool);
+  const objective = jsonString(fields.objective);
+  const report = jsonString(fields.report);
   return (
     <>
       <Kv pairs={[["op", fields.op], ["status", fields.statusLabel], ["budget", fields.budget]]} />
-      {jsonString(fields.objective) ? <div className="tc-answer">{jsonString(fields.objective)}</div> : null}
-      {jsonString(fields.report) ? <div className="tc-summary">{jsonString(fields.report)}</div> : null}
+      {objective ? <ScrollPane className="tc-answer tc-markdown tool-card-scroll" data-tool-scroll="both"><ToolMarkdown text={objective} /></ScrollPane> : null}
+      {report ? <ScrollPane className="tc-summary tc-answer tc-markdown tool-card-scroll" data-tool-scroll="both"><ToolMarkdown text={report} /></ScrollPane> : null}
     </>
   );
 }
@@ -1461,11 +1960,14 @@ export const ToolBody = memo(function ToolBody({ tool, follow }: { tool: ToolVie
   const kind = toolKind(tool);
   const fields = toolFields(tool);
   const refusal = jsonString(fields.errorKind);
+  const declineNotice = toolDeclineNotice(tool);
+  const { t } = useI18n();
   const live = follow ?? tool.status === "running";
   const inner =
     kind === "find" ? <FindBody tool={tool} /> :
     kind === "wait" || kind === "process" || kind === "agent_message" ? <CoordinationBody tool={tool} /> :
     kind === "read" ? <ReadBody tool={tool} /> :
+    kind === "documentation" ? <DocumentationBody tool={tool} /> :
     kind === "write" ? <WriteBody tool={tool} /> :
     kind === "edit" ? <EditBody tool={tool} /> :
     kind === "bash" ? <BashBody tool={tool} /> :
@@ -1476,6 +1978,7 @@ export const ToolBody = memo(function ToolBody({ tool, follow }: { tool: ToolVie
     kind === "debug" ? <DebugBody tool={tool} /> :
     kind === "eval" ? <EvalBody tool={tool} /> :
     kind === "github" ? <GithubBody tool={tool} /> :
+    kind === "gitlab" ? <GitLabBody tool={tool} /> :
     kind === "lsp" ? <LspBody tool={tool} /> :
     kind === "inspect_image" ? <InspectBody tool={tool} /> :
     kind === "browser" ? <BrowserBody tool={tool} /> :
@@ -1489,7 +1992,7 @@ export const ToolBody = memo(function ToolBody({ tool, follow }: { tool: ToolVie
     kind === "reflect" ? (
       <>
         <Kv pairs={[["query", fields.query]]} />
-        <div className="tc-answer">{jsonString(fields.answer) ?? ""}</div>
+        <ScrollPane className="tc-answer tc-markdown tool-card-scroll" data-tool-scroll="both"><ToolMarkdown text={jsonString(fields.answer) ?? ""} /></ScrollPane>
       </>
     ) :
     kind === "mcp" ? <McpBody tool={tool} /> :
@@ -1504,8 +2007,29 @@ export const ToolBody = memo(function ToolBody({ tool, follow }: { tool: ToolVie
   return (
     <ToolCardLive.Provider value={live}>
       {tool.truncated === true ? <TruncationMark /> : null}
+      {declineNotice?.kind === "redirect" ? <aside className="tc-policy-notice" role="status" aria-label={t("toolInterceptor.redirect")}>
+        <span className="tc-policy-icon" aria-hidden="true"><Icon name="steering" extra="sm" /></span>
+        <div className="tc-policy-copy">
+          <strong>{t("toolInterceptor.redirect")}</strong>
+          <span className="tc-policy-swap">
+            {declineNotice.suggestedTool ? <>
+              <code className="is-from" aria-hidden="true" data-tip={t("toolInterceptor.originalTool", { tool: declineNotice.toolName })}>{declineNotice.toolName}</code>
+              <Icon name="arrow-r" extra="xs" />
+              <span className="sr-only">{t("toolInterceptor.originalTool", { tool: declineNotice.toolName })}</span>
+            </> : null}
+            <code className="is-to">{declineNotice.suggestedTool ?? declineNotice.toolName}</code>
+          </span>
+          {declineNotice.reason ? <p>{declineNotice.reason}</p> : null}
+        </div>
+      </aside> : declineNotice?.kind === "user-refusal" ? <p className="tc-user-refusal" role="status"><Icon name="slash" extra="xs" />{t("toolInterceptor.denied")}</p> : null}
       {refusal ? <p role="status" className="tc-label">Edit refusal · {refusal}</p> : null}
-      {inner}
+      {tool.status === "running" && tool.askPreview ? <div className="tc-ask-preview" aria-live="polite">
+        <strong>{tool.askPreview.title ?? t("r195.ask.preview")}</strong>
+        {tool.askPreview.questions.map(question => <div key={question.id}>
+          <p>{question.prompt}</p>
+          {question.options?.map((option, i) => <span className="chip gray xs" key={i}>{option}</span>)}
+        </div>)}
+      </div> : inner}
       <ToolMedia tool={tool} />
     </ToolCardLive.Provider>
   );

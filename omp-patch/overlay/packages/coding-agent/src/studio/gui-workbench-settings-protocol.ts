@@ -111,12 +111,6 @@ export const GUI_WORKBENCH_SETTINGS = {
 	"lsp.formatOnWrite": { type: "boolean", default: false, zh: "写入时格式化", en: "Format on write" },
 	"lsp.diagnosticsOnWrite": { type: "boolean", default: true, zh: "写入后返回诊断", en: "Diagnostics after write" },
 	"lsp.diagnosticsOnEdit": { type: "boolean", default: false, zh: "编辑后返回诊断", en: "Diagnostics after edit" },
-	"bash.autoBackground.enabled": {
-		type: "boolean",
-		default: true,
-		zh: "长命令自动转后台",
-		en: "Background long commands",
-	},
 	"bash.direnv": {
 		type: "enum",
 		values: ["auto", "off"],
@@ -136,12 +130,12 @@ export const GUI_WORKBENCH_SETTINGS = {
 	},
 	"task.maxRecursionDepth": {
 		type: "number",
-		default: 2,
+		default: 1,
 		min: -1,
 		zh: "子任务递归深度",
 		en: "Subagent recursion depth",
-		note: "-1 表示不限，0 禁止递归。",
-		noteEn: "-1 means unlimited; 0 disables recursion.",
+		note: "-1 表示不限，0 禁用子任务，1 只允许主会话派发子任务。",
+		noteEn: "-1 allows unlimited nesting. 0 disables subagents. 1 lets only the main session spawn subagents.",
 	},
 	"task.maxRuntimeMs": {
 		type: "number",

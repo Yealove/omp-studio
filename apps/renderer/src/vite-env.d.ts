@@ -110,10 +110,20 @@ declare global {
         requestMicrophoneAccess?(): Promise<"granted" | "denied">;
         /** Opens System Settings › Privacy & Security › Microphone (macOS only). */
         openMicrophoneSettings?(): Promise<boolean>;
-        /** App 级系统通知（固定文案；非 Host / Studio Bridge 面）。 */
-        notify(payload: { title: string; body?: string }): Promise<void>;
+        /** App 级系统通知（统一走 Main 通知服务，含聚焦策略、去重与点击回跳；非 Host / Studio Bridge 面）。 */
+        notify(payload: import("../../desktop/src/chrome-notify-shared").ChromeNotifyInput): Promise<void | boolean>;
+        /** 同步聚合后的全局活动态到 Main（驱动任务栏角标/进度条/闪烁与系统托盘摘要）。 */
+        syncAttention?(snapshot: import("../../desktop/src/chrome-notify-shared").DesktopAttentionSnapshot): Promise<void>;
+        /** 读取 Main 持久化的桌面壳/托盘/通知偏好。 */
+        getShellPrefs?(): Promise<import("../../desktop/src/chrome-notify-shared").DesktopShellPrefs>;
+        /** 更新并持久化桌面壳/托盘/通知偏好。 */
+        setShellPrefs?(patch: Partial<import("../../desktop/src/chrome-notify-shared").DesktopShellPrefs>): Promise<import("../../desktop/src/chrome-notify-shared").DesktopShellPrefs>;
+        /** 订阅 Main 发回的通知点击 / 托盘快捷动作 / Main 自发通知记录。 */
+        onShellAction?(listener: (action: import("../../desktop/src/chrome-notify-shared").DesktopShellAction) => void): () => void;
         /** 用系统默认浏览器打开 https 链接（Main `shell.openExternal`，不是 Electron 窗）。 */
         openUrl(payload: { url: string }): Promise<void>;
+        /** 供应商站点图标（Main 抓取，返回小 data: URL）；旧版安装没有。 */
+        fetchProviderIcon?(payload: { url: string }): Promise<{ readonly ok: true; readonly icon: string } | { readonly ok: false; readonly reason: "skipped" | "not-found" | "invalid" }>;
         /** 打开 Host 日志目录。路径留在 Main，不回传。 */
         openLogDir(): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
         /** 另存近期 Host 日志。路径留在 Main，不回传。 */
@@ -130,6 +140,8 @@ declare global {
         clearAvatar(): Promise<void>;
         openProjectInEditor(workspaceId: string, targetId?: string): Promise<WorkspaceShellEditorResult>;
         openProjectDirectory(workspaceId: string, targetId?: string): Promise<void>;
+        /** Native folder picker (desktop only). Web falls back to a path-input dialog. */
+        pickDirectory?(): Promise<string | undefined>;
         /** Electron `webUtils.getPathForFile` for dropped / pasted File objects. */
         getPathForFile(file: File): string | null;
         /**
@@ -183,12 +195,17 @@ declare global {
          */
         sampleProcessMemory(): Promise<{
           readonly capturedAt: string;
+          readonly platform?: string;
           readonly totalWorkingSetKb: number;
+          readonly totalPrivateWorkingSetKb?: number;
+          readonly totalPrivateBytesKb?: number;
           readonly rows: ReadonlyArray<{
             readonly kind: string;
             readonly ordinal: number;
             readonly workingSetKb: number;
             readonly peakWorkingSetKb?: number;
+            readonly privateWorkingSetKb?: number;
+            readonly privateBytesKb?: number;
           }>;
         } | null>;
         copyImage(input: {          mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml";
@@ -271,7 +288,7 @@ declare global {
         /** 启动在线 Runtime 下载与验签。 */
         startRuntime(): Promise<{ readonly ok: boolean; readonly jobId?: string; readonly message?: string }>;
         /** 应用已就绪的热更新。 */
-        applyUpdate(): Promise<{ readonly ok: boolean; readonly deferred?: boolean; readonly message?: string }>;
+        applyUpdate(expected?: { app?: string; runtime?: string }): Promise<{ readonly ok: boolean; readonly deferred?: boolean; readonly message?: string }>;
         getAppVersion(): Promise<{ readonly version: string; readonly bundledVersion: string; readonly payloadVersion?: string }>;
         rollbackRuntimeUpdate(): Promise<{ readonly ok: boolean; readonly deferred?: boolean; readonly message?: string }>;
         pruneRuntimeUpdates(): Promise<{ readonly ok: boolean; readonly deferred?: boolean; readonly message?: string }>;

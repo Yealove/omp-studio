@@ -1,3 +1,10 @@
+import type { WorkTapeDetails } from "./generated/contracts/work-tape";
+import type {
+	StreamingAskPreview,
+	TurnLatencyMeta,
+	SkippedFallbackModel,
+	RefusalDumpSummary,
+} from "./generated/contracts/conversation";
 export class StudioConversationError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -9,6 +16,14 @@ export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 export type ConversationRole = "user" | "assistant" | "system" | "extension" | "advisor";
 /** MCP `notifications/progress`: `progress` of an optional `total`, with an optional phase message. */
+export interface ConversationToolImage {
+	readonly type: "image";
+	readonly mimeType: string;
+	readonly data: string;
+	readonly width?: number;
+	readonly height?: number;
+}
+
 export interface ConversationToolProgress {
 	progress: number;
 	total?: number;
@@ -45,6 +60,9 @@ export type ConversationMessageItem = {
 	content: readonly ConversationContentBlock[];
 	excludeFromContext?: boolean;
 	asyncNotify?: boolean;
+	stepSummary?: string;
+	turnLatency?: TurnLatencyMeta;
+	branchNav?: { readonly index: number; readonly total: number; readonly siblingLeaves: readonly string[] };
 };
 
 export type ConversationCompactionItem = {
@@ -53,6 +71,9 @@ export type ConversationCompactionItem = {
 	parentId: string | null;
 	createdAt: string;
 	summary: string;
+	method?: "spotlight" | "shake" | "normal" | "handoff" | "idle";
+	nativeMethod?: string;
+	cold?: boolean;
 	shortSummary?: string;
 	warning?: string;
 };
@@ -73,6 +94,8 @@ export type ConversationItem = ConversationMessageItem | ConversationCompactionI
  */
 export type ConversationMessageError = {
 	message: string;
+	skippedFallbackModels?: readonly SkippedFallbackModel[];
+	refusalDump?: RefusalDumpSummary;
 	source?: "provider" | "agentLoop";
 	/** Provider HTTP status when the failure came from a request. */
 	status?: number;
@@ -88,6 +111,7 @@ export interface ConversationTranscriptPage {
 	olderCursor?: string;
 	headCursor: string;
 	hasMoreBefore: boolean;
+	rootBranchNav?: { readonly total: number; readonly latestLeafId: string };
 }
 
 export const SESSION_TRANSCRIPT_READ_KIND = "session.transcript.read" as const;
@@ -181,8 +205,10 @@ export type ConversationRuntimeEvent =
 			arguments?: JsonValue;
 			startedAt: string;
 	  }
-	| {
+	| (WorkTapeDetails & {
 			kind: "conversation.tool.updated";
+			askPreview?: StreamingAskPreview;
+			images?: readonly ConversationToolImage[];
 			presentation?: "reply";
 			replies?: readonly string[];
 			sessionId: string;
@@ -193,7 +219,7 @@ export type ConversationRuntimeEvent =
 			truncated?: boolean;
 			/** Latest MCP progress notification of the call. */
 			progress?: ConversationToolProgress;
-	  }
+	  })
 	| {
 			kind: "conversation.tool.completed";
 			sessionId: string;

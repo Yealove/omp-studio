@@ -77,6 +77,7 @@ function projectGc(result: GcResult, policy: GcPolicy, stripIdleDays?: number): 
 		checkedAt: Date.now(),
 		policy,
 		rows,
+		...(result.archive?.toolApprovals && { toolApprovals: result.archive.toolApprovals }),
 		...(result.strip && stripIdleDays !== undefined
 			? {
 					strip: {
@@ -117,6 +118,9 @@ export class StudioMaintenanceService {
 			files ??
 			(process.env.OMP_STUDIO_MEDIA_ROOT ? new StudioMediaFiles(process.env.OMP_STUDIO_MEDIA_ROOT) : undefined);
 	}
+	get running(): boolean {
+		return this.#gc.phase === "previewing" || this.#gc.phase === "applying" || this.#export.phase === "exporting";
+	}
 	dispose(): void {
 		this.#disposed = true;
 		this.#plan = undefined;
@@ -141,6 +145,7 @@ export class StudioMaintenanceService {
 			compress: false,
 			blobs: categories.includes("blobs"),
 			archive: categories.includes("archive"),
+			countToolApprovals: categories.includes("archive"),
 			wal: categories.includes("wal"),
 			stale: categories.includes("stale"),
 			strip: strip !== undefined,

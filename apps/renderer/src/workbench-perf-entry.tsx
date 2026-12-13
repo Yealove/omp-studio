@@ -39,14 +39,31 @@ const longTasks: number[] = [];
 const observer = new PerformanceObserver((list) => { for (const task of list.getEntries()) longTasks.push(task.duration); });
 observer.observe({ type: "longtask", buffered: true });
 const { App } = await import("./App");
-createRoot(document.getElementById("root")!).render(<App client={client} />);
+const root = createRoot(document.getElementById("root")!);
+root.render(<App client={client} />);
 const deadline = performance.now() + 20000;
 while (!document.querySelector("#appRoot") && performance.now() < deadline) await frame();
 await frame(); await frame();
 const readyMs = performance.now();
 const harness = {
   readyMs,
+  async windowDrag(crossing = false) {
+    const { benchmarkDrag } = await import("./windowingPerf");
+    return benchmarkDrag(root, crossing);
+  },
   queryCounts,
+  async rosterSnapshots(frames: number) {
+    const snapshot = initial.snapshot!;
+    for (let revision = 0; revision < frames; revision++) {
+      // IPC delivers fresh roster objects even when the roster is still empty.
+      const incoming = { ...snapshot, agents: [...snapshot.agents], agentsRevision: cursor + 1 };
+      fixture.emit({ kind: "snapshot", authorityEpoch: initial.authority.authorityEpoch,
+        runtimeEpoch: snapshot.runtimeEpoch, stateVersion: snapshot.stateVersion,
+        cursor: String(++cursor) as ClientEvent["cursor"], occurredAt: "2026-10-29T00:00:00.000Z", snapshot: incoming });
+      await frame();
+    }
+    if (client.getState().entities.snapshot?.agentsRevision !== cursor) throw new Error("Workbench did not receive the roster updates");
+  },
   async deltas(frames = 180) {
     longTasks.length = 0;
     const intervals: number[] = [];

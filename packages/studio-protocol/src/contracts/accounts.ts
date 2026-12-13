@@ -12,6 +12,8 @@ export interface AccountResetPolicy {
   source: "env" | "runtime" | "overlay" | "project" | "global" | "default";
 }
 export interface AccountQuotaWindow {
+  equivalentListPriceUsd?: number;
+  googleSearchGrounding?: boolean;
   id: string; label: string; status: "ok" | "warning" | "exhausted" | "unknown";
   amount?: AccountUsageAmount;
   resetWindow?: AccountResetPolicy["window"];
@@ -28,18 +30,45 @@ export interface AccountResetStatus {
 }
 export interface AccountRoutingPolicy { priority: number; reservePct: number; reserveSource: "global" | "override"; state: "eligible" | "inside-reserve" | "exhausted" | "unknown"; remainingPct?: number; reclaimAbovePct?: number }
 export interface StudioAccountStatus {
+  equivalentListPriceUsd?: number;
+  googleSearchGrounding?: boolean;
   policy?: AccountRoutingPolicy;
   subscriptionPlan?: string;
   fastEligibility?: { model: string; tier: "priority" | "ultrafast"; state: "eligible" | "unavailable" | "unknown" };
   credentialId?: number;
   activeCredential?: boolean;
+  /** Explicit /session pin is different from automatic provider cache affinity. */
+  selection?: "pinned" | "affinity" | "available";
   resetPolicies?: AccountResetPolicy[];
   id: string; provider: string; label: string; organization?: string;
   source: "oauth" | "api-key" | "ambient"; active: boolean;
   limits: AccountQuotaWindow[]; reportedAt?: number; resets: AccountResetStatus;
 }
+export type AccountStatusEntry = StudioAccountStatus;
+
 export interface AccountStatusResult {
   accounts: StudioAccountStatus[];
   unassigned: Array<{ provider: string; reportedAt: number; limits: AccountQuotaWindow[] }>;
   refreshedAt?: number; refreshing: boolean; usageUnavailable: boolean; truncated: boolean;
+}
+
+export interface SessionOAuthAccountsReadModel {
+  sessionId: string;
+  provider: string | null;
+  streaming: boolean;
+  accounts: Array<{
+    credentialId: number;
+    label: string;
+    active: boolean;
+    selection: "pinned" | "affinity" | "available";
+  }>;
+}
+export type SessionAccountsOperation =
+  | { kind: "session.accounts.oauth.list"; sessionId: string }
+  | { kind: "session.accounts.pin"; sessionId: string; provider: string; credentialId: number }
+  | { kind: "session.accounts.unpin"; sessionId: string; provider: string };
+export const SESSION_ACCOUNTS_KINDS = ["session.accounts.oauth.list", "session.accounts.pin", "session.accounts.unpin"] as const;
+export type SessionAccountsResultMap = { [K in SessionAccountsOperation["kind"]]: SessionOAuthAccountsReadModel };
+export function isSessionAccountsKind(kind: string): kind is SessionAccountsOperation["kind"] {
+  return (SESSION_ACCOUNTS_KINDS as readonly string[]).includes(kind);
 }

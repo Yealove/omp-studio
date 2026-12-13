@@ -1,3 +1,4 @@
+import { shallowEqual } from "./equality";
 import { isFilePanelId } from "./types";
 import { leftCardResize, type LeftCardShares } from "./leftCards";
 import { WindowFrame } from "./WindowFrame";
@@ -17,9 +18,9 @@ import { AppSelect } from "../AppSelect";
 import { Icon } from "../icons";
 import { translate, useI18n } from "../i18n";
 import { PLATFORM } from "../platform";
-import { motionReduced, transitionMs } from "../motion";
+import { motionReduced } from "../motion";
 import { usePreviewMode } from "../preview/PreviewContext";
-import { DockSlot, useDock, useDockEngine } from "./DockContext";
+import { DockSlot, useDock, useDockEngine, useDockSelector } from "./DockContext";
 import { DockMenuButton, DockToolsButton, DockPinButton, useDockContextMenu } from "./DockMenus";
 import { DockFullscreen, DockFullscreenButton, DockLauncher, LAUNCHER_FULLSCREEN } from "./DockLauncher";
 import { NativeFloat } from "./NativeFloat";
@@ -30,7 +31,6 @@ import { DockMeterBadge, DockMeterRing, DockMeterSummary, usePanelMeter } from "
 import { beginDockDrag, beginDockResize } from "./gestures";
 import { beforeConversationLayoutChange, afterConversationLayoutChange, CONVERSATION_LAYOUT_CHANGE } from "../conversation/conversationReflow";
 import { clampFloat, locatePanel, panelTransitionName } from "./model";
-import { dragPreview, sourceActive, useDragRegion, useDragSource, type DragSource } from "./dragPreview";
 import { contextCardGeometry, usesNaturalHeight } from "./cardDrag";
 import { railTransitionClip } from "./railClip";
 import { isAgentPanelId, isInstancePanelId, panelBaseId, type DockAction, type DockFloat, type DockGroup, type DockRect, type PanelDefinition, type PanelId, type RailMode } from "./types";
@@ -59,40 +59,51 @@ function reveal(element: HTMLElement | null) {
  * then write placeholders together; never attach an observer to every individual card. */
 function useAutomaticCardHeights(list: RefObject<HTMLDivElement | null>, panels: PanelId[], overlay = false) {
   const { document, window } = useConversationDom();
-  const { hosts, definitions, layout } = useDock();
-  const automatic = panels.filter(id => (overlay || !layout.cards[id]!.collapsed) && (layout.cards[id]!.height === null || id === "context") && usesNaturalHeight(id));
-  const ids = automatic.map(id => `${id}:${layout.cards[id]!.height ?? "auto"}`).join(",");
+  const { hosts, definitions } = useDockEngine();
+  const cards = useDockSelector(state => state.layout.cards);
+  const automatic = panels.filter(id => (overlay || !cards[id]!.collapsed) && (cards[id]!.height === null || id === "context") && usesNaturalHeight(id));
+  const sizes = automatic.map(id => {
+    const definition = definitionFor(definitions, id);
+    return { id, preferred: cards[id]!.height, minimum: minimumBody(definition), initial: initialBody(definition) };
+  });
+  // Titles, actions and session-specific definitions may change without moving any card.
+  const sizingKey = JSON.stringify(sizes);
   useLayoutEffect(() => {
     const root = list.current;
     if (!root || !automatic.length) return;
     let frame = 0;
     const observed = new Set<Element>();
-    const entries = automatic.map(id => ({ id, host: hosts.get(id).element, definition: definitionFor(definitions, id) }));
+    const entries = sizes.map(size => ({ ...size, host: hosts.get(size.id).element }));
     const measure = () => {
       frame = 0;
       if (document.body.classList.contains("dock-resizing") || document.body.classList.contains("dock-dragging")) return;
-      const readings = entries.map(({ id, host, definition }) => {
+      const currentChildren = new Set<Element>();
+      const readings = entries.map(({ id, host, preferred, minimum, initial }) => {
         const slot = root.querySelector<HTMLElement>(`[data-dock-slot="${id}"]`);
         const children = [...host.children].filter((child): child is HTMLElement => child instanceof HTMLElement && !child.hidden);
         for (const child of children) {
+          currentChildren.add(child);
           if (!observed.has(child)) { observer?.observe(child); observed.add(child); }
         }
         const top = host.getBoundingClientRect().top;
         const context = id === "context" ? contextCardGeometry(host) : null;
         const natural = children.reduce((height, child) => Math.max(height, child.getBoundingClientRect().bottom - top, child.offsetTop + child.scrollHeight), 0);
         return { slot, height: context
-          ? clamp(layout.cards[id]!.height ?? context.natural, Math.max(minimumBody(definition), context.minimum), context.natural)
-          : clamp(Math.ceil(natural || minimumBody(definition)), minimumBody(definition), initialBody(definition)) };
+          ? clamp(preferred ?? context.natural, Math.max(minimum, context.minimum), context.natural)
+          : clamp(Math.ceil(natural || minimum), minimum, initial) };
       });
+      for (const child of observed) if (!currentChildren.has(child)) {
+        observer?.unobserve(child);
+        observed.delete(child);
+      }
       for (const { slot, height } of readings) {
         if (slot && slot.style.height !== `${height}px`) slot.style.height = `${height}px`;
       }
-      hosts.schedule();
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     const mutations = new MutationObserver(schedule);
-    const releaseAutoHeight = entries.filter(({ id }) => layout.cards[id]!.height === null).map(({ id }) => hosts.autoHeight(id));
+    const releaseAutoHeight = entries.filter(({ preferred }) => preferred === null).map(({ id }) => hosts.autoHeight(id));
     for (const { id, host } of entries) {
       observer?.observe(host);
       mutations.observe(host, { subtree: true, childList: true, characterData: true });
@@ -105,19 +116,19 @@ function useAutomaticCardHeights(list: RefObject<HTMLDivElement | null>, panels:
     return () => {
       window.removeEventListener(CONVERSATION_LAYOUT_CHANGE, syncAfterLayout);
       cancelAnimationFrame(frame); observer?.disconnect(); mutations.disconnect();
-      for (const { id } of entries) hosts.rememberScroll(id);
       for (const release of releaseAutoHeight) release();
     };
-  }, [hosts, definitions, ids, list]);
+  }, [hosts, sizingKey, list]);
 }
 
 function useDockDrag() {
+  const { resolvedLanguage } = useI18n();
   const { store, hosts, definitions } = useDockEngine();
   return (event: ReactPointerEvent<HTMLElement>, panels: PanelId[], floatingId?: string) => {
     const doc = event.currentTarget.ownerDocument;
     const content = panels.length === 1 ? definitions.find(definition => definition.id === panels[0])?.content : undefined;
     if (doc === document && content) { content.drag(event); return; }
-    if (doc === document) { beginDockDrag(event, store, panels, floatingId, hosts, definitions); return; }
+    if (doc === document) { beginDockDrag(event, store, panels, floatingId, hosts, definitions, resolvedLanguage === "zh"); return; }
     // Native windows only reorder their own tabs; returning to the app is explicit.
     const groupId = event.currentTarget.closest<HTMLElement>("[data-dock-float]")?.dataset.dockFloat;
     if (!groupId || preferencesLocked(store) || event.button !== 0) return;
@@ -132,62 +143,6 @@ function useDockDrag() {
   };
 }
 const preferencesLocked = (store: ReturnType<typeof useDockEngine>["store"]) => store.getSnapshot().preferences.locked;
-
-/** Move the surrounding cards into their projected slots without saving a drag. */
-function useCardReorder(list: RefObject<HTMLDivElement | null>, panels: PanelId[], sizes = "") {
-  const { hosts } = useDockEngine();
-  const source = useDragSource(hosts);
-  const destination = useDragRegion(hosts);
-  const previous = useRef<{ source: DragSource | null; positions: Map<PanelId, number> }>({ source: null, positions: new Map() });
-  const animations = useRef(new Map<HTMLElement, Animation>());
-  const frame = useRef(0);
-  const ids = panels.join(",");
-  useLayoutEffect(() => {
-    const root = list.current;
-    if (!root?.isConnected) {
-      cancelAnimationFrame(frame.current);
-      frame.current = 0;
-      for (const animation of animations.current.values()) animation.cancel();
-      animations.current.clear();
-      previous.current = { source: null, positions: new Map() };
-      return;
-    }
-    const nodes = [...root.querySelectorAll<HTMLElement>(":scope > [data-dock-card]")];
-    const readings = nodes.map(node => {
-      const transform = getComputedStyle(node).transform;
-      const offset = transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
-      return { node, id: node.dataset.dockCard as PanelId, offset, top: node.getBoundingClientRect().top - offset + root.scrollTop };
-    });
-    const starting = source && source !== previous.current.source;
-    const before = starting
-      ? new Map(Object.entries(source.cards).map(([id, rect]) => [id as PanelId, rect!.y + root.scrollTop]))
-      : previous.current.positions;
-    const animate = !!source || !!previous.current.source;
-    for (const animation of animations.current.values()) animation.cancel();
-    animations.current.clear();
-    const duration = transitionMs(root);
-    if (animate && duration > 1) {
-      for (const { node, id, offset, top } of readings) {
-        const delta = (before.get(id) ?? top) + (starting ? 0 : offset) - top;
-        if (Math.abs(delta) < 0.5 || node.classList.contains("dock-drag-source") || typeof node.animate !== "function") continue;
-        const animation = node.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }], { duration, easing: getComputedStyle(root).transitionTimingFunction });
-        animations.current.set(node, animation);
-        animation.onfinish = () => { if (animations.current.get(node) === animation) animations.current.delete(node); };
-      }
-    }
-    previous.current = { source, positions: new Map(readings.map(({ id, top }) => [id, top])) };
-    cancelAnimationFrame(frame.current);
-    const follow = () => {
-      hosts.flush();
-      frame.current = animations.current.size ? requestAnimationFrame(follow) : 0;
-    };
-    follow();
-  }, [hosts, ids, sizes, source, destination, list]);
-  useLayoutEffect(() => () => {
-    cancelAnimationFrame(frame.current);
-    for (const animation of animations.current.values()) animation.cancel();
-  }, []);
-}
 
 /** 手动拉伸时卡片底边最远停在工具区的可见底边。对话工具区是贴在对话列里的浮层、
  *  左栏工具区段也有固定高度；卡片长过它，底边和拖拽柄就落进裁剪区外，只能靠滚动
@@ -207,16 +162,14 @@ function DockCard({ id, region, lastExpanded = false, tabbed = false, active = f
   const drag = useDockDrag();
   const contextMenu = useDockContextMenu();
   const meter = usePanelMeter(id);
-  const { store, definitions, layout, preferences } = useDock();
+  const { store, definitions } = useDockEngine();
+  const { preference, preferences } = useDockSelector(state => ({ preference: state.layout.cards[id]!, preferences: state.preferences }), shallowEqual);
   const text = useLabels();
   const card = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLSpanElement>(null);
   const { hosts } = useDockEngine();
-  const source = useDragSource(hosts);
-  const destination = useDragRegion(hosts);
   useLayoutEffect(() => region === "left" ? hosts.toolbar(id, toolbar.current!) : undefined, [hosts, id, region]);
   const definition = definitionFor(definitions, id);
-  const preference = layout.cards[id]!;
   const collapsed = tabbed ? false : preference.collapsed;
   const summary = collapsed && definition.meter && (region === "rail" || meter?.kind === "status");
   const bodyId = useId();
@@ -231,7 +184,7 @@ function DockCard({ id, region, lastExpanded = false, tabbed = false, active = f
   };
   const resetSize = () => {
     if (preferences.locked) return;
-    if (region === "left") store.dispatch({ type: "left-card-shares", shares: Object.fromEntries(layout.left.panels.map(panel => [panel, null])) });
+    if (region === "left") store.dispatch({ type: "left-card-shares", shares: Object.fromEntries(store.getSnapshot().layout.left.panels.map(panel => [panel, null])) });
     else store.dispatch({ type: "card", panel: id, height: null });
   };
   const resize = (event: ReactPointerEvent<HTMLElement>) => {
@@ -260,7 +213,7 @@ function DockCard({ id, region, lastExpanded = false, tabbed = false, active = f
       slot.style.height = `${height}px`;
     }, () => store.dispatch({ type: "card", panel: id, height }), () => { slot.style.height = previous; });
   };
-  return <section className={`dock-card${collapsed ? " is-collapsed" : ""}${summary ? " has-meter-summary" : ""}${tabbed ? " is-left-tab" : ""}${source?.panels.includes(id) ? ` dock-drag-source${destination !== region ? " is-drag-away" : ""}` : ""}`} data-dock-card={id} data-left-active={active || undefined} ref={card}
+  return <section className={`dock-card${collapsed ? " is-collapsed" : ""}${summary ? " has-meter-summary" : ""}${tabbed ? " is-left-tab" : ""}`} data-dock-card={id} data-left-active={active || undefined} ref={card}
     style={region === "left" ? { "--dock-left-share": preference.leftShare ?? 1 } as CSSProperties : !isInstancePanelId(id) ? { viewTransitionName: `dock-rail-${panelTransitionName(id)}` } : undefined}>
     <header className="dock-card-header" onPointerDown={event => drag(event, [id])}
       onContextMenu={region === "rail" ? event => contextMenu.onContextMenu(event, [id]) : undefined}
@@ -315,21 +268,15 @@ function DockCard({ id, region, lastExpanded = false, tabbed = false, active = f
 
 export function DockCardRegion({ region, visible = true, tabbed = false, activePanel }: { region: "left" | "rail"; visible?: boolean; tabbed?: boolean; activePanel?: PanelId | undefined }) {
   const { document, window } = useConversationDom();
-  const { layout, preview, store, hosts } = useDock();
+  const { store, hosts } = useDockEngine();
+  const { preview, cards, order } = useDockSelector(state => ({ preview: state.preview, cards: state.layout.cards, order: state.layout[region].panels }), shallowEqual);
   const { marks } = usePreviewMode();
   const text = useLabels();
   const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => region === "rail" && list.current ? hosts.attachRailScroll(list.current) : undefined, [hosts, region]);
-  const projected = useSyncExternalStore(dragPreview.subscribe, () => {
-    const state = dragPreview.snapshot();
-    return state?.hosts === hosts && state.cards?.region === region
-      ? state.layout : layout;
-  });
-  const placement = useSyncExternalStore(dragPreview.subscribe, () => { const state = dragPreview.snapshot(); return state?.hosts === hosts && state.cards?.region === region ? state.cards : null; });
-  const panels = visible ? projected[region].panels : [];
-  const lastExpanded = [...panels].reverse().find(id => !projected.cards[id]!.collapsed);
-  useAutomaticCardHeights(list, region === "rail" ? panels.filter(id => layout[region].panels.includes(id)) : []);
-  useCardReorder(list, panels, placement ? panels.map(id => placement.sizes[id]?.height ?? 0).join(",") : "");
+  useLayoutEffect(() => list.current ? hosts.attachEmbeddedScroll(list.current) : undefined, [hosts, region]);
+  const panels = visible ? order : [];
+  const lastExpanded = [...panels].reverse().find(id => !cards[id]!.collapsed);
+  useAutomaticCardHeights(list, region === "rail" ? panels : []);
   useEffect(() => {
     let frame = 0;
     const open = (event: Event) => {
@@ -345,9 +292,7 @@ export function DockCardRegion({ region, visible = true, tabbed = false, activeP
     aria-label={region === "left" ? text("左侧工具", "Left tools") : text("对话工具区", "Conversation tools")}>
     {preview && marks && <span className="dock-demo">{text("演示", "Demo")}</span>}
     <div className="dock-card-list" ref={list} data-dock-cards={region} data-dock-empty={region}>
-      {panels.map(id => layout[region].panels.includes(id) ? <DockCard id={id} region={region} key={id} lastExpanded={id === lastExpanded} tabbed={tabbed} active={tabbed && id === activePanel} />
-        : <div key={id} className={`dock-card dock-card-placeholder dock-drag-source${projected.cards[id]!.collapsed ? " is-collapsed" : ""}`} data-dock-card={id}
-          style={{ height: placement!.sizes[id]!.height, ...(region === "left" ? { "--dock-left-share": projected.cards[id]!.leftShare ?? 1, flexBasis: projected.cards[id]!.collapsed ? undefined : id === lastExpanded ? 34 : 40 } : {}) } as CSSProperties} />)}
+      {panels.map(id => <DockCard id={id} region={region} key={id} lastExpanded={id === lastExpanded} tabbed={tabbed} active={tabbed && id === activePanel} />)}
       {!panels.length && <div className="dock-empty"><span>{text("添加工具或拖动到这里", "Add a tool or drag it here")}</span><DockToolsButton onPick={panel => store.openIn(panel, { region })} /></div>}
     </div>
   </div>;
@@ -368,8 +313,8 @@ function DockTabs({ group, region, expanded = true, trailing, fullscreen }: { gr
   const document = useSurfaceDocument();
   const workspace = useConversationWorkspace();
   const drag = useDockDrag();
-  const { store, definitions, preferences, hosts } = useDock();
-  const source = useDragSource(hosts);
+  const { store, definitions } = useDockEngine();
+  const preferences = useDockSelector(state => state.preferences);
   const text = useLabels();
   const tabs = useRef<HTMLDivElement>(null);
   const menu = useDockContextMenu();
@@ -444,10 +389,10 @@ function DockTabs({ group, region, expanded = true, trailing, fullscreen }: { gr
     <div className="dock-tabs" ref={tabs} role="tablist" aria-label={text("工具标签", "Tool tabs")}>
       {group.panels.map(id => {
         const definition = definitionFor(definitions, id);
-        return <div key={id} className={`dock-tab${group.active === id ? " is-active" : ""}${source?.panels.includes(id) ? " dock-drag-source" : ""}`} data-dock-tab={id} data-window-tint={region === "float" ? panelWindowTint(id, workspace?.store) : undefined} role="presentation" onContextMenu={event => menu.onContextMenu(event, [id])}>
+        return <div key={id} className={`dock-tab${group.active === id ? " is-active" : ""}`} data-dock-tab={id} data-window-tint={region === "float" ? panelWindowTint(id, workspace?.store) : undefined} role="presentation" onContextMenu={event => menu.onContextMenu(event, [id])}>
           <button type="button" className="dock-tab-label" role="tab" id={`dock-tab-${id}`} aria-selected={group.active === id} aria-controls={`dock-body-${group.id}`}
             tabIndex={group.active === id ? 0 : -1} data-dock-drag="" data-tip={definition.detail ?? definition.title}
-            onPointerDown={event => drag(event, [id])} onClick={() => activate(id)} onKeyDown={event => { menu.onKeyDown(event, [id]); tabKeys(event, id); }}>
+            onPointerDown={event => drag(event, [id], region === "float" ? group.id : undefined)} onClick={() => activate(id)} onKeyDown={event => { menu.onKeyDown(event, [id]); tabKeys(event, id); }}>
             <PanelGlyph definition={definition} /><span>{definition.title}</span>
           </button>
           {definition.close ? <DockCloseButton definition={definition} className="dock-tab-close" tabIndex={group.active === id ? 0 : -1} /> : <button type="button" className="dock-tab-close" tabIndex={group.active === id ? 0 : -1} aria-label={text(`隐藏 ${definition.title}`, `Hide ${definition.title}`)}
@@ -478,11 +423,13 @@ function DockTabs({ group, region, expanded = true, trailing, fullscreen }: { gr
 
 export function DockGroupRegion({ region, visible, expanded = true }: { region: "right" | "bottom"; visible: boolean; expanded?: boolean }) {
   const { document, window } = useConversationDom();
-  const { layout, store, definitions, preferences, preview, scope, hosts } = useDock();
-  const source = useDragSource(hosts);
+  const { store, definitions } = useDockEngine();
+  const { area, preferences, preview, scope } = useDockSelector(state => ({
+    area: state.layout[region], preferences: state.preferences, preview: state.preview, scope: state.scope,
+  }), shallowEqual);
   const text = useLabels();
   const container = useRef<HTMLDivElement>(null);
-  const groups = layout[region].groups;
+  const groups = area.groups;
   const [extent, setExtent] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const identity = scopeKey(scope, preview);
@@ -529,7 +476,7 @@ export function DockGroupRegion({ region, visible, expanded = true }: { region: 
   const chosen = groups.find(group => group.id === selected) ?? groups[0];
   const minimumRatio = extent ? Math.min(0.45, (minimums[0] ?? 120) / extent) : 0.2;
   const maximumRatio = extent ? Math.max(0.55, 1 - (minimums[1] ?? 120) / extent) : 0.8;
-  const ratio = clamp(layout[region].ratio, minimumRatio, maximumRatio);
+  const ratio = clamp(area.ratio, minimumRatio, maximumRatio);
   const resize = (event: ReactPointerEvent<HTMLElement>) => {
     const root = container.current;
     if (!root || preferences.locked) return;
@@ -546,10 +493,10 @@ export function DockGroupRegion({ region, visible, expanded = true }: { region: 
       {`${index + 1} · ${definitionFor(definitions, group.active).title}`}</option>)}</AppSelect> : null;
   const renderGroup = (group: DockGroup) => {
     const full = fullId === group.id;
-    const active = sourceActive(group, source);
+    const active = group.active;
     const open = expanded || full;
-    return <div className={`dock-group${source && group.panels.every(id => source.panels.includes(id)) ? " dock-drag-source" : ""}`} data-dock-group={group.id} data-dock-region={region} hidden={!full && constrained && group !== chosen}>
-      <DockTabs group={{ ...group, active }} region={region} expanded={open} trailing={region === "right" && !full ? groupPicker : null}
+    return <div className="dock-group" data-dock-group={group.id} data-dock-region={region} hidden={!full && constrained && group !== chosen}>
+      <DockTabs group={group} region={region} expanded={open} trailing={region === "right" && !full ? groupPicker : null}
         fullscreen={{ active: full, toggle: () => toggleFullscreen(group.id) }} />
       {open && (full || !constrained || group === chosen) && <div className="dock-group-body" role="tabpanel" id={`dock-body-${group.id}`} aria-labelledby={`dock-tab-${active}`}>
         <DockSlot id={active} />
@@ -600,13 +547,12 @@ export function DockGroupRegion({ region, visible, expanded = true }: { region: 
 }
 
 /** Tools use the whole conversation height, including the space beside the Composer. */
-function useConversationSpace(anchor: RefObject<HTMLElement | null>) {
+function useConversationSpace(anchor: RefObject<HTMLElement | null>, active = true) {
   const { document, window } = useConversationDom();
-  const { hosts } = useDockEngine();
   const [space, setSpace] = useState({ width: 0, height: 0, bottom: 12, top: 8 });
   useLayoutEffect(() => {
     const conversation = anchor.current?.closest<HTMLElement>(".convo-wrap");
-    if (!conversation) return;
+    if (!active || !conversation) return;
     let frame = 0;
     const read = () => {
       frame = 0;
@@ -619,17 +565,22 @@ function useConversationSpace(anchor: RefObject<HTMLElement | null>) {
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(read); };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
-    const observe = () => {
-      observer?.observe(conversation);
+    let header: HTMLElement | null = null;
+    const observeHeader = () => {
+      const current = conversation.querySelector<HTMLElement>(":scope > .convo-head, :scope > .convo-topbar");
+      if (current === header) { if (header) schedule(); return; }
+      if (header) observer?.unobserve(header);
+      header = current;
+      if (header) observer?.observe(header);
       schedule();
     };
-    const mutations = new MutationObserver(observe);
+    const mutations = new MutationObserver(observeHeader);
     mutations.observe(conversation, { childList: true });
-    observe(); read();
+    observer?.observe(conversation);
+    observeHeader(); schedule();
     window.addEventListener("resize", schedule);
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); mutations.disconnect(); window.removeEventListener("resize", schedule); };
-  }, [anchor]);
-  useLayoutEffect(() => hosts.flush(), [hosts, space.width, space.height, space.top, space.bottom]);
+  }, [anchor, active]);
   return space;
 }
 
@@ -731,7 +682,8 @@ function useRailTransition() {
 }
 
 function ExpandedRail() {
-  const { layout, store, preferences } = useDock();
+  const { store } = useDockEngine();
+  const { layout, preferences } = useDockSelector(state => state, (a, b) => a.layout.rail === b.layout.rail && a.preferences === b.preferences);
   const transition = useRailTransition();
   const text = useLabels();
   const rail = useRef<HTMLDivElement>(null);
@@ -768,25 +720,24 @@ function ExpandedRail() {
   </aside>;
 }
 
-function CompactRail() {
+function CompactRail({ identity }: { identity: string }) {
   const { document, window } = useConversationDom();
   const drag = useDockDrag();
   const contextMenu = useDockContextMenu();
   const transition = useRailTransition();
-  const { layout, store, definitions, hosts, preferences, preview } = useDock();
-  const source = useDragSource(hosts);
+  const { store, definitions, hosts } = useDockEngine();
+  const { layout, preferences, preview } = useDockSelector(state => state, (a, b) =>
+    a.layout.rail === b.layout.rail && a.layout.cards === b.layout.cards && a.preferences === b.preferences && a.preview === b.preview);
   const { marks } = usePreviewMode();
   const text = useLabels();
   const root = useRef<HTMLDivElement>(null);
   const icons = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<PanelId | null>(null);
+  const [previousIdentity, setIdentity] = useState(identity);
+  if (previousIdentity !== identity) { setIdentity(identity); setOpened(null); }
   const active = opened && layout.rail.panels.includes(opened) ? opened : null;
-  const panels = useSyncExternalStore(dragPreview.subscribe, () => {
-    const state = dragPreview.snapshot();
-    return state?.hosts === hosts && state.cards?.region === "rail" && state.cards.icons ? state.layout.rail.panels : layout.rail.panels;
-  });
-  useCardReorder(icons, panels);
+  const panels = layout.rail.panels;
   const space = useConversationSpace(root);
   useAutomaticCardHeights(overlay, active ? [active] : [], true);
   const overlayId = useId();
@@ -830,12 +781,12 @@ function CompactRail() {
     <div className="dock-rail-icons" data-dock-cards="rail" data-dock-empty="rail">
       {preview && marks && <span className="dock-demo">{text("演示", "Demo")}</span>}
       <div className="dock-rail-icon-list" ref={icons}>
-        {panels.map(id => !layout.rail.panels.includes(id) ? <div key={id} className="dock-rail-icon dock-card-placeholder dock-drag-source" data-dock-card={id} /> : <RailIcon key={id} definition={definitionFor(definitions, id)} active={active === id} overlayId={overlayId}
+        {panels.map(id => <RailIcon key={id} definition={definitionFor(definitions, id)} active={active === id} overlayId={overlayId}
           onPointerDown={event => drag(event, [id])} onClick={() => { focusInstancePanel(store, id); active === id ? close(true) : setOpened(id); }}
           onContextMenu={event => contextMenu.onContextMenu(event, [id])} onKeyDown={event => contextMenu.onKeyDown(event, [id])} />)}
       </div>
     </div>
-    {active && <div className={`dock-rail-overlay${source?.panels.includes(active) ? " dock-drag-source" : ""}`} ref={overlay} id={overlayId} tabIndex={-1} role="region" aria-label={definitionFor(definitions, active).title}
+    {active && <div className={`dock-rail-overlay`} ref={overlay} id={overlayId} tabIndex={-1} role="region" aria-label={definitionFor(definitions, active).title}
       data-dock-cards="rail" style={{ width: Math.max(0, Math.min(layout.rail.width, space.width - 64)) }}>
       <header className="dock-card-header" onPointerDown={event => drag(event, [active])}
         onContextMenu={event => contextMenu.onContextMenu(event, [active])} onKeyDown={event => contextMenu.onKeyDown(event, [active])}>
@@ -856,12 +807,9 @@ function RailIcon({ definition, active, overlayId, onPointerDown, onClick, onCon
   onContextMenu: MouseEventHandler<HTMLButtonElement>;
   onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
-  const { hosts } = useDockEngine();
-  const source = useDragSource(hosts);
-  const destination = useDragRegion(hosts);
   const meter = usePanelMeter(definition.id);
   const label = definition.meter && meter ? `${definition.title} · ${meter.label}` : definition.title;
-  return <button type="button" className={`dock-rail-icon${active ? " is-active" : ""}${definition.meter ? " has-meter" : ""}${source?.panels.includes(definition.id) ? ` dock-drag-source${destination !== "rail" ? " is-drag-away" : ""}` : ""}`}
+  return <button type="button" className={`dock-rail-icon${active ? " is-active" : ""}${definition.meter ? " has-meter" : ""}`}
     data-dock-drag="" data-dock-card={definition.id} data-dock-rail-icon={definition.id} data-tip={definition.meter ? meter?.detail ?? label : definition.detail ?? label} aria-label={label}
     style={isInstancePanelId(definition.id) ? undefined : { viewTransitionName: `dock-rail-${panelTransitionName(definition.id)}` }} aria-expanded={active} aria-controls={active ? overlayId : undefined}
     onPointerDown={onPointerDown} onClick={onClick} onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
@@ -871,12 +819,13 @@ function RailIcon({ definition, active, overlayId, onPointerDown, onClick, onCon
 }
 
 export function DockRail({ mode }: { mode: RailMode }) {
-  const { scope, preview } = useDock();
+  const { scope, preview } = useDockSelector(state => ({ scope: state.scope, preview: state.preview }), shallowEqual);
   if (mode === "hidden") return null;
-  return mode === "expanded" ? <ExpandedRail /> : <CompactRail key={scopeKey(scope, preview)} />;
+  return mode === "expanded" ? <ExpandedRail /> : <CompactRail identity={scopeKey(scope, preview)} />;
 }
 export function DockRailToggle() {
-  const { layout, railHiddenByDefault } = useDock();
+  const { railHiddenByDefault } = useDockEngine();
+  const layout = useDockSelector(state => state.layout, (a, b) => a.rail === b.rail);
   const transition = useRailTransition();
   const text = useLabels();
   const visible = !railHiddenByDefault && layout.rail.mode !== "hidden";
@@ -888,9 +837,9 @@ export function DockRailToggle() {
 export function FloatWindow({ group: storedGroup, bounds, order, nativeKey }: { group: DockFloat; bounds: DockRect; order: number; nativeKey?: string }) {
   const { document, window } = useConversationDom();
   const drag = useDockDrag();
-  const { store, definitions, preferences, hosts, modalPanel, conversationTitle } = useDock();
-  const source = useDragSource(hosts);
-  const group = { ...storedGroup, active: sourceActive(storedGroup, source) };
+  const { store, definitions, hosts, conversationTitle } = useDockEngine();
+  const { preferences, modalPanel } = useDockSelector(state => ({ preferences: state.preferences, modalPanel: state.modalPanel }), shallowEqual);
+  const group = storedGroup;
   const workspace = useConversationWorkspace();
   const manager = store.windowManager;
   const managed = manager?.get(store.windowId(group.id));
@@ -938,11 +887,11 @@ export function FloatWindow({ group: storedGroup, bounds, order, nativeKey }: { 
     onTitleDrag={dragTitle} onTitleContextMenu={event => menu.onContextMenu(event, group.panels, group.id)} onTitleKeyDown={event => menu.onKeyDown(event, group.panels, group.id)}
     onControl={control} onClose={() => closePanels(store, definitions, group.panels)}
     onRectChange={rect => store.dispatch({ type: "float", groupId: group.id, rect })} onMeasure={() => hosts.flush()}
-    frameProps={{ role: modal ? "dialog" : "region", "aria-modal": modal || undefined, "aria-owns": modal ? hosts.get(modalPanel).element.id : undefined,
+    frameProps={{ role: modal ? "dialog" : "region", "aria-modal": modal || undefined, "aria-owns": modal && !("moveBefore" in document.documentElement) ? hosts.get(modalPanel).element.id : undefined,
       "aria-label": modal ? title : text(`${title} 浮窗`, `${title} floating window`),
-      className: `${snapped ? "is-snapped " : ""}${source && group.panels.every(id => source.panels.includes(id)) ? "dock-drag-source" : ""}`,
+      className: snapped ? "is-snapped" : "",
       style: { ...(modal ? { zIndex: 81 } : {}), ...(snapped ? { position: "absolute" } : {}) },
-      ...{ "data-conversation-owner": store.documentId, "data-dock-modal": modal ? "" : undefined, "data-dock-float": group.id, "data-dock-order": order, "data-dock-focus-region": `float-${group.id}`, "data-dock-group": group.id, "data-dock-region": "float", "data-dock-pin": group.pin?.mode, "data-workbench-surface": !group.pin ? "" : undefined } }}
+      ...{ "data-conversation-owner": store.documentId, "data-dock-modal": modal ? "" : undefined, "data-dock-float": group.id, "data-dock-order": order, "data-dock-focus-region": `float-${group.id}`, "data-dock-region": "float", "data-dock-pin": group.pin?.mode, "data-workbench-surface": !group.pin ? "" : undefined } }}
     titleExtra={<>{group.panels.length > 1 && <span className="dock-count">{group.panels.length}</span>}{group.pin && <span className="dock-pin-status" data-tip={t(`dockPin.${group.pin.mode}`)} aria-label={t(`dockPin.${group.pin.mode}`)}><Icon name={group.pin.mode === "topmost" ? "pin" : group.pin.mode === "window" ? "external" : "pin"} extra="sm" /></span>}</>}
     controls={<DockPinButton group={group} />} tabs={tabbed && <DockTabs group={group} region="float" />} menu={menu.menu}>
     <div className="dock-group-body" id={`dock-body-${group.id}`} role={tabbed ? "tabpanel" : "region"} aria-labelledby={tabbed ? `dock-tab-${group.active}` : undefined} aria-label={tabbed ? undefined : title}><DockSlot id={group.active} /></div>
@@ -950,7 +899,7 @@ export function FloatWindow({ group: storedGroup, bounds, order, nativeKey }: { 
   return snapped ? workspace?.snapLayer ? createPortal(content, workspace.snapLayer) : null : content;
 }
 
-/** The float frame, content host and its menus are separate portals. */
+/** On older engines the panel still lives in a separate portal. */
 function DockModalFocus({ panel }: { panel: PanelId }) {
   const { store, hosts } = useDockEngine();
   const { document: conversation } = useConversationDom();
@@ -962,7 +911,7 @@ function DockModalFocus({ panel }: { panel: PanelId }) {
     const win = doc.defaultView!;
     const origin = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
     const host = hosts.get(panel).element;
-    const frame = () => doc.querySelector<HTMLElement>(`[data-dock-modal][aria-owns="${host.id}"]`);
+    const frame = () => host.closest<HTMLElement>("[data-dock-modal]") ?? doc.querySelector<HTMLElement>(`[data-dock-modal][aria-owns="${host.id}"]`);
     const allowed = (target: Element | null) => !!target && (frame()?.contains(target) || !!target.closest("[data-dock-menu='popup']") || host.contains(target));
     const first = () => frame()?.querySelector<HTMLElement>(FOCUSABLE) ?? frame();
     const focusFrame = () => first()?.focus({ preventScroll: true });
@@ -975,7 +924,8 @@ function DockModalFocus({ panel }: { panel: PanelId }) {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
       const popup = doc.querySelector<HTMLElement>("[data-dock-menu='popup']");
-      const roots = popup ? [popup] : [frame(), host].filter((node): node is HTMLElement => !!node);
+      const dialog = frame();
+      const roots = popup ? [popup] : !dialog ? [host] : dialog.contains(host) ? [dialog] : [dialog, host];
       const items = roots.flatMap(root => [...root.querySelectorAll<HTMLElement>(FOCUSABLE)]).filter(visibleElement);
       if (!items.length) { event.preventDefault(); focusFrame(); return; }
       const current = items.indexOf(doc.activeElement as HTMLElement);
@@ -1042,12 +992,8 @@ export function DockFloatingLayer() {
     const schedule = () => { if (!frame) frame = requestAnimationFrame(read); };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     observer?.observe(document.body);
-    const mutations = new MutationObserver(records => {
-      if (records.some(record => record.target.nodeType === 1 && (record.target as Element).matches("body, #root, .app, .app-shell, [data-dock-workbench], .cw-canvas, .adaptive-workbench, .app-rail"))) schedule();
-    });
-    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "inert"] });
     window.addEventListener("resize", schedule); document.addEventListener("scroll", schedule, true); read();
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); mutations.disconnect(); window.removeEventListener("resize", schedule); document.removeEventListener("scroll", schedule, true); };
+    return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener("resize", schedule); document.removeEventListener("scroll", schedule, true); };
   }, [hasLocalFloats, workspace?.slots.bottomReveal, layout.floatCoordinateVersion, scopeKey(scope, preview)]);
   useEffect(() => {
     const raise = (event: Event) => {
@@ -1062,13 +1008,14 @@ export function DockFloatingLayer() {
     document.addEventListener("pointerdown", raise, true); document.addEventListener("focusin", raise, true);
     return () => { document.removeEventListener("pointerdown", raise, true); document.removeEventListener("focusin", raise, true); };
   }, [store]);
-  const workspaceState = useSyncExternalStore(
+  const activeDocument = useSyncExternalStore(
     workspace?.store.subscribe ?? (() => () => {}),
-    () => workspace?.store.getSnapshot() ?? null,
+    () => {
+      const state = workspace?.store.getSnapshot();
+      return state?.documents.find(doc => doc.id === state.activeDocumentId);
+    },
   );
-  const pageVisible = Boolean(
-    workspaceState?.documents.find(doc => doc.id === workspaceState.activeDocumentId)?.page,
-  );
+  const pageVisible = !!activeDocument?.page;
   const minimizedPins = useAllWindowed() || pageVisible ? [] : layout.floats.filter(group => group.pin && !isNativeFloat(group) && group.minimized);
   return <>{createPortal(<div className="dock-floating-layer">{modalPanel && <DockModalFocus panel={modalPanel} />}{layout.floats.map((group, order) => {
     const managed = store.windowManager?.get(store.windowId(group.id));
@@ -1086,9 +1033,9 @@ export function DockCapsules() {
   const text = useLabels();
   const view = useConversationView();
   const root = useRef<HTMLDivElement>(null);
-  const space = useConversationSpace(root);
   // In window mode the window tab bar lists minimized tools instead.
   const minimized = useAllWindowed() || (view && !view.visible) ? [] : layout.floats.filter(group => group.minimized && !group.pin && store.windowManager?.get(store.windowId(group.id))?.content.kind !== "conversation");
+  const space = useConversationSpace(root, minimized.length > 0);
   const capacity = Math.max(1, Math.floor(Math.max(0, space.width - 64) / 184)) * 2;
   const overflow = minimized.length > capacity;
   const displayed = overflow ? minimized.slice(0, Math.max(0, capacity - 1)) : minimized;
@@ -1114,7 +1061,7 @@ export function DockCapsules() {
 /** Hosts live at the end of the document, so focus navigation follows their visual slots. */
 export function DockKeyboard() {
   const { document, window } = useConversationDom();
-  const { store, railHiddenByDefault } = useDock();
+  const { store, railHiddenByDefault } = useDockEngine();
   const railHiddenRef = useRef(railHiddenByDefault);
   railHiddenRef.current = railHiddenByDefault;
   useEffect(() => {

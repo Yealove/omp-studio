@@ -1,5 +1,6 @@
 import type { StudioAgentSnapshot, StudioJobAgentLink, StudioJobSnapshot } from "./agents-jobs";
 import type { ApprovalMode } from "./commands";
+import type { ChatSystemPromptConfig, SessionKind } from "./session-kind";
 import type {
   AgentId,
   CommandId,
@@ -102,6 +103,8 @@ export interface SessionModelState {
   thinking?: SessionThinkingLevel;
   /** What the operator selected: a concrete level or `auto`. */
   configuredThinking?: SessionThinkingSelector;
+  /** Selected native tier, refreshed even when only a :speed suffix changes. */
+  speed?: "normal" | "fast" | "ultrafast" | "slow";
 }
 
 export interface PauseState {
@@ -138,13 +141,53 @@ export interface SessionBuildProvenance {
   history: Array<SessionBuildIdentity | null>;
 }
 
+export interface SessionEnabledCapabilities {
+  readonly browser?: { readonly active: boolean; readonly pageCount?: number; readonly mode?: "managed" | "relay" };
+  readonly computer?: { readonly active: boolean; readonly observing?: boolean };
+  readonly integrations?: readonly {
+    readonly name: string;
+    readonly label?: string;
+    readonly status: "connected" | "connecting" | "disconnected" | "error";
+  }[];
+}
+
+export interface RequestStallTimelineEntry {
+  readonly at: number;
+  readonly kind: string;
+  readonly detail?: string;
+}
+
+export interface RequestStallState {
+  readonly requestId?: string;
+  readonly agentId?: string;
+  readonly phase: "waiting-response" | "retrying" | "waiting-first-event" | "silent";
+  readonly stalledSince: number;
+  readonly silentMs: number;
+  readonly keepaliveCount: number;
+  readonly eventCount: number;
+  readonly eventsPerSecond?: number;
+  readonly retry?: {
+    readonly attempt: number;
+    /** A provider may retry without declaring an attempt limit. */
+    readonly maxAttempts?: number;
+    readonly nextRetryAt: number;
+    readonly status?: number;
+    readonly message?: string;
+  };
+  readonly timeline?: readonly RequestStallTimelineEntry[];
+}
+
 export interface OperatorStateSnapshot {
+  readonly sessionCapabilities?: SessionEnabledCapabilities;
+  readonly requestStall?: RequestStallState;
   continuationOf?: string;
   resumedFromSessionId?: string;
   runtimeId: RuntimeId;
   runtimeEpoch: RuntimeEpoch;
   stateVersion: StateVersion;
   sessionId: SessionId;
+  readonly sessionKind?: SessionKind;
+  readonly chatSystemPrompt?: ChatSystemPromptConfig;
   /** Runtime stays connected while the main AgentSession Worker sleeps/revives. */
   workerResidency?: "active" | "sleeping" | "recycling" | "reviving" | "dormant" | "failed";
   workerGeneration?: number;
@@ -176,6 +219,10 @@ export interface OperatorStateSnapshot {
   pause?: PauseState;
   live?: LiveState;
   pendingMessages: number;
+  /** Pending native /schedule prompts, including while the session is idle. */
+  scheduledPromptsCount?: number;
+  /** Earliest pending scheduled prompt, as epoch milliseconds. */
+  nextScheduledAt?: number;
   pendingInteraction?: StudioPendingInteraction;
   activeCommandIds: CommandId[];
   agentsRevision: number;
@@ -213,6 +260,8 @@ export interface OperatorStateSnapshot {
    * has run, and on Runtime versions that predate the field.
    */
   lastTurnOutcome?: "completed" | "interrupted";
+  /** True when the last turn on the active branch stopped due to an API/provider error (`stopReason === "error"`). */
+  lastTurnError?: boolean;
   /** omp builds that wrote this session, ending with the running one. */
   runtimeIdentity?: SessionBuildProvenance;
   telemetry?: SessionTelemetrySnapshot;

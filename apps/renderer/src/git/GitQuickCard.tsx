@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { GitFileState, GitHubItem, GitHubReference, GitHubRepository, GitLogCommitRecord, GitProjectListReadModel, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
+import type { ForgeItem, ForgeRepository, GitFileState, GitHubReference, GitLogCommitRecord, GitProjectListReadModel, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 import { gitCommitReferenceSnapshot, type GitCommitReferenceSnapshot } from "../composer/gitCommitReference";
 import { useSurfaceDocument } from "../dock/SurfaceContext";
 import { hostErrorMessage } from "../hostError";
@@ -120,7 +120,7 @@ function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, work
   const activeGroup = !chosenGroup && !working.length && staged.length ? "staged" : group;
   const files = activeGroup === "staged" ? staged : working;
   const navigate = (intent: OpenTarget) => { setMenu(undefined); onOpen(intent); };
-  const addReference = async (item: GitHubItem, origin: GitHubRepository) => {
+  const addReference = async (item: ForgeItem, origin: ForgeRepository) => {
     if (!target || adding) return;
     const current = generation.current;
     const input = { workspaceId: target, remote: origin.remote, kind: item.kind, number: item.number };
@@ -168,7 +168,7 @@ function GitQuickCardBody({ client, workspaceId, repositoryPath: scopePath, work
     { view: "pr", icon: "pull-request", label: "PR" },
   ];
   const openView = () => navigate({ view, ...(view === "issue" || view === "pr" ? { remote } : {}) });
-  const itemRow = (item: GitHubItem, origin: GitHubRepository) => <div className="git-quick-item" key={item.number}>
+  const itemRow = (item: ForgeItem, origin: ForgeRepository) => <div className="git-quick-item" key={item.number}>
     <button type="button" className="git-quick-pr-main" data-tip={item.title} onClick={() => navigate({ view: item.kind, remote: origin.remote, number: item.number })}>
       <span><Icon name={item.kind === "pr" ? "pull-request" : "issue"} extra="sm" /><strong>#{item.number}</strong><span className="git-quick-pr-title">{item.title}</span></span>
       {item.kind === "pr" ? <small data-tip={`${item.draft ? (zh ? "草稿 · " : "Draft · ") : ""}${status(item.checkState)} · ${review(item.reviewDecision)}`}>

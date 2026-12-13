@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { describe, test } from "node:test";
 
+import { EMPTY_ATTENTION_SNAPSHOT } from "../src/chrome-notify-shared.js";
 import { resolveTrayIconPath } from "../src/app-icon.js";
 
 import {
@@ -24,6 +25,8 @@ import {
   trayHintShown,
   trayMenuTemplate,
   trayStrings,
+  trayStatusTone,
+  formatTrayTooltip,
   type MenuLike,
   type MenuItemTemplate,
   type NativeImageLike,
@@ -153,6 +156,15 @@ describe("tray copy", () => {
     assert.equal(options.message, zh.message);
     const en = quitBusyDialogStrings("en-US");
     assert.deepEqual([en.cancel, en.quit], ["Cancel", "Quit"]);
+  });
+
+  test("scheduled prompts explain pause and overdue delivery without claiming the session is busy", () => {
+    const zh = quitBusyDialogStrings("zh", { busy: false, scheduledPromptsCount: 3 });
+    const en = quitBusyDialogStrings("en", { busy: false, scheduledPromptsCount: 3 });
+    assert.match(zh.message, /3 条定时提示词.*暂停.*过期.*立即发送/u);
+    assert.match(en.message, /3 scheduled prompt.*pauses.*overdue.*immediately/u);
+    assert.doesNotMatch(en.message, /still streaming|still running/u);
+    assert.match(quitBusyDialogStrings("en", { busy: true, scheduledPromptsCount: 1 }).message, /Tasks are still running/u);
   });
 
   test("first-hide balloon copy exists for both locales", () => {
@@ -365,4 +377,11 @@ test("the macOS menu bar uses the template image, packaged or in development; Wi
   assert.equal(resolveTrayIconPath({ appPath: "/repo/apps/desktop", platform: "darwin", exists: (file) => file === development }), development);
   const windowsIcon = path.join("C:/app/resources/app.asar", "..", "icon.ico");
   assert.equal(resolveTrayIconPath({ appPath: "C:/app/resources/app.asar", platform: "win32", exists: (file) => file === windowsIcon }), windowsIcon);
+});
+
+test("the tray counts agents while ordinary background jobs and PTY waits are active", () => {
+  const jobs = { ...EMPTY_ATTENTION_SNAPSHOT, backgroundJobCount: 4, ptyWaitCount: 2 };
+  assert.equal(trayStatusTone(jobs), "idle");
+  assert.equal(formatTrayTooltip("en", jobs), "OMP Studio");
+  assert.equal(formatTrayTooltip("en", { ...jobs, runningCount: 2 }), "OMP Studio · 2 running");
 });

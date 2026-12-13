@@ -9,6 +9,7 @@ export const REMOTE_CHANNELS = {
   containers: "omp-studio:remote:containers", ensureContainer: "omp-studio:remote:ensure-container",
   list: "omp-studio:remote:list", save: "omp-studio:remote:save", remove: "omp-studio:remote:remove", connect: "omp-studio:remote:connect", disconnect: "omp-studio:remote:disconnect", select: "omp-studio:remote:select",
   bootstrap: "omp-studio:remote:bootstrap", query: "omp-studio:remote:query", command: "omp-studio:remote:command", directories: "omp-studio:remote:directories", register: "omp-studio:remote:register", event: "omp-studio:remote:event", changed: "omp-studio:remote:changed",
+  forgetWorkspace: "omp-studio:remote:forget-workspace",
 } as const;
 export type RemoteNetworkMode = "remote-first" | "remote-only" | "local-only";
 export type RemotePreparationStage = "probe" | "confirmation" | "download" | "upload" | "install" | "verify" | "configure" | "connect";
@@ -20,6 +21,16 @@ export interface ContainerInventory { available: boolean; docker?: "native" | "w
 export function targetNoun(profile?: { kind?: RemoteTargetKind }): string {
   return profile?.kind === "wsl" ? "WSL" : profile?.kind === "container" ? desktopText("容器", "Container") : "SSH";
 }
+export function remoteWorkspaceName(value: unknown): string | undefined {
+  const name = typeof value === "string" ? value.trim() : "";
+  return name && name.length <= 80 ? name : undefined;
+}
+export interface RemoteWorkspaceBookmark {
+  workspaceId: string;
+  name: string;
+  root: string;
+  lastOpenedAt?: string;
+}
 export interface RemoteConnectionProfile {
   kind?: RemoteTargetKind; distro?: string;
   id: string; name: string; host: string; user?: string; port?: number;
@@ -30,6 +41,7 @@ export interface RemoteConnectionProfile {
   arch?: string; authMode?: "agent" | "password";
   installRoot?: string; networkMode?: RemoteNetworkMode; localProxyUrl?: string;
   installationApproved?: boolean; lastDirectory?: string;
+  workspaces?: RemoteWorkspaceBookmark[];
 }
 export interface RemoteCredentials { password: string; }
 export interface RemoteConnectionStatus {
@@ -74,7 +86,8 @@ export interface RemoteApi {
   query<T extends QueryName>(id: string, request: ClientQueryRequest<T>, contextId?: string): Promise<ClientQueryResponse<T>>;
   command<T extends CommandName>(id: string, request: ClientCommandRequest<T>, contextId?: string): Promise<ClientCommandAccepted<T>>;
   directories(id: string, path?: string): Promise<RemoteDirectoryList>;
-  register(id: string, path: string): Promise<WorkspaceListReadModel>;
+  register(id: string, path: string, name?: string): Promise<WorkspaceListReadModel>;
+  forgetWorkspace?(id: string, workspaceId: string): Promise<void>;
   onEvent(listener: (event: { id: string; generation: number; contextId?: string; event: ClientEvent }) => void): () => void;
   onChanged(listener: () => void): () => void;
 }

@@ -17,6 +17,7 @@ import {
 	type StudioMessage,
 	type StudioTranscriptReaderPort,
 } from "@oh-my-pi/pi-coding-agent/studio/services/agent-hub-service";
+import { parseStudioRequest, StudioFrameError } from "@oh-my-pi/pi-coding-agent/studio/bridge-protocol";
 
 const SECRET_SESSION = "C:\\secret\\sessions\\agent-1.jsonl";
 const SECRET_WORKTREE = "D:\\secret\\worktrees\\child-1";
@@ -98,6 +99,67 @@ function makeRegistry() {
 		},
 	};
 }
+
+test("routes extension-agent messages through its operator mailbox and keeps terminal provenance", async () => {
+	const { service, registry, irc } = makeHub();
+	registry.register(
+		makeRef("Ext", {
+			runsElsewhere: true,
+			parentId: "Main",
+			history: { extension: { id: "example", name: "Example", steer: true, followUp: false } },
+		}),
+	);
+	const sent: string[] = [];
+	irc.irc.send = async message => {
+		sent.push(`${message.from}:${message.to}:${message.body}`);
+		return { to: message.to, outcome: "injected" };
+	};
+	let agent = service.get("Ext");
+	expect(agent).toMatchObject({
+		source: "extension",
+		extensionName: "Example",
+		capabilities: { canSteer: true, canFollowUp: false, canRevive: false },
+	});
+	await service.send({
+		agentId: "Ext",
+		expectedGeneration: agent.generation,
+		mode: "steer",
+		text: "recheck",
+		callerAgentId: "Main",
+	});
+	await expect(
+		service.send({
+			agentId: "Ext",
+			expectedGeneration: agent.generation,
+			mode: "followUp",
+			text: "more",
+			callerAgentId: "Main",
+		}),
+	).rejects.toMatchObject({ code: "DELIVERY_FAILED" });
+	expect(sent).toEqual(["@user:Ext:recheck"]);
+	registry.setStatus("Ext", "idle");
+	agent = service.get("Ext");
+	await expect(
+		service.send({
+			agentId: "Ext",
+			expectedGeneration: agent.generation,
+			mode: "followUp",
+			text: "more",
+			callerAgentId: "Main",
+		}),
+	).rejects.toThrow();
+	registry.setStatus("Ext", "parked");
+	const parked = { agentId: "Ext", expectedGeneration: agent.generation, callerAgentId: "Main" };
+	await expect(service.kill(parked)).rejects.toMatchObject({ code: "AGENT_TERMINAL" });
+	await expect(service.revive(parked)).rejects.toMatchObject({ code: "NOT_REVIVABLE" });
+	registry.remove("Ext");
+	expect(service.get("Ext")).toMatchObject({
+		source: "extension",
+		extensionId: "example",
+		capabilities: { canKill: false },
+	});
+	service.dispose();
+});
 
 function makeLifecycle(registry: ReturnType<typeof makeRegistry>, options: { failEnsureLive?: boolean } = {}) {
 	const calls: string[] = [];
@@ -309,12 +371,6 @@ describe("WP-050/051/053 StudioAgentHubService", () => {
 		});
 		expect(service.list({ limit: 2 })).toHaveLength(2);
 		expect(service.get("Parked-1")).toMatchObject({ status: "parked", hasLiveSession: false, hasTranscript: true });
-		expect(() => service.get("")).toThrow(StudioAgentHubError);
-		try {
-			service.get("");
-		} catch (error) {
-			expect(error).toMatchObject({ code: "INVALID_ARGUMENT" });
-		}
 		expect(() => service.get("Missing")).toThrow(StudioAgentHubError);
 	});
 
@@ -401,9 +457,14 @@ describe("WP-050/051/053 StudioAgentHubService", () => {
 
 		expect(idle.calls).toEqual(["prompt:do it", "followUp:later", "steer:aside"]);
 		expect(running.calls).toEqual(["prompt:do it", "steer:steer now"]);
-		await expect(
-			service.send({ agentId: "Idle-1", expectedGeneration: 1, text: "", mode: "prompt", callerAgentId: "Main" }),
-		).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+		expect(() =>
+			parseStudioRequest({
+				type: "studio.request",
+				requestId: "empty-message",
+				runtimeEpoch: 1,
+				operation: { kind: "agent.send", agentId: "Idle-1", expectedGeneration: 1, text: "", mode: "prompt" },
+			}),
+		).toThrow(StudioFrameError);
 	});
 
 	test("send forwards optional images to prompt, steer, and followUp", async () => {
@@ -745,14 +806,16 @@ describe("WP-050/051/053 StudioAgentHubService", () => {
 		expect(service.get("Child-steps").taskSteps).toEqual(recorded);
 	});
 
-	test("spawn validation and failure stay generic and path-free", async () => {
+	test("spawn validation stays at the protocol boundary and native failure stays path-free", async () => {
 		const { service, spawner } = makeHub();
-		await expect(service.spawn({ definition: "", assignment: "x", callerAgentId: "Main" })).rejects.toMatchObject({
-			code: "INVALID_ARGUMENT",
-		});
-		await expect(
-			service.spawn({ definition: "d", assignment: "x", isolation: "sandbox", callerAgentId: "Main" }),
-		).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+		for (const operation of [
+			{ kind: "agent.spawn", definition: "", assignment: "x" },
+			{ kind: "agent.spawn", definition: "d", assignment: "x", isolation: "sandbox" },
+		]) {
+			expect(() =>
+				parseStudioRequest({ type: "studio.request", requestId: "invalid-spawn", runtimeEpoch: 1, operation }),
+			).toThrow(StudioFrameError);
+		}
 		spawner.setNext(new Error(`${SECRET_WORKTREE}: policy rejected`));
 		await expect(
 			service.spawn({ definition: "researcher", assignment: "summarize", callerAgentId: "Main" }),

@@ -1,3 +1,4 @@
+import { StudioDomainError } from "../domain-error";
 import { cfgPlanEnabled } from "../../plan-mode/settings";
 import { cfgGoalEnabled } from "../../goals/settings";
 import { constants as fsConstants } from "node:fs";
@@ -29,12 +30,12 @@ import { PROPOSE_COMMAND_NAME } from "../../tools/details/resolve";
 import { toolCommandDispatches } from "../../tools/tool-commands";
 import { type VibeOwnerScope, type VibeParentSession, VibeSessionRegistry } from "../../vibe/runtime";
 
-export class StudioModeError extends Error {
+export class StudioModeError extends StudioDomainError {
 	constructor(
 		readonly code: "INVALID_ARGUMENT" | "COMMAND_BLOCKED" | "MODE_CONFLICT" | "INTERACTION_REQUIRED",
 		message: string,
 	) {
-		super(message);
+		super(code, message);
 		this.name = "StudioModeError";
 	}
 }
@@ -424,7 +425,20 @@ export class StudioModeControlService {
 		}
 	}
 
+	#assertAgentMode(): void {
+		if (this.session.isChatMode) {
+			throw new StudioModeError(
+				"COMMAND_BLOCKED",
+				runtimeText(
+					"纯对话不支持 Plan、Goal 或 Vibe 模式。",
+					"Plan, Goal, and Vibe modes are unavailable in Chat.",
+				),
+			);
+		}
+	}
+
 	async enterPlan(initialPrompt?: string): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		if (!cfgPlanEnabled.get(this.session.settings)) {
 			throw new StudioModeError("COMMAND_BLOCKED", "Plan mode is disabled in settings");
 		}
@@ -678,6 +692,7 @@ export class StudioModeControlService {
 	}
 
 	async createGoal(objective: string, tokenBudget?: number): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		if (this.#shouldDefer()) {
 			return this.#queuePending(
 				tokenBudget === undefined ? { kind: "goal", objective } : { kind: "goal", objective, tokenBudget },
@@ -693,12 +708,14 @@ export class StudioModeControlService {
 	}
 
 	async replaceGoal(objective: string, tokenBudget?: number): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		await this.session.goalRuntime.replaceGoal({ objective, tokenBudget });
 		this.#notify();
 		return this.state();
 	}
 
 	async setGoalBudget(tokenBudget?: number): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		await this.session.goalRuntime.onBudgetMutated(tokenBudget);
 		this.#notify();
 		return this.state();
@@ -712,6 +729,7 @@ export class StudioModeControlService {
 	}
 
 	async resumeGoal(): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		this.#assertNoOtherMode("goal");
 		this.#goalPreviousTools = this.session.getEnabledToolNames().filter(name => name !== "goal");
 		await this.session.setActiveToolsByName([...new Set([...this.#goalPreviousTools, "goal"])]);
@@ -734,6 +752,7 @@ export class StudioModeControlService {
 	}
 
 	async startGuidedGoal(initial?: string): Promise<{ started: true }> {
+		this.#assertAgentMode();
 		this.#assertNoOtherMode("goal");
 		const enabled = this.session.getEnabledToolNames();
 		this.#goalPreviousTools = enabled.filter(name => name !== "goal");
@@ -743,6 +762,7 @@ export class StudioModeControlService {
 	}
 
 	async enterVibe(initialPrompt?: string): Promise<StudioModeState> {
+		this.#assertAgentMode();
 		if (this.#vibeEntering) throw new StudioModeError("COMMAND_BLOCKED", "Vibe mode is still activating");
 		if (this.#shouldDefer()) {
 			return this.#queuePending(initialPrompt === undefined ? { kind: "vibe" } : { kind: "vibe", initialPrompt });

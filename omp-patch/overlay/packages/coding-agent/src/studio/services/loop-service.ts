@@ -1,3 +1,4 @@
+import { StudioDomainError } from "../domain-error";
 import type { LoopConditionConfig, LoopLimitRuntime } from "../../modes/view-model/status-line/loop";
 import type { LoopConditionVerdict } from "../../modes/loop-condition";
 import {
@@ -36,12 +37,12 @@ export interface StudioLoopPort {
 	onError?(error: unknown): void;
 }
 
-export class StudioLoopError extends Error {
+export class StudioLoopError extends StudioDomainError {
 	constructor(
 		readonly code: "INVALID_ARGUMENT" | "COMMAND_BLOCKED",
 		message: string,
 	) {
-		super(message);
+		super(code, message);
 		this.name = "StudioLoopError";
 	}
 }
@@ -71,6 +72,7 @@ export class StudioLoopService {
 	#iterationInFlight = false;
 	#rescheduleRequested = false;
 	#promptHolds = 0;
+	#draftHolding = false;
 	readonly #listeners = new Set<StudioLoopChangeListener>();
 
 	constructor(
@@ -111,6 +113,16 @@ export class StudioLoopService {
 		return this.#limit === undefined ? undefined : structuredClone(this.#limit);
 	}
 
+	setDraftHold(holding: boolean): { holding: boolean } {
+		this.#assertUsable();
+		if (this.#draftHolding !== holding) {
+			this.#draftHolding = holding;
+			if (holding) this.#invalidatePending();
+			else this.scheduleNext();
+		}
+		return { holding };
+	}
+
 	interruptPending(): void {
 		this.#assertUsable();
 		this.#invalidatePending();
@@ -127,7 +139,8 @@ export class StudioLoopService {
 		return {
 			capture: prompt => {
 				if (!released && !this.#disposed && this.#enabled && generation === this.#generation) {
-					this.capturePrompt(prompt);
+					if (this.#prompt === undefined) this.capturePrompt(prompt);
+					else if (this.#paused) this.resume();
 				}
 			},
 			release: () => {
@@ -190,7 +203,6 @@ export class StudioLoopService {
 		this.#assertUsable();
 		if (!this.#enabled) throw new StudioLoopError("COMMAND_BLOCKED", "Loop mode is not enabled");
 		this.#invalidatePending();
-		this.#prompt = undefined;
 		this.#paused = true;
 		this.#cancelTimer();
 		this.#notify();
@@ -206,7 +218,7 @@ export class StudioLoopService {
 		if (!this.#enabled) return undefined;
 		return {
 			status: this.#paused ? "paused" : this.#prompt === undefined ? "waiting" : "running",
-			...(this.#prompt === undefined ? {} : { prompt: this.#prompt }),
+			...(this.#prompt === undefined || this.#paused ? {} : { prompt: this.#prompt }),
 			...(this.#iterations === 0 ? {} : { iterations: this.#iterations }),
 			...(this.#condition === undefined ? {} : { condition: { ...this.#condition } }),
 			...(this.#evaluatingCondition ? { evaluatingCondition: true } : {}),
@@ -223,7 +235,8 @@ export class StudioLoopService {
 	scheduleNext(): boolean {
 		this.#assertUsable();
 		this.#cancelTimer();
-		if (!this.#enabled || this.#paused || this.#prompt === undefined || this.#promptHolds > 0) return false;
+		if (!this.#enabled || this.#paused || this.#prompt === undefined || this.#promptHolds > 0 || this.#draftHolding)
+			return false;
 		if (this.#iterationInFlight) {
 			this.#rescheduleRequested = true;
 			return true;

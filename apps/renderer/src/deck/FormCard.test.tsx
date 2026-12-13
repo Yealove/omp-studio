@@ -5,7 +5,8 @@ import type { InteractionForm } from "@omp-studio/studio-protocol";
 import { InteractionDeck } from "../InteractionDeck";
 import { I18nProvider } from "../i18n";
 import { PreviewModeProvider } from "../preview/PreviewContext";
-import { PREVIEW_FORM_LONG, PREVIEW_FORM_SHORT } from "../preview/formPreview";
+import { PreviewDeck } from "../preview/PreviewDeck";
+import { getPreviewFormCards, PREVIEW_FORM_LONG, PREVIEW_FORM_SHORT } from "../preview/formPreview";
 import { closeFormSession, FormSession, type FormInteraction, type ReadInteractionForm } from "./FormSession";
 import { QueuedDeck, type QueuedDeckItem } from "./QueuedDeck";
 
@@ -44,6 +45,26 @@ async function local(dto: InteractionForm, id: string): Promise<FormSession> {
   return session;
 }
 
+it.each([
+  ["Accept", "submit", { data: { port: 42 } }],
+  ["Decline", "cancel", { action: "decline" }],
+  ["Cancel", "cancel", { action: "cancel" }],
+] as const)("sends the explicit elicitation choice for %s", async (button, decision, value) => {
+  const form: InteractionForm = {
+    declinable: true, hidden: [], defaults: { port: 42 },
+    fields: [{ kind: "text", id: "port", name: "port", question: "Port", label: [{ text: "Port" }], type: "number", multiline: false, value: "42", placeholder: "", required: true, rows: 1 }],
+    sections: [{ title: [], fieldset: false, blocks: [{ kind: "field", fieldId: "port" }] }],
+  };
+  const interaction = { ...pending(form), declinable: true };
+  const respond = vi.fn(async () => true);
+  render(<I18nProvider forcedLanguage="en"><InteractionDeck interaction={interaction}
+    readForm={async () => form} onRespond={respond} disabled={false} /></I18nProvider>);
+  const control = await screen.findByRole<HTMLButtonElement>("button", { name: button });
+  await waitFor(() => expect(control.disabled).toBe(false));
+  fireEvent.click(control);
+  await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith(decision, value));
+});
+
 it("preserves field DOM and edits through fieldset navigation, collapse, expansion and metadata refresh", async () => {
   const interaction = pending(PREVIEW_FORM_LONG);
   const read = vi.fn<ReadInteractionForm>(() => Promise.resolve(PREVIEW_FORM_LONG));
@@ -60,10 +81,11 @@ it("preserves field DOM and edits through fieldset navigation, collapse, expansi
   expect(screen.getByRole("textbox", { name: "惯性衰减系数" })).toBe(input);
   fireEvent.click(screen.getByRole("button", { name: "收起表单" }));
   expect(input.isConnected).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "展开 / Show" }));
+  fireEvent.click(screen.getByRole("button", { name: "展开" }));
   expect(screen.getByRole("textbox", { name: "惯性衰减系数" })).toBe(input);
   fireEvent.click(screen.getByRole("button", { name: "放大表单" }));
-  rerender(<InteractionDeck interaction={{ ...interaction, summary: "更新的摘要" }} readForm={read} onRespond={respond} disabled={false} />);
+  rerender(<InteractionDeck interaction={{ ...interaction, title: "更新的表单标题", summary: "更新的摘要" }} readForm={read} onRespond={respond} disabled={false} />);
+  expect(screen.getByText("更新的表单标题")).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "惯性衰减系数" })).toBe(input);
   expect(input.value).toBe("0.85");
   expect(read).toHaveBeenCalledTimes(1);
@@ -132,6 +154,23 @@ it("makes Other reachable from radio keys, keeps option notes attached and sends
   ] }));
 });
 
+it("inserts a browser video filename into native Other and option notes without replacing surrounding text", async () => {
+  const interaction = pending(PREVIEW_FORM_SHORT);
+  render(<InteractionDeck interaction={interaction} readForm={() => Promise.resolve(PREVIEW_FORM_SHORT)} onRespond={vi.fn()} disabled={false} />);
+  const drop = (field: HTMLInputElement | HTMLTextAreaElement) => {
+    fireEvent.change(field, { target: { value: "see here" } });
+    field.setSelectionRange(4, 8);
+    fireEvent.drop(field, { dataTransfer: { files: [new File([""], "clip.webm")] } });
+    expect(field.value).toBe("see clip.webm");
+  };
+  fireEvent.keyDown(await screen.findByRole("radio", { name: /^做成设置项/ }), { key: "End" });
+  drop(await screen.findByRole<HTMLInputElement>("textbox", { name: /^Other/ }));
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  fireEvent.click(screen.getByRole("radio", { name: "默认关" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加附注：默认关" }));
+  drop(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "附注：默认关" }));
+});
+
 it("pages loose questions with their context and opens the invalid page on submission", async () => {
   const decay = PREVIEW_FORM_LONG.fields[2]!;
   const threshold = PREVIEW_FORM_LONG.fields[3]!;
@@ -165,6 +204,84 @@ it("pages loose questions with their context and opens the invalid page on submi
   expect(respond).not.toHaveBeenCalled();
 });
 
+it("keeps authored card labels and boolean decisions across language changes", async () => {
+  const dto = getPreviewFormCards(false);
+  const interaction = pending(dto);
+  const readForm = () => Promise.resolve(dto);
+  const respond = vi.fn(() => Promise.resolve(true));
+  const surface = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+    <InteractionDeck interaction={interaction} readForm={readForm} onRespond={respond} disabled={false} />
+  </I18nProvider>;
+  const { rerender } = render(surface("zh"));
+  fireEvent.click(await screen.findByRole("button", { name: "Use it" }));
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  const no = screen.getByRole("button", { name: "Leave off" });
+  fireEvent.click(no);
+  rerender(surface("en"));
+  expect(screen.getByRole("button", { name: "Leave off" })).toBe(no);
+  expect(no.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  rerender(surface("zh"));
+  expect(screen.getByRole("button", { name: "跳过" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  const review = document.querySelector(".form-review");
+  expect(review?.textContent).toContain("Leave off");
+  expect(review?.textContent).toContain("已跳过");
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith("submit", { data: { inertia: true, precision: false } }));
+});
+
+it("attaches native card notes to the verdict or skip and keeps them on back navigation", async () => {
+  const dto = getPreviewFormCards(false);
+  const respond = vi.fn(() => Promise.resolve(true));
+  render(<InteractionDeck interaction={pending(dto)} readForm={() => Promise.resolve(dto)} onRespond={respond} disabled={false} />);
+  const first = await screen.findByRole("button", { name: "Use it" });
+  fireEvent.click(first);
+  fireEvent.keyDown(first, { key: "k" });
+  const note = screen.getByRole("textbox", { name: "卡片备注" });
+  expect(document.activeElement).toBe(note);
+  fireEvent.change(note, { target: { value: "Keep it" } });
+  fireEvent.keyDown(note, { key: "s" });
+  expect(screen.getByRole("textbox", { name: "卡片备注" })).toBe(note);
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  const second = screen.getByRole("button", { name: "Leave off" });
+  fireEvent.keyDown(second, { key: "ArrowUp" });
+  fireEvent.change(document.activeElement!, { target: { value: "Later" } });
+  fireEvent.keyDown(second, { key: "s" });
+  fireEvent.keyDown(screen.getByRole("button", { name: "Use it" }), { key: "ArrowDown" });
+  expect(screen.getByRole("button", { name: "跳过" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "卡片备注" }).value).toBe("Later");
+  fireEvent.click(screen.getByRole("button", { name: /Keep gliding/ }));
+  expect(first.getAttribute("aria-pressed")).toBe("true");
+  expect(document.querySelector(".form-stack-summary")?.getAttribute("data-tip")).toBe(dto.cards![0]!.question);
+  fireEvent.click(screen.getByRole("button", { name: /核对答案/ }));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  await waitFor(() => expect(respond).toHaveBeenCalledWith("submit", { data: { inertia: true }, notes: [
+    { name: "inertia", question: dto.cards![0]!.question, option: "Use it", value: true, text: "Keep it" },
+    { name: "precision", question: dto.cards![1]!.question, option: "Skip", text: "Later" },
+  ] }));
+});
+
+it("keeps the preview card and its selection while translating it with marks off", async () => {
+  window.history.replaceState(null, "", "?preview=1&marks=off");
+  const view = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}><PreviewModeProvider switchEnabled>
+    <PreviewDeck />
+  </PreviewModeProvider></I18nProvider>;
+  const { rerender } = render(view("zh"));
+  fireEvent.click(await screen.findByRole("button", { name: "关闭计划" }, { timeout: 5000 }));
+  fireEvent.click(await screen.findByRole("button", { name: "下一个请求" }));
+  fireEvent.click(screen.getByRole("button", { name: "下一个请求" }));
+  const yes = await screen.findByRole("button", { name: "采用" });
+  fireEvent.click(yes);
+  rerender(view("en"));
+  expect(screen.getByRole("button", { name: "Use it" })).toBe(yes);
+  expect(yes.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText("Demo", { exact: true })).toBeNull();
+  rerender(view("zh"));
+  expect(screen.getByRole("button", { name: "采用" })).toBe(yes);
+});
+
 it("never inserts model HTML or SVG into the privileged form DOM", async () => {
   const dto: InteractionForm = { ...PREVIEW_FORM_SHORT, sections: [
     { title: [], fieldset: false, blocks: [
@@ -191,7 +308,7 @@ it("hides preview marks in both compact and open forms and keeps demo submission
   expect(screen.queryByText("演示")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "收起表单" }));
   expect(screen.queryByText("演示")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "展开 / Show" }));
+  fireEvent.click(screen.getByRole("button", { name: "展开" }));
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   rerender(preview("en"));
   expect(screen.getByRole("button", { name: "Review answers" })).toBeTruthy();

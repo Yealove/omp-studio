@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { GitHubItem, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
+import type { ForgeItem, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 import { I18nProvider } from "../i18n";
 import { PreviewModeProvider } from "../preview/PreviewContext";
 import { previewGithubSource } from "../preview/githubPreview";
@@ -14,7 +14,7 @@ afterEach(() => { cleanup(); window.history.replaceState({}, "", "/"); localStor
 function realGithubClient() {
   const state = { authenticated: true, ready: false, revision: 0, receiptError: "", headOid: "preview-head-44" };
   const command = vi.fn(async (_name: string, _input: unknown) => ({ requestId: "github-action" }));
-  const updateItem = (item: GitHubItem) => item.number === 44 ? { ...item, title: `${state.ready ? "Ready" : "Draft"} model hub v${state.revision}`, draft: !state.ready, headOid: state.headOid } : item;
+  const updateItem = (item: ForgeItem) => item.number === 44 ? { ...item, title: `${state.ready ? "Ready" : "Draft"} model hub v${state.revision}`, draft: !state.ready, headOid: state.headOid } : item;
   const query = vi.fn(async (name, input) => {
     if (name === "git.repository.get") return { workspaceId: input.workspaceId, isRepository: true, branch: "feat/model-hub", headOid: "local-head", changes: [], ahead: 0, behind: 0 };
     if (name === "github.auth.get") return { available: true, authenticated: state.authenticated, host: "github.com" };
@@ -46,7 +46,7 @@ it("previews PR discussion and selected diffs as a reference without invoking th
   const client = { query: vi.fn(), command: vi.fn() } as unknown as StudioClient;
   const insert = vi.fn();
   render(<I18nProvider forcedLanguage="en"><PreviewModeProvider><GitHubPanel client={client} kind="pr" onReference={insert} /></PreviewModeProvider></I18nProvider>);
-  fireEvent.click(await screen.findByText("修复 Mermaid 主题切换并补充回归验证"));
+  fireEvent.click(await screen.findByText("Fix Mermaid theme switching and add regression test"));
   fireEvent.click(await screen.findByRole("tab", { name: "Discussion (2)" }));
   expect(screen.getByText("components/MermaidBlock.tsx:146")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));
@@ -59,7 +59,7 @@ it("previews PR discussion and selected diffs as a reference without invoking th
   expect(insert.mock.calls[0]![0]).toMatchObject({ repository: { remote: "origin" }, item: { number: 47 }, comments: expect.any(Array), diffs: [expect.objectContaining({ path: "components/MermaidBlock.tsx" })] });
   expect(client.query).not.toHaveBeenCalled(); expect(client.command).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
-  expect(screen.getByText("修复 Mermaid 主题切换并补充回归验证")).toBeTruthy();
+  expect(screen.getByText("Fix Mermaid theme switching and add regression test")).toBeTruthy();
 });
 
 it("queries only the selected repository and preserves a loaded list when selecting details", async () => {
@@ -73,6 +73,20 @@ it("queries only the selected repository and preserves a loaded list when select
   fireEvent.click(await screen.findByRole("option", { name: "upstream/omp-studio · upstream" }));
   await waitFor(() => expect(query).toHaveBeenCalledWith("github.items.list", expect.objectContaining({ remote: "upstream" })));
   expect(client.command).not.toHaveBeenCalled();
+});
+
+it("shows the host's bounded diff search reason instead of claiming no patch exists", async () => {
+  const reason = "The diff file search reached its page limit before finding this file. Open it on GitHub.";
+  const query = vi.fn((name, input) => name === "github.pr.diff"
+    ? Promise.resolve({ path: input.path, headOid: input.headOid, patch: "", unavailableReason: reason })
+    : previewGithubSource.query(name, input));
+  const client = { query, command: vi.fn() } as unknown as StudioClient;
+  render(<I18nProvider forcedLanguage="en"><GitHubPanel client={client} workspaceId={"workspace" as WorkspaceId} kind="pr" onReference={vi.fn()} /></I18nProvider>);
+  fireEvent.click(await screen.findByText("修复 Mermaid 主题切换并补充回归验证"));
+  fireEvent.click(await screen.findByRole("tab", { name: "Files" }));
+  fireEvent.click(await screen.findByRole("button", { name: /components\/MermaidBlock.tsx/ }));
+  expect(await screen.findByText(reason)).toBeTruthy();
+  expect(screen.queryByLabelText("Include this file diff in the reference")).toBeNull();
 });
 
 it("refreshes a standalone non-origin action without a shared provider", async () => {
@@ -94,7 +108,7 @@ it("keeps preview PR actions local even inside the shared provider", async () =>
   render(<I18nProvider forcedLanguage="en"><PreviewModeProvider><GitWorkspaceProvider client={client}>
     <Revision /><GitHubPanel client={client} kind="pr" onReference={vi.fn()} />
   </GitWorkspaceProvider></PreviewModeProvider></I18nProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: /完善模型与 MCP 入口.*#44/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Refine model and MCP entry points.*#44/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Mark ready" }));
   expect(await screen.findByRole("button", { name: "Merge" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Mark ready" })).toBeNull();

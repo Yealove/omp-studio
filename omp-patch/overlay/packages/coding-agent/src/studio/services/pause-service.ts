@@ -1,4 +1,6 @@
+import { StudioDomainError } from "../domain-error";
 import { type AgentPauseGate, agentPauseGate } from "@oh-my-pi/pi-agent-core";
+import { registerPauseControlPort } from "../../modes/types";
 
 export interface StudioPauseState {
 	paused: boolean;
@@ -8,12 +10,14 @@ export interface StudioPauseState {
 
 export type StudioPauseChangeListener = (state: StudioPauseState) => void;
 
-export class StudioPauseError extends Error {
+export class StudioPauseError extends StudioDomainError {
 	constructor(
 		readonly code: "ALREADY_PAUSED" | "NOT_PAUSED" | "STALE_PAUSE_EPOCH",
 		message: string,
 	) {
-		super(message);
+		super(code === "STALE_PAUSE_EPOCH" ? "STATE_VERSION_CONFLICT" : "COMMAND_BLOCKED", message, false, {
+			reason: code,
+		});
 		this.name = "StudioPauseError";
 	}
 }
@@ -77,3 +81,4 @@ export class StudioPauseService {
 }
 
 export const studioPauseService = new StudioPauseService();
+registerPauseControlPort(studioPauseService);

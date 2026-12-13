@@ -10,12 +10,13 @@ import { truncateUtf8, utf8ByteLength } from "@omp-studio/client-contract";
 import { ToolOutputTail } from "./toolOutputTail";
 import type { ComposerDoc } from "../composer/types";
 import type { ConversationIdentity } from "./conversationHost";
-import { backgroundToolState, toolResultStatus, buildPersistedTimeline, buildPersistedTimelineRow, buildTransientTimeline, emptyConversationState, tagTimelineStructure, type ConversationNotice, type ConversationState, type LiveMessage, type LiveTool, type PendingUser, type TimelineRow, type TimelineRowCache } from "./conversationViewModel";
+import { backgroundToolJobId, backgroundToolState, toolResultStatus, buildPersistedTimeline, buildPersistedTimelineRow, buildTransientTimeline, emptyConversationState, tagTimelineStructure, type ConversationNotice, type ConversationState, type LiveMessage, type LiveTool, type PendingUser, type TimelineRow, type TimelineRowCache } from "./conversationViewModel";
 import type { UserThumbMap } from "./userMessageThumbs";
 import { capByImageBytes, docImageBytes, thumbsImageBytes } from "./userMessageThumbs";
 import { getAppSettings, type StreamingCadenceHz } from "../settings/appSettings";
 import { registerRendererResource } from "../rendererResources";
 import { performanceOptions } from "../performanceOptions";
+import { estimateValueBytes } from "../valueBytes";
 
 const DEFAULT_MAX_ROWS = 2_000;
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
@@ -37,7 +38,7 @@ type MutableBlock = { readonly blockId: string; readonly blockType: "text" | "th
 type MutableMessage = { readonly messageId: string; readonly turnId: string; readonly role: ConversationMessageItem["role"]; readonly createdAt: string; readonly blocks: Map<string, MutableBlock>; aborted: boolean; dirty: boolean; materialized?: LiveMessage };
 
 export type ConversationStoreSnapshot = { readonly state: ConversationState; readonly rows: readonly TimelineRow[] };
-export type ConversationPage = Pick<ConversationTranscriptPage, "items" | "olderCursor" | "headCursor" | "hasMoreBefore">;
+export type ConversationPage = Pick<ConversationTranscriptPage, "items" | "olderCursor" | "headCursor" | "hasMoreBefore" | "rootBranchNav">;
 export type ConversationStoreTarget = { readonly sessionId: string; readonly agentId?: string };
 export type ConversationStoreOptions = {
   readonly target: ConversationStoreTarget;
@@ -56,10 +57,30 @@ const itemByteCache = new WeakMap<ConversationItem, number>();
 function itemBytes(item: ConversationItem): number {
   const cached = itemByteCache.get(item);
   if (cached !== undefined) return cached;
-  const bytes = utf8ByteLength(JSON.stringify(item));
+  const bytes = estimateValueBytes(item);
   itemByteCache.set(item, bytes);
   return bytes;
 }
+const PAGE_SLICE_ROWS = 64;
+const PAGE_SLICE_BYTES = 256 * 1024;
+const PAGE_SLICE_MS = 4;
+
+export function canHydratePageInline(page: ConversationPage): boolean {
+  if (page.items.length > PAGE_SLICE_ROWS) return false;
+  const deadline = performance.now() + PAGE_SLICE_MS;
+  let bytes = 0;
+  for (const item of page.items) {
+    bytes += itemBytes(item);
+    if (bytes > PAGE_SLICE_BYTES || performance.now() >= deadline) return false;
+  }
+  return true;
+}
+
+function yieldToMainThread(): Promise<void> {
+  const scheduler = (globalThis as { scheduler?: { yield?(): Promise<void> } }).scheduler;
+  return scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
+
 function pageItems(items: readonly ConversationItem[], maxRows: number, maxBytes: number): { items: ConversationItem[]; trimmed: boolean } {
   let bytes = 0; let start = items.length;
   while (start > 0 && items.length - start < maxRows) {
@@ -70,9 +91,36 @@ function pageItems(items: readonly ConversationItem[], maxRows: number, maxBytes
   return { items: items.slice(start), trimmed: start > 0 };
 }
 
+function isPendingBackgroundResult(result: LiveTool["result"]): boolean {
+  const state = backgroundToolState(result);
+  return state === "running" || state === "unknown";
+}
+
+function foldMessageTools(item: ConversationMessageItem, tools: readonly LiveTool[]): ConversationMessageItem {
+  const remainingResults = new Map<string, NonNullable<LiveTool["result"]>>();
+  for (const tool of tools) if (tool.result) remainingResults.set(tool.toolCallId, tool.result);
+  const callIds = new Set<string>();
+  let replacedPlaceholder = false;
+  const content = item.content.map(block => {
+    if (block.type === "toolCall") callIds.add(block.toolCallId);
+    if (block.type !== "toolResult") return block;
+    const result = remainingResults.get(block.toolCallId);
+    remainingResults.delete(block.toolCallId);
+    if (!result || !isPendingBackgroundResult(block) || isPendingBackgroundResult(result)) return block;
+    replacedPlaceholder = true;
+    return result;
+  });
+  const nestedCalls = tools.filter(tool => tool.parentToolCallId && !callIds.has(tool.toolCallId)).map(tool => ({
+    type: "toolCall" as const, toolCallId: tool.toolCallId, toolName: tool.toolName, parentToolCallId: tool.parentToolCallId,
+    ...(tool.arguments === undefined ? {} : { arguments: tool.arguments }),
+  }));
+  if (!replacedPlaceholder && nestedCalls.length === 0 && remainingResults.size === 0) return item;
+  return { ...item, content: [...content, ...nestedCalls, ...remainingResults.values()] };
+}
+
 export class ConversationStore {
   private published = 0;
-  private readonly unregisterDiagnostics: () => void;
+  private unregisterDiagnostics: (() => void) | undefined;
   private background = false;
   private readonly backgroundPublishing: boolean;
   private backgroundTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,10 +152,13 @@ export class ConversationStore {
   private items: ConversationItem[] = [];
   private liveMessages = new Map<string, MutableMessage>();
   private liveTools = new Map<string, LiveTool>();
+  private nextToolOrder = 0;
   private readonly toolOutputTails = new Map<string, ToolOutputTail>();
   private liveToolsCache: { readonly [toolCallId: string]: LiveTool } | undefined;
   private liveOrder: string[] = [];
   private openTurnItems = new Map<string, string>();
+  // Keep turn membership for the bounded transcript even after the turn closes.
+  private readonly messageTurnIds = new Map<string, string>();
   private messageErrors = new Map<string, ConversationMessageError>();
   private notices: ConversationNotice[] = [];
   private pendingUsers: PendingUser[] = [];
@@ -115,11 +166,13 @@ export class ConversationStore {
   private userThumbs: UserThumbMap = {};
   private olderCursor: OpaqueCursor | undefined;
   private headCursor: OpaqueCursor | undefined;
+  private rootBranchNav: ConversationState["rootBranchNav"];
   private hasMoreBefore = false;
   private status: ConversationState["hydrateStatus"] = "idle";
   private unavailableReason: string | undefined;
   private error: ConversationState["error"] | undefined;
   private compacting: { readonly action: string } | undefined;
+  private waitingForCompactionTurnEnd = false;
   private lastStreamSeq: number | undefined;
   private resyncRequired = false;
   private lastTurnInterrupted = false;
@@ -132,15 +185,22 @@ export class ConversationStore {
   private metadataSnapshot: ConversationStoreSnapshot;
   private metadataDependencies: readonly unknown[] = [];
 
-  constructor(options: ConversationStoreOptions) {
+  constructor(options: ConversationStoreOptions, activation: "immediate" | "on-start" = "immediate") {
     this.target = options.target; this.identity = options.identity; this.generation = options.generation;
     this.maxRows = options.maxRows ?? DEFAULT_MAX_ROWS; this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES; this.scheduler = options.scheduler ?? defaultScheduler;
     this.streamingCadenceHz = options.streamingCadenceHz ?? (() => getAppSettings().streamingCadenceHz);
     const state = { ...emptyConversationState(this.generation), identity: this.identity };
     this.snapshot = { state, rows: [] };
     this.metadataSnapshot = this.snapshot;
-    this.unregisterDiagnostics = registerRendererResource("stores", () => this.getDiagnostics());
     this.backgroundPublishing = options.backgroundPublishing ?? performanceOptions.backgroundPublishing;
+    if (activation === "immediate") this.start();
+  }
+
+  /** React can discard a prepared engine before it commits. Only a started
+   * store owns a diagnostic callback or document listener. */
+  start(): void {
+    if (this.disposed || this.unregisterDiagnostics) return;
+    this.unregisterDiagnostics = registerRendererResource("stores", () => this.getDiagnostics());
     if (this.backgroundPublishing && typeof document !== "undefined") {
       this.background = document.hidden;
       document.addEventListener("visibilitychange", this.visibilityChanged);
@@ -185,6 +245,7 @@ export class ConversationStore {
 
   resolveTarget(sessionId: string, runtimeEpoch?: ConversationIdentity["runtimeEpoch"]): void {
     if (this.target.sessionId === sessionId && (runtimeEpoch === undefined || this.identity?.runtimeEpoch === runtimeEpoch)) return;
+    this.messageTurnIds.clear();
     this.target = { ...this.target, sessionId };
     this.identity = { ...(this.identity ?? {}), sessionId: sessionId as ConversationIdentity["sessionId"], ...(runtimeEpoch === undefined ? {} : { runtimeEpoch }) };
   }
@@ -200,10 +261,44 @@ export class ConversationStore {
   setError(error: { readonly code: string; readonly message: string }): void { this.status = "error"; this.error = error; this.publishNow(); }
   requireResync(reason: string): void { this.status = "resyncing"; this.resyncRequired = true; this.notices = [...this.notices.slice(-(NOTICE_LIMIT - 1)), { id: `resync:${this.generation}:${Date.now()}`, level: "warning", message: reason, source: "conversation" }]; this.publishNow(); }
 
+  /** Stage immutable projection work before publishing a large page. At commit,
+   * row dependency checks reconcile any intervening live or local changes. */
+  preparePage(page: ConversationPage, current: () => boolean): Promise<void> | undefined {
+    if (this.disposed || !current() || canHydratePageInline(page)) return;
+    return this.prepareLargePage(page, current);
+  }
+
+  private async prepareLargePage(page: ConversationPage, current: () => boolean): Promise<void> {
+    const state = { ...emptyConversationState(this.generation), userDisplays: this.snapshot.state.userDisplays, userThumbs: this.userThumbs };
+    const prepared: TimelineRowCache = new Map();
+    let cursor = page.items.length;
+    let bytes = 0;
+    while (cursor > 0 && page.items.length - cursor < this.maxRows) {
+      await yieldToMainThread();
+      if (this.disposed || !current()) return;
+      const deadline = performance.now() + PAGE_SLICE_MS;
+      let sliceBytes = 0;
+      let sliceRows = 0;
+      while (cursor > 0 && page.items.length - cursor < this.maxRows) {
+        const item = page.items[cursor - 1]!;
+        const size = itemBytes(item);
+        if (cursor < page.items.length && bytes + size > this.maxBytes) { cursor = 0; break; }
+        buildPersistedTimelineRow(state, item, prepared, this.messageTurnIds.get(item.itemId));
+        cursor--;
+        bytes += size;
+        sliceBytes += size;
+        if (++sliceRows >= PAGE_SLICE_ROWS || sliceBytes >= PAGE_SLICE_BYTES || performance.now() >= deadline) break;
+      }
+    }
+    for (const [id, entry] of prepared) this.rowCache.set(id, entry);
+  }
+
   hydrate(page: ConversationPage, replay: readonly { readonly streamSeq: number; readonly update: ConversationRuntimeEvent }[] = [], watermark?: number): void {
+    this.rootBranchNav = page.rootBranchNav;
     const bounded = pageItems(page.items, this.maxRows, this.maxBytes);
     this.items = bounded.items; this.olderCursor = page.olderCursor; this.headCursor = page.headCursor; this.hasMoreBefore = page.hasMoreBefore || bounded.trimmed;
     this.liveMessages.clear(); this.clearLiveTools(); this.liveOrder = []; this.openTurnItems.clear(); this.messageErrors.clear(); this.compacting = undefined;
+    this.waitingForCompactionTurnEnd = false;
     this.lastStreamSeq = undefined; this.status = "ready"; this.error = undefined; this.resyncRequired = false;
     this.setLastTurnInterrupted(false);
     this.markStructureChanged();
@@ -255,6 +350,7 @@ export class ConversationStore {
         && lastPageSeq !== undefined
         && streamSeq < lastPageSeq
         && ![...this.liveMessages.values()].some((msg) => msg.turnId === update.turnId)
+        && ![...this.openTurnItems.values()].includes(update.turnId)
       ) {
         this.lastStreamSeq = streamSeq;
         continue;
@@ -324,11 +420,20 @@ export class ConversationStore {
           if (message.blocks.size >= LIVE_BLOCK_LIMIT) break;
           block = { blockId: update.blockId, blockType: update.blockType, text: "", pending: [], bytes: 0, truncated: false }; message.blocks.set(update.blockId, block);
         }
-        if (block.blockType !== update.blockType || block.truncated) break;
+        if (block.blockType !== update.blockType) break;
+        // A secret's settled prefix can change at block end. Replacements are
+        // authoritative, including an empty snapshot and a formerly capped block.
+        const mode = (update as typeof update & { readonly updateMode?: "append" | "replace" }).updateMode;
+        if (mode === "replace") {
+          const clipped = truncateUtf8(update.delta, LIVE_BLOCK_MAX_BYTES);
+          block.text = clipped.text; block.pending = []; block.bytes = utf8ByteLength(clipped.text);
+          block.truncated = clipped.truncated; message.dirty = true; break;
+        }
+        if (block.truncated) break;
         const room = LIVE_BLOCK_MAX_BYTES - block.bytes;
-        if (room <= 0) { block.truncated = true; break; }
-        const clipped = truncateUtf8(update.delta, room); const delta = clipped.text; if (delta.length > 0) { block.pending.push(delta); block.bytes += utf8ByteLength(delta); message.dirty = true; }
-        if (clipped.truncated) block.truncated = true; break;
+        const clipped = truncateUtf8(update.delta, room);
+        if (clipped.text.length > 0) { block.pending.push(clipped.text); block.bytes += utf8ByteLength(clipped.text); message.dirty = true; }
+        if (clipped.truncated) { block.truncated = true; message.dirty = true; } break;
       }
       case "conversation.message.completed": {
         if (update.item.role === "assistant") {
@@ -336,29 +441,35 @@ export class ConversationStore {
           // cards missing from the final message, which can never receive a result.
           const callIds = new Set(update.item.content.flatMap(block => block.type === "toolCall" ? [block.toolCallId] : []));
           for (const [id, tool] of this.liveTools) {
-            if (tool.messageId === update.messageId && tool.turnId === update.turnId && tool.result === undefined && !callIds.has(id)) {
+            if (tool.messageId === update.messageId && tool.turnId === update.turnId && tool.result === undefined && !callIds.has(id) && !(tool.parentToolCallId && callIds.has(tool.parentToolCallId))) {
               this.deleteLiveTool(id);
             }
           }
         }
+        if (update.item.role === "user" || update.item.role === "assistant") {
+          this.rootBranchNav = undefined;
+          this.messageTurnIds.set(update.item.itemId, update.turnId);
+        }
         if (!hydratedIds?.has(update.item.itemId)) this.upsertItem(update.item);
         this.liveMessages.delete(update.messageId);
         this.liveOrder = this.liveOrder.filter((id) => id !== update.messageId);
-        if (update.item.role !== "advisor") this.openTurnItems.set(update.item.itemId, update.turnId);
+        // Extension notices (including /tan) can arrive outside any main-agent turn.
+        if (update.item.role !== "advisor" && update.item.role !== "extension") this.openTurnItems.set(update.item.itemId, update.turnId);
         if (update.error === undefined) this.messageErrors.delete(update.messageId); else this.messageErrors.set(update.messageId, update.error);
         if (update.item.role === "user") this.settlePending(update.item.itemId);
         this.markStructureChanged(); break;
       }
       case "conversation.tool.started": {
         const existing = this.liveTools.get(update.toolCallId);
-        // A streamed call can reuse another message's ID until dispatch assigns its own.
-        if (existing && existing.messageId !== update.messageId && this.liveMessages.has(update.messageId)) break;
-        while (this.liveTools.size >= LIVE_TOOL_LIMIT) {
+        // Identity never moves between concurrent messages/turns, even if a
+        // provider briefly reuses a provisional id. A duplicate start is not a restart.
+        if (existing && (existing.messageId !== update.messageId || existing.turnId !== update.turnId)) break;
+        while (!existing && this.liveTools.size >= LIVE_TOOL_LIMIT) {
           const oldest = this.liveTools.keys().next().value as string | undefined;
           if (oldest === undefined) break;
           this.deleteLiveTool(oldest);
         }
-        this.setLiveTool(update.toolCallId, { ...(existing?.messageId === update.messageId && existing.turnId === update.turnId ? existing : {}), ...(update.presentation ? { presentation: update.presentation } : {}), ...(update.parentToolCallId ? { parentToolCallId: update.parentToolCallId } : {}), toolCallId: update.toolCallId, messageId: update.messageId, turnId: update.turnId, toolName: update.toolName, ...(update.arguments === undefined ? {} : { arguments: update.arguments }), status: "running" }); this.openTurnItems.set(update.messageId, update.turnId);
+        this.setLiveTool(update.toolCallId, { ...existing, invocationOrder: existing?.invocationOrder ?? this.nextToolOrder++, ...(update.presentation ? { presentation: update.presentation } : {}), ...(update.parentToolCallId ? { parentToolCallId: update.parentToolCallId } : {}), toolCallId: update.toolCallId, messageId: update.messageId, turnId: update.turnId, toolName: update.toolName, ...(update.arguments === undefined ? {} : { arguments: update.arguments }), status: existing?.status ?? "running" }); this.openTurnItems.set(update.messageId, update.turnId);
         this.markRowChanged(update.messageId); break;
       }
       case "conversation.tool.updated": {
@@ -373,36 +484,83 @@ export class ConversationStore {
           const output = update.updateMode === "replace" ? update.output ?? tool.output ?? "" : (tool.output ?? "") + (update.output ?? "");
           truncated = tail.replace(output);
         }
-        this.setLiveTool(update.toolCallId, { ...tool, ...(update.presentation ? { presentation: update.presentation } : {}), ...(update.replies ? { replies: update.replies } : {}), output: tail.text, ...(update.truncated === true || truncated ? { truncated: true } : {}), ...(update.progress === undefined ? {} : { progress: update.progress }) }, tail);
+        this.setLiveTool(update.toolCallId, { ...tool, ...(update.askPreview ? { askPreview: update.askPreview } : {}), ...(update.images ? { images: update.images } : {}), ...(update.presentation ? { presentation: update.presentation } : {}), ...(update.replies ? { replies: update.replies } : {}), output: tail.text, ...(update.truncated === true || truncated ? { truncated: true } : {}), ...(update.progress === undefined ? {} : { progress: update.progress }) }, tail);
         if (this.hasItem(tool.messageId)) this.dirtyPersistedRows.add(tool.messageId);
         break;
       }
       case "conversation.tool.completed": {
-        const tool = this.toolForEvent(update.toolCallId, update.turnId); if (tool !== undefined) {
-          this.setLiveTool(update.toolCallId, { ...tool, result: update.result, ...(update.result.output === undefined ? {} : { output: update.result.output }), status: toolResultStatus(update.result) });
-          this.markRowChanged(tool.messageId);
+        const tool = this.toolForEvent(update.toolCallId, update.turnId, backgroundToolJobId(update.result));
+        if (!tool) break;
+        let result = update.result;
+        const pending = isPendingBackgroundResult(result);
+        // Status-only background completions keep the last output displayed by the card.
+        if (!pending && result.output === undefined && isPendingBackgroundResult(tool.result)) {
+          const output = tool.output ?? tool.result?.output;
+          const truncated = tool.truncated || tool.result?.truncated;
+          if (output !== undefined) result = { ...result, output, ...(truncated ? { truncated: true } : {}) };
         }
+        const updatedTool = { ...tool, result, ...(result.output === undefined ? {} : { output: result.output }), status: toolResultStatus(result) };
+        if (pending || this.openTurnItems.get(tool.messageId) === tool.turnId
+          || (this.liveMessages.has(tool.messageId) && !this.hasItem(tool.messageId))) {
+          this.setLiveTool(tool.toolCallId, updatedTool);
+        } else {
+          // A background job can finish after its owning turn closed. Fold it now
+          // so the terminal output belongs to the same budget as the rest of the message.
+          const owner = this.items.find(item => item.itemId === tool.messageId);
+          if (owner?.kind === "message") {
+            const merged = foldMessageTools(owner, [updatedTool]);
+            if (merged !== owner) this.upsertItem(merged);
+          }
+          this.deleteLiveTool(tool.toolCallId);
+        }
+        this.markRowChanged(tool.messageId);
         break;
       }
-      case "conversation.turn.completed": this.setLastTurnInterrupted(false); this.closeTurn(update.turnId, false); this.finishResync(); break;
-      case "conversation.turn.aborted": this.setLastTurnInterrupted(true); this.closeTurn(update.turnId, true); this.finishResync(); break;
-      case "conversation.compaction.started": this.compacting = { action: update.action }; this.markStructureChanged(false); break;
+      case "conversation.turn.completed":
+      case "conversation.turn.aborted": {
+        const aborted = update.kind === "conversation.turn.aborted";
+        this.waitingForCompactionTurnEnd = false;
+        this.setLastTurnInterrupted(aborted);
+        this.closeTurn(update.turnId, aborted);
+        this.finishResync();
+        break;
+      }
+      case "conversation.compaction.started": {
+        // Manual compaction starts after aborting the old turn, whose end may
+        // have been emitted while the Runtime's agent subscription was detached.
+        // Auto compaction still belongs to the running turn and must keep it open.
+        if (update.action === "compact") this.closeOpenTurns();
+        this.waitingForCompactionTurnEnd = update.action !== "compact";
+        this.compacting = { action: update.action }; this.markStructureChanged(false); break;
+      }
       case "conversation.compaction.completed": if (update.item !== undefined && !hydratedIds?.has(update.item.itemId)) this.upsertItem(update.item); this.compacting = undefined; this.markStructureChanged(); break;
       case "conversation.notice": this.notices = [...this.notices.slice(-(NOTICE_LIMIT - 1)), { id: `notice:${this.generation}:${this.notices.length}`, level: update.level, message: update.message, ...(update.source === undefined ? {} : { source: update.source }) }]; break;
     }
   }
 
-  private toolForEvent(toolCallId: string, turnId: string): LiveTool | undefined {
-    const live = this.liveTools.get(toolCallId); if (live) return live;
+  private toolForEvent(toolCallId: string, turnId: string, jobId?: string): LiveTool | undefined {
+    const live = this.liveTools.get(toolCallId);
+    if (live) {
+      const liveJob = backgroundToolJobId(live.result);
+      if (jobId !== undefined && liveJob !== undefined && jobId !== liveJob) return;
+      return live.turnId === turnId ? live : undefined;
+    }
+    // A provider may reuse a call ID across turns. A progress event without
+    // a job ID can only be attributed when there is a single pending owner.
+    let owner: LiveTool | undefined;
     for (const item of this.items) {
       if (item.kind !== "message") continue;
+      const ownerTurn = this.messageTurnIds.get(item.itemId);
+      if (ownerTurn !== undefined && ownerTurn !== turnId) continue;
       const call = item.content.find(block => block.type === "toolCall" && block.toolCallId === toolCallId);
       if (!call || call.type !== "toolCall") continue;
       const result = item.content.find(block => block.type === "toolResult" && block.toolCallId === toolCallId);
-      if (!result || result.type !== "toolResult" || !["running", "unknown"].includes(backgroundToolState(result) ?? "")) return;
-      return { toolCallId, messageId: item.itemId, turnId, toolName: call.toolName, result, status: "running" };
+      if (!result || result.type !== "toolResult" || !isPendingBackgroundResult(result)) continue;
+      if (jobId !== undefined && backgroundToolJobId(result) !== jobId) continue;
+      if (owner) return;
+      owner = { toolCallId, messageId: item.itemId, turnId, toolName: call.toolName, result, status: "running" };
     }
-    return undefined;
+    return owner;
   }
 
   private upsertItem(item: ConversationItem): void {
@@ -425,7 +583,14 @@ export class ConversationStore {
       next[index] = merged;
       this.items = next;
     }
-    const bounded = pageItems(this.items, this.maxRows, this.maxBytes); this.items = bounded.items; if (bounded.trimmed) this.hasMoreBefore = true; this.markStructureChanged(); this.trimAncillary();
+    this.trimHistory();
+    this.markStructureChanged();
+    this.trimAncillary();
+  }
+  private trimHistory(): void {
+    const bounded = pageItems(this.items, this.maxRows, this.maxBytes);
+    this.items = bounded.items;
+    if (bounded.trimmed) this.hasMoreBefore = true;
   }
   private finishResync(): void {
     if (!this.resyncRequired) return;
@@ -458,18 +623,21 @@ export class ConversationStore {
     // before the abort is real history, and dropping its live entry without
     // folding leaves the persisted row rendering that call as `missing`.
     if (turnTools.length > 0) {
+      let historyChanged = false;
       const byMessage = new Map<string, LiveTool[]>();
       for (const tool of turnTools) { const list = byMessage.get(tool.messageId) ?? []; list.push(tool); byMessage.set(tool.messageId, list); }
       this.items = this.items.map((item) => {
-        if (item.kind !== "message") return item; const tools = byMessage.get(item.itemId); if (tools === undefined) return item;
-        const resultIds = new Set(item.content.filter((block) => block.type === "toolResult").map((block) => block.toolCallId));
-        const results = tools.flatMap((tool) => tool.result !== undefined && !resultIds.has(tool.toolCallId) ? [tool.result] : []);
-        return results.length === 0 ? item : { ...item, content: [...item.content, ...results] };
+        const tools = byMessage.get(item.itemId);
+        if (item.kind !== "message" || !tools) return item;
+        const merged = foldMessageTools(item, tools);
+        if (merged !== item) historyChanged = true;
+        return merged;
       });
+      if (historyChanged) this.trimHistory();
     }
     for (const [id, tool] of this.liveTools) {
       if (tool.turnId !== turnId) continue;
-      if (backgroundToolState(tool.result) === "running") continue;
+      if (tool.status === "running" && isPendingBackgroundResult(tool.result)) continue;
       // An aborted turn keeps its live row on screen until the next turn opens,
       // so tools owned by that still-live row must stay addressable there —
       // only their non-terminal status is settled. Everything else is either
@@ -481,27 +649,35 @@ export class ConversationStore {
     this.markStructureChanged();
     this.trimAncillary();
   }
-  /**
-   * Settle every turn the client still holds open, with `turn.aborted` semantics.
-   *
-   * The Runtime parks a logical turn on `agent_end{isTerminal: false}` (a
-   * retryable provider error schedules a continuation) and closes it only from
-   * the terminal `agent_end` that continuation produces. A user abort supersedes
-   * the continuation, so that close event never arrives: `openTurnItems` and the
-   * folded tools would keep the tail reading as live — `working` pinned on the
-   * activity line, the stop button armed, `subagentTurnRunning` true — until the
-   * store is rebuilt by a session switch. Called when the Runtime reports idle.
-   */
-  settleOpenTurns(): boolean {
+  private closeOpenTurns(): boolean {
     const turnIds = new Set<string>();
     for (const message of this.liveMessages.values()) turnIds.add(message.turnId);
     for (const tool of this.liveTools.values()) turnIds.add(tool.turnId);
     for (const turnId of this.openTurnItems.values()) turnIds.add(turnId);
     if (turnIds.size === 0) return false;
     for (const turnId of turnIds) this.closeTurn(turnId, true);
-    // Same terminal reading as `conversation.turn.aborted`: the Runtime went idle
-    // without ever closing the turn, so this session's tail is an interrupted one
-    // and `core.continue` must stay reachable.
+    return true;
+  }
+  /**
+   * Settle every turn the client still holds open, with `turn.aborted` semantics.
+   *
+   * A user abort can supersede the continuation that would have closed the turn,
+   * leaving `openTurnItems` and folded tools active after the Runtime goes idle.
+   * Manual compaction has the same missing-terminal window while its AgentSession
+   * listener is detached; both paths use `closeOpenTurns` to keep run state honest.
+   */
+  settleOpenTurns(stoppedTurnId?: string): boolean {
+    if (stoppedTurnId !== undefined) {
+      // A stop receipt can race with the next turn. Settle only the turn it targeted.
+      const stillOpen = [...this.openTurnItems.values()].includes(stoppedTurnId)
+        || [...this.liveMessages.values()].some((message) => message.turnId === stoppedTurnId && !message.aborted);
+      if (!stillOpen) return false;
+      this.closeTurn(stoppedTurnId, true);
+    } else {
+      // The Runtime can report idle between compaction and its continuation.
+      if (this.waitingForCompactionTurnEnd || !this.closeOpenTurns()) return false;
+    }
+    this.waitingForCompactionTurnEnd = false;
     this.setLastTurnInterrupted(true);
     this.publishNow();
     return true;
@@ -522,7 +698,8 @@ export class ConversationStore {
     const remaining: PendingUser[] = [];
     let changed = false;
     for (const pending of this.pendingUsers) {
-      const index = available.findIndex((item) => !pending.knownItemIds.includes(item.itemId));
+      const known = new Set(pending.knownItemIds);
+      const index = available.findIndex((item) => !known.has(item.itemId));
       if (index < 0) {
         remaining.push(pending);
         continue;
@@ -563,6 +740,9 @@ export class ConversationStore {
     // 跟着可见窗口一起裁。
     for (const itemId of this.openTurnItems.keys()) {
       if (!visible.has(itemId) && !this.liveMessages.has(itemId)) this.openTurnItems.delete(itemId);
+    }
+    for (const itemId of this.messageTurnIds.keys()) {
+      if (!visible.has(itemId)) this.messageTurnIds.delete(itemId);
     }
   }
   private markStructureChanged(persisted = true): void {
@@ -633,7 +813,7 @@ export class ConversationStore {
     return result;
   }
   private state(): ConversationState {
-    return { generation: this.generation, identity: this.identity, items: this.items, liveMessages: this.materializeMessages(), liveTools: this.liveToolsRecord(), liveOrder: this.liveOrder, ...(this.olderCursor === undefined ? {} : { olderCursor: this.olderCursor }), ...(this.headCursor === undefined ? {} : { headCursor: this.headCursor }), hasMoreBefore: this.hasMoreBefore, hydrateStatus: this.status, ...(this.unavailableReason === undefined ? {} : { unavailableReason: this.unavailableReason }), ...(this.error === undefined ? {} : { error: this.error }), notices: this.notices, pendingUsers: this.pendingUsers, ...(this.lastStreamSeq === undefined ? {} : { lastEventSeq: this.lastStreamSeq }), resyncRequired: this.resyncRequired, lastTurnInterrupted: this.lastTurnInterrupted, userDisplays: this.userDisplays as Record<string, ComposerDoc>, userThumbs: this.userThumbs, openTurnItems: Object.fromEntries(this.openTurnItems), ...(this.compacting === undefined ? {} : { compacting: this.compacting }), messageErrors: Object.fromEntries(this.messageErrors) };
+    return { generation: this.generation, identity: this.identity, items: this.items, liveMessages: this.materializeMessages(), liveTools: this.liveToolsRecord(), liveOrder: this.liveOrder, ...(this.olderCursor === undefined ? {} : { olderCursor: this.olderCursor }), ...(this.headCursor === undefined ? {} : { headCursor: this.headCursor }), hasMoreBefore: this.hasMoreBefore, ...(this.rootBranchNav ? { rootBranchNav: this.rootBranchNav } : {}), hydrateStatus: this.status, ...(this.unavailableReason === undefined ? {} : { unavailableReason: this.unavailableReason }), ...(this.error === undefined ? {} : { error: this.error }), notices: this.notices, pendingUsers: this.pendingUsers, ...(this.lastStreamSeq === undefined ? {} : { lastEventSeq: this.lastStreamSeq }), resyncRequired: this.resyncRequired, lastTurnInterrupted: this.lastTurnInterrupted, userDisplays: this.userDisplays as Record<string, ComposerDoc>, userThumbs: this.userThumbs, openTurnItems: Object.fromEntries(this.openTurnItems), ...(this.compacting === undefined ? {} : { compacting: this.compacting }), messageErrors: Object.fromEntries(this.messageErrors) };
   }
   private queuePublish(streaming = false): void {
     if (this.disposed) return;
@@ -675,14 +855,14 @@ export class ConversationStore {
     if (this.persistedRowsDirty) {
       this.persistedIds = new Set(state.items.map((item) => item.itemId));
       this.persistedIndexes = new Map(state.items.map((item, index) => [item.itemId, index]));
-      this.persistedRows = buildPersistedTimeline(state, this.rowCache);
+      this.persistedRows = buildPersistedTimeline(state, this.rowCache, this.messageTurnIds);
       this.persistedRowsDirty = false;
       this.dirtyPersistedRows.clear();
     } else if (this.dirtyPersistedRows.size > 0) {
       const next = this.persistedRows.slice();
       for (const itemId of this.dirtyPersistedRows) {
         const index = this.persistedIndexes.get(itemId); const item = index === undefined ? undefined : state.items[index];
-        if (index !== undefined && item !== undefined) next[index] = buildPersistedTimelineRow(state, item, this.rowCache);
+        if (index !== undefined && item !== undefined) next[index] = buildPersistedTimelineRow(state, item, this.rowCache, this.messageTurnIds.get(itemId));
       }
       this.persistedRows = next;
       this.dirtyPersistedRows.clear();
@@ -692,7 +872,7 @@ export class ConversationStore {
     // tail forces a copy, and then only because `rows` must stay one array.
     const rows = tagTimelineStructure(transientRows.length === 0 ? this.persistedRows : [...this.persistedRows, ...transientRows], this.structureToken, this.shapeToken);
     this.snapshot = { state, rows };
-    const metadataDependencies: readonly unknown[] = [state.identity, state.items, state.olderCursor, state.headCursor, state.hasMoreBefore, state.hydrateStatus, state.unavailableReason, state.error, state.notices, state.pendingUsers, state.resyncRequired, state.lastTurnInterrupted, state.userDisplays, state.userThumbs, state.compacting];
+    const metadataDependencies: readonly unknown[] = [state.identity, state.items, state.rootBranchNav, state.olderCursor, state.headCursor, state.hasMoreBefore, state.hydrateStatus, state.unavailableReason, state.error, state.notices, state.pendingUsers, state.resyncRequired, state.lastTurnInterrupted, state.userDisplays, state.userThumbs, state.compacting];
     const metadataChanged = metadataDependencies.length !== this.metadataDependencies.length || metadataDependencies.some((value, index) => value !== this.metadataDependencies[index]);
     if (metadataChanged) { this.metadataDependencies = metadataDependencies; this.metadataSnapshot = this.snapshot; for (const listener of this.metadataListeners) listener(); }
     for (const listener of this.listeners) listener();
@@ -711,7 +891,7 @@ export class ConversationStore {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.unregisterDiagnostics();
+    this.unregisterDiagnostics?.();
     if (this.backgroundTimer !== undefined) clearTimeout(this.backgroundTimer);
     this.backgroundTimer = undefined;
     if (this.backgroundPublishing && typeof document !== "undefined") document.removeEventListener("visibilitychange", this.visibilityChanged);
@@ -720,10 +900,12 @@ export class ConversationStore {
     this.listeners.clear(); this.metadataListeners.clear();
     this.liveMessages.clear(); this.clearLiveTools(); this.rowCache.clear();
     this.liveOrder = []; this.openTurnItems.clear(); this.messageErrors.clear();
+    this.messageTurnIds.clear();
     this.items = []; this.persistedRows = []; this.notices = []; this.pendingUsers = []; this.userDisplays = {}; this.userThumbs = {};
     this.persistedIds = new Set(); this.persistedIndexes.clear(); this.dirtyPersistedRows.clear();
     this.itemIdCache = undefined;
     this.compacting = undefined;
+    this.waitingForCompactionTurnEnd = false;
     this.queuedStreaming = false; this.queuedImmediate = false; this.lastPublishedAt = undefined;
     this.setLastTurnInterrupted(false);
     const empty: ConversationStoreSnapshot = { state: { ...emptyConversationState(this.generation), identity: this.identity }, rows: [] };

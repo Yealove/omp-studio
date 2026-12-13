@@ -1,7 +1,80 @@
 import { describe, expect, it, mock } from "bun:test";
+import { StudioModelAuthService } from "../src/studio/services/model-auth-service";
+import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { Settings } from "../src/config/settings";
 import type { AgentSession } from "../src/session/agent-session";
 import { projectQuota, StudioAccountStatusService } from "../src/studio/services/account-status-service";
+import { githubCopilotUsageProvider } from "../../ai/src/usage/github-copilot";
+import { buildStudioSessionTelemetry, type StudioTelemetrySessionPort } from "../src/studio/session-telemetry";
+import type { SessionEntry } from "../src/session/session-entries";
+
+it.each([true, false])("preserves native Copilot token_based_billing=%s quota units", async tokenBasedBilling => {
+	const report = await githubCopilotUsageProvider.fetchUsage(
+		{
+			provider: "github-copilot",
+			credential: { type: "oauth", accessToken: "fixture" },
+		},
+		{
+			fetch: async input =>
+				String(input).endsWith("/copilot_internal/user")
+					? Response.json({
+							copilot_plan: "business",
+							token_based_billing: tokenBasedBilling,
+							quota_snapshots: {
+								premium_interactions: {
+									entitlement: 1500,
+									remaining: 1000,
+									percent_remaining: 66.7,
+									unlimited: false,
+								},
+							},
+						})
+					: Response.json({ login: "fixture" }),
+		},
+	);
+	expect(report).not.toBeNull();
+	const quota = projectQuota(report!);
+	expect(quota.find(row => row.id === "copilot:premium")?.amount).toMatchObject({
+		unit: tokenBasedBilling ? "credits" : "requests",
+		used: 500,
+		limit: 1500,
+	});
+});
+
+it("attributes reported Copilot credits to subagents and discarded retries without double counting", () => {
+	const entries = [
+		{
+			id: "retry",
+			type: "model_usage",
+			purpose: "discarded-turn",
+			usage: { aiu: { nano: 150_000_000 }, totalTokens: 20 },
+		},
+		{ id: "missing", type: "model_usage", purpose: "discarded-turn", usage: { aiuMissing: true, totalTokens: 10 } },
+	] as unknown as SessionEntry[];
+	const session: StudioTelemetrySessionPort = {
+		messages: [],
+		getContextBreakdown: () => undefined,
+		getSessionStats: () => ({
+			tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			cost: 0,
+			aiu: { nano: 1_275_000_000, unknownCalls: 2 },
+		}),
+		sessionManager: {
+			getEntriesView: () => entries,
+			getUsageStatistics: () => ({ aiuNano: 650_000_000, aiuUnknownCalls: 1 }),
+		},
+	};
+	const input = { sessionId: "credits", capturedAt: "2026-12-06T00:00:00Z", session };
+	const credits = {
+		unit: "credits" as const,
+		reported: 1.275,
+		unreportedCalls: 2,
+		subagents: { reported: 0.625, unreportedCalls: 1 },
+		retries: { reported: 0.15, unreportedCalls: 1 },
+	};
+	expect(buildStudioSessionTelemetry(input).copilotCredits).toEqual(credits);
+	expect(buildStudioSessionTelemetry(input).copilotCredits).toEqual(credits);
+});
 
 describe("Studio read-only account status", () => {
 	it("refreshes status without redemption or ambiguous cross-organization quota assignment", async () => {
@@ -85,46 +158,51 @@ describe("Studio read-only account status", () => {
 	});
 });
 
-it("signs out the exact native credential when account labels are duplicated, rejecting stale or cross-session targets", async () => {
-	let accounts = [
-		{ credentialId: 31, position: 0, email: "same@example.test", orgId: "one", active: true },
-		{ credentialId: 47, position: 1, email: "same@example.test", orgId: "two", active: false },
-	];
-	const removeById = mock(async (provider: string, id: number) => {
-		expect(provider).toBe("anthropic");
-		const found = accounts.some(account => account.credentialId === id);
-		accounts = accounts.filter(account => account.credentialId !== id);
-		return found;
-	});
-	const refreshProvider = mock(async () => {}),
-		refreshScopedModels = mock(async () => {});
-	const auth = {
-		credentials: {
-			list: () => [{ provider: "anthropic", credential: { type: "oauth" } }],
-			reload: async () => {},
-			removeById,
-		},
-		oauth: { accounts: () => accounts, policy: () => undefined },
-		keys: { source: () => undefined, describe: () => undefined },
-	};
-	const service = new StudioAccountStatusService({
-		sessionId: "owner",
-		settings: Settings.isolated(),
-		refreshScopedModels,
-		modelRegistry: { authStorage: auth, getAvailable: () => [], refreshProvider },
-	} as unknown as AgentSession);
-	const rows = (await service.get()).accounts;
-	await expect(service.logout("other", rows[1]!.id)).rejects.toMatchObject({ code: "COMMAND_BLOCKED" });
-	expect(removeById).not.toHaveBeenCalled();
-	expect(await service.logout("owner", rows[1]!.id)).toEqual({ loggedOut: true });
-	expect(removeById).toHaveBeenCalledWith("anthropic", 47);
-	expect(refreshProvider).toHaveBeenCalledWith("anthropic", "online");
-	expect(refreshScopedModels).toHaveBeenCalledTimes(1);
-	expect((await service.get()).accounts.map(account => account.id)).toEqual([rows[0]!.id]);
-	await expect(service.logout("owner", rows[1]!.id)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-	expect(removeById).toHaveBeenCalledTimes(1);
-	service.dispose();
-});
+it.each([undefined, "Provider unavailable"])(
+	"signs out the exact native credential and preserves revocation errors (%s)",
+	async signOutError => {
+		let accounts = [
+			{ credentialId: 31, position: 0, email: "same@example.test", orgId: "one", active: true },
+			{ credentialId: 47, position: 1, email: "same@example.test", orgId: "two", active: false },
+		];
+		const signOut = mock(async (provider: string, id: number) => {
+			expect(provider).toBe("anthropic");
+			const found = accounts.some(account => account.credentialId === id);
+			accounts = accounts.filter(account => account.credentialId !== id);
+			return { removed: found, ...(signOutError ? { signOutError } : {}) };
+		});
+		const refreshProvider = mock(async () => {}),
+			refreshScopedModels = mock(async () => {});
+		const auth = {
+			credentials: {
+				list: () => [{ provider: "anthropic", credential: { type: "oauth" } }],
+				reload: async () => {},
+			},
+			oauth: { accounts: () => accounts, policy: () => undefined, signOut },
+			keys: { source: () => undefined, describe: () => undefined },
+		};
+		const service = new StudioAccountStatusService({
+			sessionId: "owner",
+			settings: Settings.isolated(),
+			refreshScopedModels,
+			modelRegistry: { authStorage: auth, getAvailable: () => [], refreshProvider },
+		} as unknown as AgentSession);
+		const rows = (await service.get()).accounts;
+		await expect(service.logout("other", rows[1]!.id)).rejects.toMatchObject({ code: "COMMAND_BLOCKED" });
+		expect(signOut).not.toHaveBeenCalled();
+		expect(await service.logout("owner", rows[1]!.id)).toEqual({
+			loggedOut: true,
+			...(signOutError ? { signOutError } : {}),
+		});
+		expect(signOut).toHaveBeenCalledWith("anthropic", 47);
+		expect(refreshProvider).toHaveBeenCalledWith("anthropic", "online");
+		expect(refreshScopedModels).toHaveBeenCalledTimes(1);
+		expect((await service.get()).accounts.map(account => account.id)).toEqual([rows[0]!.id]);
+		await expect(service.logout("owner", rows[1]!.id)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+		expect(signOut).toHaveBeenCalledTimes(1);
+		service.dispose();
+	},
+);
 
 it("LiteLLM key and user USD budgets belong to one calling account and absent budgets remain unknown", async () => {
 	const reports = mock(async () => [
@@ -264,4 +342,89 @@ it("quota details opt in to new fields while the old status response remains rea
 		resetLabel: "regen",
 		resetsAt: 900,
 	});
+});
+
+it("attributes Google list-price costs and grounding to the right grant and reflects its shared monthly reset", async () => {
+	const provider = "google-ai-ultra",
+		model = "gemini-4-neon",
+		resetAt = Date.now() + 86400000;
+	const grants = [1, 2].map(id => ({
+		id,
+		provider,
+		credential: { type: "oauth", scope: authPolicyFor(provider)!.requiredScope },
+	}));
+	const accounts = grants.map(({ id }) => ({
+		credentialId: id,
+		position: id - 1,
+		accountId: String(id),
+		active: id === 1,
+	}));
+	const entry = (credentialId: number | undefined, total: number) => ({
+		type: "message",
+		message: { role: "assistant", provider, model, credentialId, usage: { cost: { total } } },
+	});
+	const signOut = mock(async () => ({ removed: true }));
+	const session = {
+		sessionId: "owner",
+		settings: Settings.isolated(),
+		messages: [],
+		sessionManager: { getBranchView: () => [entry(1, 1.5), entry(1, 0.5), entry(2, 0.75), entry(undefined, 10)] },
+		modelRegistry: {
+			getAvailable: () => [{ id: model, provider, webSearch: "gemini" }],
+			refreshProvider: async () => {},
+			authStorage: {
+				credentials: {
+					list: (id?: string) => (!id || id === provider ? grants : []),
+					revalidate: async () => {},
+					reload: async () => {},
+				},
+				oauth: { accounts: (id: string) => (id === provider ? accounts : []), signOut, policy: () => undefined },
+				keys: {
+					source: (id: string) => (id === provider ? { kind: "oauth" } : undefined),
+					describe: () => undefined,
+				},
+				usage: {
+					invalidate: async () => {},
+					reports: async () => [
+						{
+							provider,
+							fetchedAt: Date.now(),
+							metadata: { credentialId: 1 },
+							limits: [
+								{
+									id: "neon:tokens",
+									label: "Neon",
+									status: "exhausted",
+									amount: { unit: "percent", used: 100 },
+									scope: { provider, windowId: "allowance", modelId: model },
+									window: { id: "allowance", resetsAt: resetAt },
+								},
+							],
+						},
+					],
+				},
+			},
+		},
+		refreshScopedModels: async () => {},
+	} as unknown as AgentSession;
+	const status = new StudioAccountStatusService(session);
+	const auth = new StudioModelAuthService(session, status);
+	try {
+		const report = await status.get(true, true);
+		expect(report.accounts[0]).toMatchObject({
+			equivalentListPriceUsd: 2,
+			googleSearchGrounding: true,
+			limits: [{ equivalentListPriceUsd: 2, googleSearchGrounding: true, resetsAt: resetAt }],
+		});
+		expect(report.accounts[1]).toMatchObject({ equivalentListPriceUsd: 0.75, limits: [] });
+		expect((await auth.list("owner")).providers[0]).toMatchObject({
+			authStatus: "quota-exhausted",
+			quotaExhausted: { resetAt: new Date(resetAt).toISOString() },
+		});
+		await status.logout("owner", report.accounts[0]!.id);
+		expect(signOut).toHaveBeenCalledWith(provider, 1);
+	} finally {
+		status.dispose();
+		auth.dispose();
+	}
 });

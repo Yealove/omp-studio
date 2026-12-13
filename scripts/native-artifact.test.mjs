@@ -43,5 +43,15 @@ test("patched native output survives TS-only commits and invalidates on Rust, ne
   await put("MODULE.bazel", "module(name = 'new-toolchain')\n");
   assert.notEqual(nativeSourceFingerprint(root), patched);
   assert.notEqual(nativeArtifactKey("win32-x64", root), nativeArtifactKey("win32-arm64", root));
-  assert.deepEqual(nativeTargets("linux-x64"), ["linux-x64"]);
+  for (const platform of ["win32-x64", "linux-x64", "darwin-x64"]) {
+    assert.deepEqual(nativeTargets(platform), [platform]);
+  }
+});
+
+test("native build reports usage before resolving a missing platform or output directory", () => {
+  for (const args of [["build"], ["build", "win32-x64"]]) {
+    assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, "native-artifact.mjs"), ...args], {
+      encoding: "utf8", stdio: "pipe",
+    }), /Usage: node scripts\/native-artifact\.mjs/u);
+  }
 });

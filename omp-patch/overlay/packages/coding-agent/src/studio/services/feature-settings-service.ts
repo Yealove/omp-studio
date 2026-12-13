@@ -96,13 +96,7 @@ import {
 import type { StudioComputerWorkspaceService } from "./computer-workspace-service";
 import { cfgExtensionHandlersModeControl } from "../../extensibility/settings";
 import { cfgSttEnabled, cfgSttLanguage, cfgSttSubmitTrigger } from "../../stt/settings";
-import {
-	cfgBashAllowedEnvVars,
-	cfgBashGitGuard,
-	cfgBashPatterns,
-	cfgBashReapBackground,
-	cfgShellPath,
-} from "../../exec/settings";
+import { cfgBashAllowedEnvVars, cfgBashGitGuard, cfgBashPatterns, cfgShellPath } from "../../exec/settings";
 import { cfgNoJudge, cfgNoSpotlight, cfgOffline } from "../../config/auxiliary-model-policy";
 import {
 	cfgCommitEnabled,
@@ -116,11 +110,7 @@ import { cfgTtsrRepeatMode } from "../../export/ttsr-settings";
 import { cfgComposerPredictions, cfgRecapEnabled, cfgRecapIdleSeconds } from "../../modes/settings";
 import { cfgSpeechSpeed, cfgTtsLocalSpeed } from "../../tts/settings";
 import { cfgGcCompress, cfgGcCompressAfterDays, cfgGcAutoCompress } from "../../cli/gc-settings";
-import {
-	planModelCompactionPoint,
-	previewModelCompactionPoint,
-	setModelCompactionPoint,
-} from "../../session/model-compaction-threshold";
+import { previewModelCompactionPlan, setModelCompactionPoint } from "../../session/model-compaction-threshold";
 import type { AgentSession } from "../../session/agent-session";
 import {
 	FEATURE_SETTING_KEYS,
@@ -239,7 +229,6 @@ const HANDLES: Record<FeatureSettingKey, AnySetting> = {
 	"eval.tools.enabled": cfgEvalToolsEnabled,
 	"mcp.shared": cfgMcpShared,
 	"mcp.idleStopMinutes": cfgMcpIdleStopMinutes,
-	"bash.reapBackground": cfgBashReapBackground,
 	"pty.notify": cfgPtyNotify,
 	"todo.backend": cfgTodoBackend,
 	"binja.installDir": cfgBinjaInstallDir,
@@ -337,15 +326,8 @@ export class StudioFeatureSettingsService {
 				await registry.reapplyModelPolicies();
 				return { saved: true, confirmationRequired: false, summary: update.summary ?? update.described };
 			}
-			const plan = planModelCompactionPoint(this.session.settings, model, operation.input, tiers);
-			const summary = previewModelCompactionPoint(this.session.settings, model, operation.input, tiers);
-			return {
-				valid: plan !== undefined,
-				...(summary ? { summary } : {}),
-				...(plan?.window === undefined ? {} : { window: plan.window }),
-				...(plan?.trigger ? { trigger: plan.trigger.tokens } : {}),
-				extended: !!(tiers && plan?.window && plan.window > tiers.standard),
-			};
+			const plan = previewModelCompactionPlan(this.session.settings, model, operation.input, tiers);
+			return plan ? { valid: true, ...plan } : { valid: false, extended: false };
 		}
 		const setting = HANDLES[operation.key];
 		if (operation.key === "compaction.modelThresholds")

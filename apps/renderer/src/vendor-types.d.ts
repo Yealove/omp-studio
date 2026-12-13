@@ -31,7 +31,7 @@ interface VendorTextField {
 
 type VendorFormField = VendorChoiceField | VendorTextField;
 
-type VendorFormValue = string | number | string[];
+type VendorFormValue = string | number | boolean | string[];
 
 declare module "@oh-my-pi/pi-tui/html-form/data" {
   export const OTHER_LABEL: string;

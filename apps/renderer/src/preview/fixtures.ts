@@ -3,9 +3,11 @@
  * Renderer display only — never sent through Host / Studio Bridge.
  */
 
+import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
 import { PLATFORM } from "../platform";
 import { isZh } from "../i18n";
 import { demoPath } from "./demoPaths";
+import type { SessionHistoryBranchSummary } from "@omp-studio/client-contract";
 import type { TreeGitStatus } from "../git/treeStatus";
 import type { IconName } from "../icons";
 import type { ShellEventLogEntry } from "../shellMemory";
@@ -23,9 +25,9 @@ export const PREVIEW_CONTAINERS: ContainerSummary[] = [
   { id: "demo-container-vite", name: "vite-sandbox", image: "node:24-bookworm", status: "Up 10 minutes", devcontainer: false },
 ];
 export const PREVIEW_SSH_TARGETS = [
-  { id: "demo-linux", name: "dev-linux", platform: "linux" as const },
-  { id: "demo-windows", name: "build-windows", platform: "win32" as const },
-  { id: "demo-mac", name: "studio-mac", platform: "darwin" as const },
+  { id: "demo-linux", name: "dev-linux", host: "prod-01.internal", user: "dev", port: 22, platform: "linux" as const, arch: "x64", lastDirectory: "/srv/prod-api" },
+  { id: "demo-windows", name: "build-windows", host: "win-ci.internal", user: "builder", port: 2222, platform: "win32" as const, arch: "x64", lastDirectory: "C:/src/omp-runner" },
+  { id: "demo-mac", name: "studio-mac", host: "mac-studio.local", user: "alex", port: 22, platform: "darwin" as const, arch: "arm64", lastDirectory: "/Users/alex/work" },
 ];
 
 export const PREVIEW_DESKTOP_RECOVERY = { version: "0.1.4" } as const;
@@ -41,6 +43,10 @@ export function getPreviewWorkspaceRecovery(zh: boolean): WorkspaceListReadModel
   };
 }
 
+export function previewUnconfirmedPrompt(threadId: string | undefined, zh: boolean): string | undefined {
+  return threadId === "t5" ? (zh ? "请检查会话存储迁移后的历史记录。" : "Check the session history after the storage migration.") : undefined;
+}
+
 export type PreviewThreadWait = "approval" | "plan" | "ask";
 
 export type PreviewThread = {
@@ -52,9 +58,28 @@ export type PreviewThread = {
   /** Sidebar capsule while a deck card is waiting (审批 / plan / ask). */
   wait?: PreviewThreadWait;
   recentlyEnded?: boolean;
+  /** True when the last turn stopped due to an API/provider error. */
+  lastTurnError?: boolean;
   pinned?: boolean;
   hasSub?: boolean;
   unread?: number;
+  /** The thread this one was forked from, as the session catalog records it. */
+  forkOf?: string;
+  originLeafId?: string;
+};
+
+export type PreviewProjectRemote = {
+  kind: "ssh" | "wsl";
+  targetId: string;
+  name: string;
+  host: string;
+  user?: string;
+  port?: number;
+  distro?: string;
+  platform: "linux" | "win32" | "darwin";
+  arch?: string;
+  state: "connected" | "recovering" | "disconnected";
+  message?: string;
 };
 
 export type PreviewProject = {
@@ -70,6 +95,7 @@ export type PreviewProject = {
   attention: boolean;
   preview: "running" | "stopped" | "building";
   pinned?: boolean;
+  remote?: PreviewProjectRemote;
   threads: PreviewThread[];
 };
 
@@ -154,6 +180,7 @@ export type PreviewTest = {
 export type PreviewHistoryStatus = "running" | "completed" | "failed" | "archived";
 
 export type PreviewHistoryRow = {
+  sessionKind?: "chat" | "agent";
   id: string;
   threadId?: string;
   title: string;
@@ -167,6 +194,8 @@ export type PreviewHistoryRow = {
   forkedFrom: string | null;
   checkpoints: number;
   pinned: boolean;
+  /** v19.5.0 session branches, folded under the row. */
+  branches?: readonly SessionHistoryBranchSummary[];
 };
 
 export type PreviewTtKind = "user" | "plan" | "tool" | "file" | "test" | "checkpoint";
@@ -200,8 +229,15 @@ export type PreviewSideAgent = {
 };
 
 
+const previewChatTitles = new Map<string, string>();
+export function renamePreviewChat(id: string, title: string) { previewChatTitles.set(id, title); }
+const previewForkThreads = new Map<string, { projectId: string; messages: number; forkOf?: string; originLeafId?: string }>();
+export function registerPreviewForkThread(id: string, projectId: string, messages: number, source?: string, origin?: string) {
+  previewForkThreads.set(id, { projectId, messages, ...(source && { forkOf: source }), ...(origin && { originLeafId: origin }) });
+}
+
 export function getPreviewProjects(zh = isZh()): PreviewProject[] {
-  return [
+  const projects: PreviewProject[] = [
     {
       id: "p1", name: "omp-web", path: demoPath("omp-web"),
       branch: "main", worktree: null, dirty: 3, insertions: 214, deletions: 58, running: true,
@@ -213,6 +249,7 @@ export function getPreviewProjects(zh = isZh()): PreviewProject[] {
         { id: "t2", title: "Audit and fix OSS repository issues", time: "2h ago", msgs: 12, status: "idle", wait: "ask", unread: 0 },
         { id: "t3", title: zh ? "Mermaid 全屏缩放计划与交互确认" : "Mermaid fullscreen zoom plan & confirmation", time: "4d ago", msgs: 16, status: "idle", wait: "plan", hasSub: true, unread: 1 },
         { id: "t4", title: zh ? "修复 Git Bash 路径未找到问题" : "Fix Git Bash path not found issue", time: "4d ago", msgs: 8, status: "idle", wait: "approval" },
+        { id: "t16", title: zh ? "选择 gemini3.6flash 随意发送消息后报错…" : "Error after selecting gemini3.6flash and sending a test message…", time: "4d ago", msgs: 2, status: "idle", lastTurnError: true },
         { id: "t5", title: zh ? "重构 session 存储层 (session)" : "Refactor session storage layer (session)", time: "6d ago", msgs: 156, status: "archived" },
         { id: "t9", title: zh ? "补齐会话分页加载" : "Complete session cursor pagination", time: "7d ago", msgs: 5, status: "idle" },
         { id: "t10", title: zh ? "工具图鉴：文件、搜索、Agent 与结构化结果" : "Tool gallery: files, search, agents & structured output", time: "9d ago", msgs: 2, status: "idle" },
@@ -220,6 +257,9 @@ export function getPreviewProjects(zh = isZh()): PreviewProject[] {
         { id: "t13", title: zh ? "命令块：Bash / PowerShell 多行与着色" : "Command blocks: Bash / PowerShell multiline & highlighting", time: "8m ago", msgs: 4, status: "idle" },
         { id: "t14", title: zh ? "工具检查：失败修复、空结果与长日志" : "Tool checks: failure recovery, empty results & long logs", time: "5m ago", msgs: 6, status: "idle", hasSub: false },
         { id: "t12", title: zh ? "修 MermaidBlock 的 TS2322（中途停止）" : "Fix TS2322 in MermaidBlock (interrupted)", time: "1h ago", msgs: 7, status: "idle" },
+        { id: "t17", title: zh ? "上游同步：只改文档" : "Upstream sync: docs only", time: "1h ago", msgs: 31, status: "idle", forkOf: "t1", originLeafId: "ph1-tests" },
+        { id: "t19", title: zh ? "上游同步：补回退步骤" : "Upstream sync: rollback steps", time: "45m ago", msgs: 36, status: "idle", forkOf: "t17" },
+        { id: "t18", title: zh ? "跟踪上游 pi-web 更新到 omp-web (fork)" : "Track upstream pi-web updates to omp-web (fork)", time: "3h ago", msgs: 24, status: "idle", forkOf: "t1", originLeafId: "ph1-first" },
       ],
     },
     {
@@ -239,7 +279,74 @@ export function getPreviewProjects(zh = isZh()): PreviewProject[] {
         { id: "t8", title: zh ? "DirectoryPicker IDE 风格目录选择器" : "DirectoryPicker IDE-style directory picker", time: "3d ago", msgs: 41, status: "idle" },
       ],
     },
+    {
+      id: "p4", name: "prod-api", path: "/srv/prod-api",
+      branch: "release/2.4", worktree: null, dirty: 2, insertions: 84, deletions: 19, running: false,
+      attention: false, preview: "running",
+      remote: {
+        kind: "ssh",
+        targetId: "demo-linux",
+        name: "dev-linux",
+        host: "prod-01.internal",
+        user: "dev",
+        port: 22,
+        platform: "linux",
+        arch: "x64",
+        state: "connected",
+      },
+      threads: [
+        { id: "t17", title: zh ? "排查远端 gRPC 连接池超时告警" : "Investigate remote gRPC pool timeout alert", time: "14m ago", msgs: 18, status: "idle", recentlyEnded: true },
+        { id: "t18", title: zh ? "更新容器健康检查探针阈值" : "Tune container health probe thresholds", time: "2d ago", msgs: 9, status: "idle" },
+      ],
+    },
+    {
+      id: "p5", name: "ml-worker", path: "/home/dev/ml-worker",
+      branch: "main", worktree: null, dirty: 0, insertions: 0, deletions: 0, running: false,
+      attention: false, preview: "stopped",
+      remote: {
+        kind: "wsl",
+        targetId: "wsl:Ubuntu-24.04",
+        name: "Ubuntu-24.04",
+        host: "Ubuntu-24.04",
+        distro: "Ubuntu-24.04",
+        platform: "linux",
+        arch: "x64",
+        state: "connected",
+      },
+      threads: [
+        { id: "t19", title: zh ? "WSL 环境下验证 CUDA 推理吞吐" : "Verify CUDA inference throughput in WSL", time: "1d ago", msgs: 11, status: "idle" },
+      ],
+    },
+    {
+      id: "p6", name: "omp-runner", path: "C:/src/omp-runner",
+      branch: "main", worktree: null, dirty: 0, insertions: 0, deletions: 0, running: false,
+      attention: false, preview: "stopped",
+      remote: {
+        kind: "ssh", targetId: "demo-windows", name: "build-windows", host: "win-ci.internal",
+        user: "builder", port: 2222, platform: "win32", arch: "x64", state: "recovering",
+      },
+      threads: [],
+    },
   ];
+  return projects.map(project => ({ ...project, threads: [
+    ...[...previewForkThreads].filter(([, fork]) => fork.projectId === project.id).reverse().map(([id, fork]): PreviewThread => ({ id, title: zh ? "分叉会话" : "Forked session", time: zh ? "刚刚" : "just now", msgs: fork.messages, status: "idle", ...(fork.forkOf && { forkOf: fork.forkOf }), ...(fork.originLeafId && { originLeafId: fork.originLeafId }) })),
+    ...project.threads,
+  ] }));
+}
+
+export function getPreviewChatProject(zh: boolean): PreviewProject {
+  const project: PreviewProject = {
+    id: CHAT_WORKSPACE_ID, name: zh ? "纯对话" : "Chat", path: "", branch: "", worktree: null,
+    dirty: 0, insertions: 0, deletions: 0, running: false, attention: false, preview: "stopped",
+    threads: [
+      ...[...previewForkThreads].filter(([, fork]) => fork.projectId === CHAT_WORKSPACE_ID).map(([id, fork]): PreviewThread => ({
+        id, title: zh ? "分叉会话" : "Forked chat", time: zh ? "刚刚" : "just now", msgs: fork.messages, status: "idle",
+      })),
+      { id: "chat-writing", title: zh ? "给读书会写一封邀请信" : "An invitation to the book club", time: "18m", msgs: 2, status: "idle" },
+      { id: "chat-ideas", title: zh ? "周末工作坊的主题" : "Themes for a weekend workshop", time: "2h", msgs: 2, status: "idle" },
+    ],
+  };
+  return { ...project, threads: project.threads.map(thread => ({ ...thread, title: previewChatTitles.get(thread.id) ?? thread.title })) };
 }
 
 export const PREVIEW_PROJECTS: PreviewProject[] = getPreviewProjects();
@@ -603,14 +710,26 @@ export function getPreviewPvLogs(zh = isZh()) {
 
 export const PREVIEW_PV_LOGS = getPreviewPvLogs();
 
+export function previewPaths(zh: boolean) {
+  return getPreviewHistory(zh).find(row => row.threadId === "t1")!.branches!;
+}
+
 export function getPreviewHistory(zh = isZh()): PreviewHistoryRow[] {
   const c = (usd: string) => (zh ? `¥ ${usd}` : `$ ${usd}`);
   return [
-    { id: "ph1", threadId: "t1", title: zh ? "跟踪上游 pi-web 更新到 omp-web" : "Track upstream pi-web updates to omp-web", project: "omp-web", branch: "main", time: "32m ago", model: "gemini-3.6-flash", status: "running", files: 4, cost: c("4.62"), forkedFrom: null, checkpoints: 12, pinned: true },
+    { id: "ph1", threadId: "t1", title: zh ? "跟踪上游 pi-web 更新到 omp-web" : "Track upstream pi-web updates to omp-web", project: "omp-web", branch: "main", time: "32m ago", model: "gemini-3.6-flash", status: "running", files: 4, cost: c("4.62"), forkedFrom: null, checkpoints: 12, pinned: true, branches: [
+      { branchId: "ph1-main", leafId: "preview-assistant-1", depth: 0, firstPrompt: zh ? "跟踪上游 pi-web 更新到 omp-web" : "Track upstream pi-web updates to omp-web", lastActiveAt: "2026-12-12T06:40:00Z", isActive: true },
+      { branchId: "ph1-tests", leafId: "ph1-tests", parentBranchId: "ph1-main", depth: 1, firstPrompt: zh ? "先跑一遍测试再合并 v0.8.1" : "Run the tests before merging v0.8.1", lastActiveAt: "2026-12-12T05:58:00Z", isActive: false },
+      { branchId: "ph1-first", leafId: "ph1-first", parentBranchId: "ph1-main", depth: 1, firstPrompt: zh ? "换个思路：只同步 package.json" : "Different idea: only sync package.json", lastActiveAt: "2026-12-11T22:15:00Z", isActive: false },
+    ] },
     { id: "ph2", threadId: "t7", title: zh ? "Mermaid 渲染优化与全屏缩放拖拽" : "Mermaid rendering optimization and fullscreen zoom & pan", project: "omp-web (feat/mermaid)", branch: "feat/mermaid-zoom", time: "18m ago", model: "gemini-3.6-flash", status: "running", files: 7, cost: c("2.31"), forkedFrom: zh ? "跟踪上游 pi-web 更新…" : "Track upstream pi-web updates…", checkpoints: 5, pinned: false },
     { id: "ph3", threadId: "t2", title: "Audit and fix OSS repository issues", project: "omp-web", branch: "main", time: "2h ago", model: "claude-sonnet-4.5", status: "completed", files: 9, cost: c("8.14"), forkedFrom: null, checkpoints: 3, pinned: false },
-    { id: "ph4", title: zh ? "选择 gemini3.6flash 随意发送消息后报错…" : "Error after selecting gemini3.6flash and sending a test message…", project: "omp-web", branch: "main", time: "4d ago", model: "gemini-3.6-flash", status: "failed", files: 0, cost: c("0.42"), forkedFrom: null, checkpoints: 0, pinned: false },
+    { id: "ph4", threadId: "t16", title: zh ? "选择 gemini3.6flash 随意发送消息后报错…" : "Error after selecting gemini3.6flash and sending a test message…", project: "omp-web", branch: "main", time: "4d ago", model: "gemini-3.6-flash", status: "failed", files: 0, cost: c("0.42"), forkedFrom: null, checkpoints: 0, pinned: false },
     { id: "ph5", threadId: "t4", title: zh ? "修复 Git Bash 路径未找到问题" : "Fix Git Bash path not found issue", project: "omp-web", branch: "main", time: "4d ago", model: "gpt-5.2-codex", status: "completed", files: 2, cost: c("1.08"), forkedFrom: null, checkpoints: 2, pinned: false },
+    ...getPreviewChatProject(zh).threads.map((thread): PreviewHistoryRow => ({
+      id: thread.id, threadId: thread.id, sessionKind: "chat", title: thread.title, project: zh ? "纯对话" : "Chat", branch: "",
+      time: thread.time, model: "gpt-5.2", status: "completed", files: 0, cost: c("0.02"), forkedFrom: null, checkpoints: 0, pinned: false,
+    })),
     { id: "ph6", threadId: "t5", title: zh ? "重构 session 存储层 (session)" : "Refactor session storage layer (session)", project: "omp-web", branch: "refactor/session-db", time: "6d ago", model: "claude-sonnet-4.5", status: "archived", files: 21, cost: c("22.90"), forkedFrom: null, checkpoints: 9, pinned: false },
     { id: "ph7", title: zh ? "对比 v0.8.0 → v0.8.1 变更清单" : "Compare v0.8.0 → v0.8.1 changelog", project: "pi-web (upstream)", branch: "v0.8.1", time: "7d ago", model: "gpt-5.2-codex", status: "archived", files: 3, cost: c("1.40"), forkedFrom: null, checkpoints: 4, pinned: false },
   ];
@@ -623,6 +742,7 @@ export const PREVIEW_HISTORY_THREADS: Readonly<Record<string, string>> = {
   ph1: "t1",
   ph2: "t7",
   ph3: "t2",
+  ph4: "t16",
   ph5: "t4",
   ph6: "t5",
   ph7: "t6",
@@ -686,11 +806,12 @@ export function getPreviewSideAgents(zh = isZh()): PreviewSideAgent[] {
 export const PREVIEW_SIDE_AGENTS: PreviewSideAgent[] = getPreviewSideAgents();
 
 export function findPreviewProject(id: string, zh = isZh()): PreviewProject | undefined {
+  if (id === CHAT_WORKSPACE_ID) return getPreviewChatProject(zh);
   return getPreviewProjects(zh).find((project) => project.id === id);
 }
 
 export function findPreviewThread(id: string, zh = isZh()): { project: PreviewProject; thread: PreviewThread } | undefined {
-  for (const project of getPreviewProjects(zh)) {
+  for (const project of [...getPreviewProjects(zh), getPreviewChatProject(zh)]) {
     const thread = project.threads.find((entry) => entry.id === id);
     if (thread) return { project, thread };
   }

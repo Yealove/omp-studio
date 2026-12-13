@@ -1,3 +1,4 @@
+import type { SessionRewindTargetOptions } from "./session-tree.js";
 import type { RuntimeViewOperation } from "./runtime-views.js";
 import type { ModelServicesOperation } from "./model-services.js";
 import type { SessionOwnerOperation } from "./session-owner";
@@ -7,8 +8,9 @@ import type { PredictionOperation } from "./prediction.js";
 import type { UpgradeOperation } from "./runtime-upgrade";
 import type { AgentOperation, JobOperation } from "./agents-jobs";
 import type { EvaluationOperation } from "./evaluation";
-import type { SessionTranscriptRead } from "./conversation";
-import type { CommandId, InteractionId } from "./ids";
+import type { RichTextPart, SessionTranscriptRead } from "./conversation";
+import type { CommandId, InteractionId, WorkspaceId } from "./ids";
+import type { SessionKind } from "./session-kind";
 import type { RemoteInteractionResponse } from "./interactions";
 import type { LoopCondition, SessionThinkingSelector } from "./state";
 import type {
@@ -34,11 +36,65 @@ export type CoreOperation =
   | StudioRuntimeSettingSetOperation
   | { kind: "runtime.shutdown"; drain: true };
 
+export type SessionForkMode = "head" | "before-user" | "after-entry";
+
+export interface SessionEditorImage {
+  readonly type: "image";
+  readonly mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml";
+  readonly data: string;
+}
+
+/** Receipt-only editor content; image bytes never enter the public transcript. */
+export interface SessionEditorRestore {
+  readonly editorText?: string;
+  readonly editorRichText?: readonly RichTextPart[];
+  readonly editorImages?: readonly SessionEditorImage[];
+}
+
+export interface SessionForkResult extends SessionEditorRestore {
+  readonly forked: true;
+  readonly sourceSessionId: string;
+  readonly newSessionId: string;
+  readonly mode: SessionForkMode;
+  readonly hasMessages: boolean;
+  readonly title?: string;
+  /** Persisted content retained by the clone, for local thumbnail migration. */
+  readonly keptItemIds?: readonly string[];
+}
+
+export interface SessionRewindExecuteInput extends SessionRewindTargetOptions {
+  readonly targetId: string;
+  readonly restoreFiles: boolean;
+  readonly selectedPaths?: readonly string[];
+  readonly previewToken?: string;
+  readonly allowStaleOverwrite?: boolean;
+}
+
+export interface SessionRewindUndoInput {
+  readonly rewindId: string;
+  readonly restoreFiles?: boolean;
+}
+
+export interface SessionRewindResult extends SessionEditorRestore {
+  readonly rewindId: string;
+  readonly previousLeafId: string | null;
+  readonly newLeafId: string | null;
+  readonly undone?: boolean;
+  readonly reopenAsk?: { readonly toolCallId: string; readonly html: string };
+  readonly fileRevert?: {
+    readonly restoredPaths: readonly string[];
+    readonly skippedPaths: readonly string[];
+  };
+}
+
 export type SessionOperation =
+  | { kind: "session.execute"; sessionId: string; language: "bash" | "python"; code: string; excludeFromContext: boolean }
   | { kind: "queue.enqueue"; text: string }
   | { kind: "session.clearContext" }
   | { kind: "session.drop" }
-  | { kind: "session.fork" }
+  | { kind: "session.fork"; mode?: SessionForkMode; targetId?: string; targetWorkspaceId?: WorkspaceId; targetSessionKind?: SessionKind; studioTargetCwd?: string }
+  | ({ kind: "session.rewind.execute" } & SessionRewindExecuteInput)
+  | ({ kind: "session.rewind.undo" } & SessionRewindUndoInput)
   | { kind: "session.handoff"; customInstructions?: string }
   /**
    * Switch the live session model — same semantics as `/model`, so it never
@@ -111,7 +167,7 @@ export type CompositeOperation =
   | { kind: "btw.ask"; question: string; images?: import("./runtime-upgrade.js").BtwImage[]; command?: { name: string; arguments: string } }
   | { kind: "btw.abort"; ephemeralId: string }
   | { kind: "btw.branch"; branchToken: string }
-  | { kind: "tan.start"; work: string }
+  | { kind: "tan.start"; work: string; name?: string }
   | { kind: "omfg.generate"; complaint: string }
   | { kind: "omfg.amend"; candidateId: string; feedback: string }
   | {

@@ -1,15 +1,32 @@
+import type { EvaluationOperation } from "./evaluation-protocol";
+import type {
+	SessionForkMode,
+	SessionRewindExecuteInput,
+	SessionRewindUndoInput,
+} from "./generated/contracts/commands";
+import { isEvaluationOperationKind, validateEvaluationOperation } from "./evaluation-validation";
+import { type PredictionOperation, validatePredictionQuery } from "./prediction-protocol";
 import { validateChromeRelayHostOperation } from "./chrome-relay-host-protocol";
 import { isArchiveQueryKind, validateArchiveQuery } from "./archive-protocol";
-import { isRuntimeViewKind, type RuntimeViewOperation } from "./runtime-views-protocol";
+import {
+	checkRewindOptions,
+	isRuntimeViewKind,
+	validateRuntimeViewOperation,
+	type RuntimeViewOperation,
+} from "./runtime-views-protocol";
 import { isSelectiveCommitKind, validateSelectiveCommitOperation } from "./commit-protocol";
 import { isModelServicesKind, type ModelServicesOperation } from "./model-services-protocol";
 import type { SessionOwnerOperation } from "./session-owner-protocol";
 import { isContextViewKind, type ContextViewOperation } from "./context-view-protocol";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { isWorkbenchOperationKind, validateWorkbenchOperation, type WorkbenchOperation } from "./workbench-protocol";
+import { checkRichText, type StudioRichTextPart } from "./secrets-protocol";
 import { isUpgradeOperationKind, validateUpgradeOperation, type UpgradeOperation } from "./runtime-upgrade-protocol";
 import * as crypto from "node:crypto";
+import { isAbsolute } from "node:path";
 export * from "./bridge-capabilities";
+import type { OperatorStateSnapshot } from "./generated/contracts/state";
+import type { GenerationSpeedTelemetry } from "./generated/contracts/telemetry";
 import {
 	CONVERSATION_LIMITS,
 	type ConversationRuntimeEvent,
@@ -73,9 +90,6 @@ export interface StudioHelloResponse {
 	challengeProof: string;
 }
 
-import type { EvaluationOperation } from "./evaluation-protocol";
-import { isEvaluationOperationKind, validateEvaluationOperation } from "./evaluation-validation";
-
 export type StudioOperation =
 	| SessionOwnerOperation
 	| ContextViewOperation
@@ -100,9 +114,18 @@ export type StudioOperation =
 	| { kind: "live.start"; deviceId?: string }
 	| { kind: "live.stop" }
 	| { kind: "queue.enqueue"; text: string }
+	| {
+			kind: "session.execute";
+			sessionId: string;
+			language: "bash" | "python";
+			code: string;
+			excludeFromContext: boolean;
+	  }
 	| { kind: "session.clearContext" }
 	| { kind: "session.drop" }
-	| { kind: "session.fork" }
+	| { kind: "session.fork"; mode?: SessionForkMode; targetId?: string; studioTargetCwd?: string }
+	| ({ kind: "session.rewind.execute" } & SessionRewindExecuteInput)
+	| ({ kind: "session.rewind.undo" } & SessionRewindUndoInput)
 	| { kind: "session.handoff"; customInstructions?: string }
 	| { kind: "session.fast.set"; enabled: boolean }
 	| { kind: "session.prewalk.arm"; target?: string }
@@ -163,7 +186,7 @@ export type StudioOperation =
 	| { kind: "btw.ask"; question: string; images?: ImageContent[]; command?: { name: string; arguments: string } }
 	| { kind: "btw.abort"; ephemeralId: string }
 	| { kind: "btw.branch"; branchToken: string }
-	| { kind: "tan.start"; work: string }
+	| { kind: "tan.start"; work: string; name?: string }
 	| { kind: "omfg.generate"; complaint: string }
 	| { kind: "omfg.amend"; candidateId: string; feedback: string }
 	| { kind: "omfg.commit"; candidateId: string; scope: "project" | "user"; overwrite: boolean }
@@ -187,6 +210,7 @@ export type StudioOperation =
 			expectedGeneration: number;
 			text: string;
 			mode: "prompt" | "steer" | "followUp";
+			richText?: readonly StudioRichTextPart[];
 			images?: unknown[];
 	  }
 	| { kind: "agent.kill"; agentId: string; expectedGeneration: number }
@@ -273,6 +297,7 @@ export type StudioRemoteInteractionRequest =
 	  }
 	| {
 			kind: "form";
+			declinable?: boolean;
 			interactionId: string;
 			commandId: string;
 			title: string;
@@ -311,6 +336,11 @@ export interface StudioInteractionResolvedEvent {
 	commandId: string;
 	leaseGeneration: number;
 	outcome: "submitted" | "cancelled" | "aborted" | "expired";
+	resolutionSource?: "extension";
+	toolCallId?: string;
+	parentToolCallId?: string;
+	toolName?: string;
+	approved?: boolean;
 }
 
 export interface StudioRequest {
@@ -327,6 +357,7 @@ export interface StudioProtocolError {
 		| "CAPABILITY_UNAVAILABLE"
 		| "RUNTIME_EPOCH_STALE"
 		| "STATE_VERSION_CONFLICT"
+		| "REWIND_CONFLICT"
 		| "CURSOR_STALE"
 		| "COMMAND_UNKNOWN"
 		| "COMMAND_BLOCKED"
@@ -369,6 +400,7 @@ export interface StudioEventEnvelope {
 		| { kind: "runtime.shutdownComplete" }
 		| StudioInteractionRequiredEvent
 		| StudioInteractionResolvedEvent
+		| { kind: "tan.changed"; sessionId?: string; tan: import("./generated/contracts/tan").TanSessionView }
 		| { kind: "btw.changed"; snapshot: StudioBtwSnapshot }
 		| { kind: "evaluation.changed"; id: string; revision: number }
 		| { kind: "session.telemetry.changed"; sessionId: string; telemetry: StudioSessionTelemetry }
@@ -376,6 +408,7 @@ export interface StudioEventEnvelope {
 }
 
 export interface StudioSessionTelemetry {
+	copilotCredits?: import("./generated/contracts/telemetry").SessionCopilotCredits;
 	offTranscript?: Array<{ kind: "title" | "jobCaption" | "judge" | "cacheWarming"; requests: number; tokens: number }>;
 	decisionModels?: Array<{ purpose: string; provider: string; model: string; requests: number; tokens: number }>;
 	treeCost?: number;
@@ -383,6 +416,7 @@ export interface StudioSessionTelemetry {
 	editRejections?: Record<string, number>;
 	advisorCost?: number;
 	generationTps?: number;
+	generationSpeed?: GenerationSpeedTelemetry;
 	requestedModel?: string;
 	servedModel?: string;
 	sessionId: string;
@@ -450,7 +484,10 @@ export interface StudioRuntimeIdentitySnapshot {
 	history: Array<StudioRuntimeIdentity | null>;
 }
 
-export interface StudioOperatorStateSnapshot {
+export interface StudioOperatorStateSnapshot extends Pick<
+	OperatorStateSnapshot,
+	"scheduledPromptsCount" | "nextScheduledAt" | "sessionCapabilities" | "requestStall"
+> {
 	continuationOf?: string;
 	resumedFromSessionId?: string;
 	runtimeId: string;
@@ -533,6 +570,8 @@ export interface StudioOperatorStateSnapshot {
 	 * error, and the record load recovery appends after a process exit.
 	 */
 	lastTurnOutcome?: "completed" | "interrupted";
+	/** True when the last turn on the active branch stopped due to an API/provider error. */
+	lastTurnError?: boolean;
 	/** omp builds that wrote this session, oldest first, ending with the running one. */
 	runtimeIdentity?: StudioRuntimeIdentitySnapshot;
 	telemetry?: StudioSessionTelemetry;
@@ -591,6 +630,10 @@ function nonEmptyString(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0;
 }
 
+function validAgentId(value: unknown): value is string {
+	return nonEmptyString(value) && value.length <= 512;
+}
+
 function assertJsonValue(value: unknown, seen = new Set<object>()): void {
 	if (value === null || typeof value === "string" || typeof value === "boolean") return;
 	if (typeof value === "number") {
@@ -641,7 +684,7 @@ export function parseStudioHelloRequest(value: unknown): StudioHelloRequest {
 export function parseStudioRequest(value: unknown): StudioRequest {
 	const input = record(value);
 	exactKeys(input, ["type", "requestId", "runtimeEpoch", "expectedStateVersion", "idempotencyKey", "operation"]);
-	const operation = record(input.operation);
+	let operation = record(input.operation);
 	if (
 		input.type !== "studio.request" ||
 		!nonEmptyString(input.requestId) ||
@@ -656,19 +699,47 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 	}
 	if (operation.kind === "session.owner.update") return input as unknown as StudioRequest;
 	if (isSelectiveCommitKind(operation.kind)) {
-		validateSelectiveCommitOperation(operation);
+		try {
+			validateSelectiveCommitOperation(operation);
+		} catch (error) {
+			throw new StudioFrameError(error instanceof Error ? error.message : "Invalid selective commit operation");
+		}
 		return input as unknown as StudioRequest;
 	}
 	if (isArchiveQueryKind(operation.kind)) {
-		validateArchiveQuery(operation);
+		try {
+			validateArchiveQuery(operation);
+		} catch (error) {
+			throw new StudioFrameError(error instanceof Error ? error.message : "Invalid Archive query");
+		}
 		return input as unknown as StudioRequest;
 	}
-	if (operation.kind === "browser.relayHost.status") validateChromeRelayHostOperation(operation);
-	if (isRuntimeViewKind(operation.kind)) return input as unknown as StudioRequest;
+	if (operation.kind === "browser.relayHost.status") {
+		try {
+			validateChromeRelayHostOperation(operation);
+		} catch (error) {
+			throw new StudioFrameError(error instanceof Error ? error.message : "Invalid Chrome relay host operation");
+		}
+	}
+	if (isRuntimeViewKind(operation.kind)) {
+		try {
+			validateRuntimeViewOperation(operation);
+		} catch (error) {
+			throw new StudioFrameError(error instanceof Error ? error.message : "Invalid Runtime view operation");
+		}
+		if (operation.kind !== "runtime.views.workbenchRead") return input as unknown as StudioRequest;
+		// Reuse exactly the same input checks as legacy commands, without dispatching a command.
+		operation = record(operation.read);
+		if (!nonEmptyString(operation.kind)) throw new StudioFrameError("Missing workbench read kind");
+	}
 	if (isModelServicesKind(operation.kind)) return input as unknown as StudioRequest;
 	if (isContextViewKind(operation.kind)) return input as unknown as StudioRequest;
 	if (isEvaluationOperationKind(operation.kind)) {
-		validateEvaluationOperation(operation);
+		try {
+			validateEvaluationOperation(operation);
+		} catch (error) {
+			throw new StudioFrameError(error instanceof Error ? error.message : "Invalid evaluation operation");
+		}
 		return input as unknown as StudioRequest;
 	}
 	if (typeof operation.kind === "string" && isWorkbenchOperationKind(operation.kind)) {
@@ -689,8 +760,12 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 	}
 	switch (operation.kind) {
 		case "prediction.query": {
-			const { kind, ...query } = operation;
-			validatePredictionQuery(query);
+			const { kind: _kind, ...query } = operation;
+			try {
+				validatePredictionQuery(query);
+			} catch (error) {
+				throw new StudioFrameError(error instanceof Error ? error.message : "Invalid prediction query");
+			}
 			break;
 		}
 		case "runtime.snapshot":
@@ -702,7 +777,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 		case "runtime.settings.get":
 			exactKeys(operation, ["kind", "keys", "checkHindsight"]);
 			if (operation.checkHindsight !== undefined && typeof operation.checkHindsight !== "boolean")
-				throw new Error("Invalid Hindsight check flag");
+				throw new StudioFrameError("Invalid Hindsight check flag");
 			if (operation.keys !== undefined) {
 				if (
 					!Array.isArray(operation.keys) ||
@@ -759,7 +834,6 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			break;
 		case "session.clearContext":
 		case "session.drop":
-		case "session.fork":
 		case "session.tree.get":
 		case "turn.retry":
 		case "core.continue":
@@ -901,9 +975,20 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			exactKeys(operation, ["kind", "branchToken"]);
 			if (!nonEmptyString(operation.branchToken)) throw new StudioFrameError("Invalid BTW branch token");
 			break;
+		case "session.execute":
+			if (
+				!nonEmptyString(operation.sessionId) ||
+				(operation.language !== "bash" && operation.language !== "python") ||
+				!nonEmptyString(operation.code) ||
+				typeof operation.excludeFromContext !== "boolean"
+			)
+				throw new StudioFrameError("Invalid session execution");
+			break;
 		case "tan.start":
-			exactKeys(operation, ["kind", "work"]);
+			exactKeys(operation, ["kind", "work", "name"]);
 			if (!nonEmptyString(operation.work)) throw new StudioFrameError("Invalid TAN work request");
+			if (operation.name !== undefined && (!nonEmptyString(operation.name) || operation.name.length > 256))
+				throw new StudioFrameError("Invalid TAN name");
 			break;
 		case "omfg.generate":
 			exactKeys(operation, ["kind", "complaint"]);
@@ -936,7 +1021,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			break;
 		case "agent.get":
 			exactKeys(operation, ["kind", "agentId"]);
-			if (!nonEmptyString(operation.agentId)) throw new StudioFrameError("Invalid agent id");
+			if (!validAgentId(operation.agentId)) throw new StudioFrameError("Invalid agent id");
 			break;
 		case "agent.spawn":
 			exactKeys(operation, [
@@ -954,8 +1039,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			if (
 				operation.model !== undefined &&
 				(!Array.isArray(operation.model) ||
-					operation.model.length === 0 ||
-					operation.model.length > 8 ||
+					operation.model.length !== 1 ||
 					operation.model.some(
 						value =>
 							typeof value !== "string" ||
@@ -967,16 +1051,38 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 				throw new StudioFrameError("Invalid per-spawn model chain");
 			if (
 				operation.solutionSpace !== undefined &&
-				(!nonEmptyString(operation.solutionSpace) || operation.solutionSpace.length > 65536)
+				(!nonEmptyString(operation.solutionSpace) ||
+					!operation.solutionSpace.trim() ||
+					operation.solutionSpace.length > 65536)
 			)
 				throw new StudioFrameError("Invalid solution space");
 			if (
 				!nonEmptyString(operation.definition) ||
-				(operation.assignment !== undefined && !nonEmptyString(operation.assignment))
+				!operation.definition.trim() ||
+				operation.definition.trim().length > 256 ||
+				(operation.assignment !== undefined &&
+					(!nonEmptyString(operation.assignment) || operation.assignment.length > 65536))
 			) {
 				throw new StudioFrameError("Invalid agent spawn request");
 			}
-			if (operation.context !== undefined && !nonEmptyString(operation.context)) {
+			if (
+				!!(typeof operation.assignment === "string" && operation.assignment.trim()) ===
+				(operation.steps !== undefined)
+			)
+				throw new StudioFrameError("Provide inline instructions or ordered steps");
+			if (
+				operation.steps !== undefined &&
+				(!Array.isArray(operation.steps) ||
+					operation.steps.length === 0 ||
+					operation.steps.some(step => typeof step !== "string" || !step.trim()) ||
+					operation.steps.reduce((size, step) => size + step.length, 0) > 65536)
+			) {
+				throw new StudioFrameError("Task steps must contain non-empty instructions within 64 KiB");
+			}
+			if (
+				operation.context !== undefined &&
+				(!nonEmptyString(operation.context) || !operation.context.trim() || operation.context.length > 65536)
+			) {
 				throw new StudioFrameError("Invalid agent context");
 			}
 			if (operation.async !== undefined && typeof operation.async !== "boolean") {
@@ -994,16 +1100,27 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 				throw new StudioFrameError("Invalid agent effort");
 			}
 			break;
-		case "agent.send":
-			exactKeys(operation, ["kind", "agentId", "expectedGeneration", "text", "mode", "images"]);
+		case "agent.send": {
+			exactKeys(operation, ["kind", "agentId", "expectedGeneration", "text", "mode", "richText", "images"]);
+			const hasRichText = Array.isArray(operation.richText) && operation.richText.length > 0;
 			if (
-				!nonEmptyString(operation.agentId) ||
+				!validAgentId(operation.agentId) ||
 				!Number.isSafeInteger(operation.expectedGeneration) ||
 				(operation.expectedGeneration as number) < 1 ||
-				!nonEmptyString(operation.text) ||
+				typeof operation.text !== "string" ||
+				(!hasRichText && !operation.text.trim()) ||
+				operation.text.trim().length > 65536 ||
 				!new Set(["prompt", "steer", "followUp"]).has(operation.mode as string)
 			) {
 				throw new StudioFrameError("Invalid agent message");
+			}
+			if (operation.richText !== undefined) {
+				if (!Array.isArray(operation.richText)) throw new StudioFrameError("Invalid agent rich text");
+				try {
+					checkRichText(operation.richText);
+				} catch {
+					throw new StudioFrameError("Invalid agent rich text");
+				}
 			}
 			if (operation.images !== undefined) {
 				if (
@@ -1014,12 +1131,13 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 				}
 			}
 			break;
+		}
 		case "agent.kill":
 		case "agent.revive":
 		case "agent.release":
 			exactKeys(operation, ["kind", "agentId", "expectedGeneration"]);
 			if (
-				!nonEmptyString(operation.agentId) ||
+				!validAgentId(operation.agentId) ||
 				!Number.isSafeInteger(operation.expectedGeneration) ||
 				(operation.expectedGeneration as number) < 1
 			) {
@@ -1028,7 +1146,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			break;
 		case "agent.transcript.read":
 			exactKeys(operation, ["kind", "agentId", "cursor", "limit"]);
-			if (!nonEmptyString(operation.agentId)) throw new StudioFrameError("Invalid agent id");
+			if (!validAgentId(operation.agentId)) throw new StudioFrameError("Invalid agent id");
 			if (operation.cursor !== undefined && !nonEmptyString(operation.cursor)) {
 				throw new StudioFrameError("Invalid transcript cursor");
 			}
@@ -1041,7 +1159,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			break;
 		case "agent.conversation.read":
 			exactKeys(operation, ["kind", "agentId", "cursor", "limit"]);
-			if (!nonEmptyString(operation.agentId)) throw new StudioFrameError("Invalid agent id");
+			if (!validAgentId(operation.agentId)) throw new StudioFrameError("Invalid agent id");
 			if (
 				operation.cursor !== undefined &&
 				(!nonEmptyString(operation.cursor) ||
@@ -1107,6 +1225,60 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			break;
 		case "job.subscribe":
 			exactKeys(operation, ["kind"]);
+			break;
+		case "session.fork":
+			exactKeys(operation, ["kind", "mode", "targetId", "studioTargetCwd"]);
+			if (
+				operation.studioTargetCwd !== undefined &&
+				(!nonEmptyString(operation.studioTargetCwd) ||
+					!isAbsolute(operation.studioTargetCwd) ||
+					operation.studioTargetCwd.includes("\0"))
+			) {
+				throw new StudioFrameError("Invalid fork workspace path");
+			}
+			if (operation.mode !== undefined && !["head", "before-user", "after-entry"].includes(String(operation.mode)))
+				throw new StudioFrameError("Invalid fork mode");
+			if (operation.targetId !== undefined && !nonEmptyString(operation.targetId))
+				throw new StudioFrameError("Invalid fork target");
+			if (operation.mode !== undefined && operation.mode !== "head" && !nonEmptyString(operation.targetId))
+				throw new StudioFrameError("Fork target is required");
+			break;
+		case "session.rewind.execute":
+			checkRewindOptions(operation);
+			exactKeys(operation, [
+				"kind",
+				"targetId",
+				"restoreFiles",
+				"selectedPaths",
+				"previewToken",
+				"allowStaleOverwrite",
+				"granularity",
+				"blockIndex",
+				"toolCallId",
+				"stopInFlight",
+				"summarizeBranch",
+				"summaryInstructions",
+				"reopenAsk",
+			]);
+			if (!nonEmptyString(operation.targetId) || typeof operation.restoreFiles !== "boolean")
+				throw new StudioFrameError("Invalid rewind request");
+			if (
+				operation.selectedPaths !== undefined &&
+				(!Array.isArray(operation.selectedPaths) || !operation.selectedPaths.every(nonEmptyString))
+			)
+				throw new StudioFrameError("Invalid rewind paths");
+			if (operation.previewToken !== undefined && !nonEmptyString(operation.previewToken))
+				throw new StudioFrameError("Invalid rewind preview token");
+			if (operation.allowStaleOverwrite !== undefined && typeof operation.allowStaleOverwrite !== "boolean")
+				throw new StudioFrameError("Invalid rewind overwrite option");
+			break;
+		case "session.rewind.undo":
+			exactKeys(operation, ["kind", "rewindId", "restoreFiles"]);
+			if (
+				!nonEmptyString(operation.rewindId) ||
+				(operation.restoreFiles !== undefined && typeof operation.restoreFiles !== "boolean")
+			)
+				throw new StudioFrameError("Invalid rewind undo request");
 			break;
 		case "session.tree.navigate":
 			exactKeys(operation, [
@@ -1351,4 +1523,3 @@ export class StudioFrameDecoder {
 		throw new StudioFrameError(message);
 	}
 }
-import { type PredictionOperation, validatePredictionQuery } from "./prediction-protocol";

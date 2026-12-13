@@ -1,38 +1,12 @@
-import type { ComputerScreenshot } from "../tools/computer/protocol";
-import type { ComputerFocusReturn } from "./computer-workspace-protocol";
+import {
+	type ComputerLifecycleEvent,
+	type ComputerObservationPort,
+	type ComputerRunPermit,
+	registerComputerObservationPort,
+} from "../tools/computer/protocol";
 
-/** Host-owned policy and telemetry. Absent outside Studio; never parses tool source or input. */
-export interface ComputerRunIdentity {
-	runId: string;
-	sessionId: string;
-	toolCallId?: string;
-	invocationId?: string;
-}
-export type ComputerLifecycleEvent =
-	| { kind: "run"; identity: ComputerRunIdentity; phase: "running" | "completed" | "failed" | "cancelled"; at: number }
-	| {
-			kind: "action";
-			identity: ComputerRunIdentity;
-			actionId: string;
-			method: string;
-			target?: string;
-			mode: "read" | "background" | "takeover" | "unknown";
-			phase: "running" | "completed" | "failed" | "cancelled";
-			unconfirmed?: string;
-			focusReturn?: ComputerFocusReturn;
-			at: number;
-	  }
-	| { kind: "frame"; identity: ComputerRunIdentity; screenshot: ComputerScreenshot; actionId?: string; at: number }
-	| {
-			kind: "control";
-			identity: ComputerRunIdentity;
-			foreground: "none" | "requested" | "held" | "unknown";
-			at: number;
-	  };
-export interface ComputerRunPermit {
-	signal: AbortSignal;
-	revision: number;
-}
+export type { ComputerLifecycleEvent, ComputerRunIdentity, ComputerRunPermit } from "../tools/computer/protocol";
+
 export interface ComputerScopeHook {
 	owns(sessionId: string, ownerId?: string): boolean;
 	authorize(sessionId: string, ownerId?: string): ComputerRunPermit | Promise<ComputerRunPermit>;
@@ -96,3 +70,12 @@ export function computerToolResultDelivered(sessionId: string, toolCallId: strin
 	}
 	for (const scope of scopes) if (scope.owns(sessionId)) scope.deliver?.(sessionId, toolCallId, result);
 }
+
+export const studioComputerObservationPort: ComputerObservationPort = {
+	has: hasComputerScope,
+	permits: computerRunPermits,
+	event: emitComputerLifecycle,
+	consumeIntent: computerUserMessageStarted,
+	deliver: computerToolResultDelivered,
+};
+registerComputerObservationPort(studioComputerObservationPort);

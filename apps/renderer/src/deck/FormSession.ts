@@ -1,17 +1,16 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientInteraction } from "@omp-studio/client-contract";
 import type {
   AskImage, FormAnswerData, FormAnswerValue, FormChoiceField, FormOptionNote, FormSubmitValue,
-  InteractionForm, InteractionFormField,
+  InteractionForm, InteractionFormField, FormDismissValue,
 } from "@omp-studio/studio-protocol";
 import { choiceValue, fieldError, textValue } from "@oh-my-pi/pi-tui/html-form/data";
 import { spansText } from "@oh-my-pi/pi-tui/html-form/model";
-import { isZh, pickLocale, useI18n } from "../i18n";
 import { formPages } from "./formPages";
 
 export type FormInteraction = Extract<ClientInteraction, { kind: "form" }>;
 export type ReadInteractionForm = (interaction: FormInteraction, signal: AbortSignal) => Promise<InteractionForm>;
-export type FormResponder = (decision: "submit" | "cancel", value?: FormSubmitValue) => void | Promise<boolean>;
+export type FormResponder = (decision: "submit" | "cancel", value?: FormSubmitValue | FormDismissValue) => void | Promise<boolean>;
 
 export interface FormFieldDraft {
   readonly text: string;
@@ -22,6 +21,7 @@ export interface FormFieldDraft {
   readonly noteImages: Readonly<Record<number, AskImage[]>>;
   readonly noteOpen: Readonly<Record<number, boolean>>;
   readonly error?: string | undefined;
+  readonly verdict?: boolean | "skip";
 }
 
 export interface FormViewState {
@@ -38,7 +38,7 @@ export interface FormMetaState {
   readonly total: number;
   readonly remaining?: number | undefined;
   readonly timedOut?: boolean | undefined;
-  readonly error?: string | undefined;
+  readonly error?: string | { readonly code: "formSession.loadFailed" | "formSession.readUnavailable" | "formSession.submitRejected" | "formSession.submitFailed" } | undefined;
 }
 
 type Listener = () => void;
@@ -62,7 +62,7 @@ export class FormSession {
   #loading: Promise<void> | undefined;
   #reader: ReadInteractionForm | undefined;
   #readAbort = new AbortController();
-  #pendingTimeout: FormSubmitValue | undefined;
+  #pendingTimeout: FormSubmitValue | FormDismissValue | undefined;
   #timeoutAttempted = false;
   #countdownStarted = false;
 
@@ -70,6 +70,8 @@ export class FormSession {
     this.interaction = interaction;
     this.#meta = { phase: "loading", filled: 0, total: interaction.fieldCount };
   }
+
+  get declinable(): boolean { return this.interaction.declinable === true || this.form?.declinable === true; }
 
   getView = (): FormViewState => this.#view;
   getMeta = (): FormMetaState => this.#meta;
@@ -84,11 +86,15 @@ export class FormSession {
   }
 
   /** An identical metadata refresh or a Deck remount does not read or initialize the form again. */
-  load(readForm: ReadInteractionForm): Promise<void> {
+  load(readForm: ReadInteractionForm | undefined): Promise<void> {
     if (this.#meta.phase === "closed") return Promise.resolve();
     this.#reader = readForm;
     if (this.form) return Promise.resolve();
     if (this.#loading) return this.#loading;
+    if (!readForm) {
+      this.#setMeta({ error: { code: "formSession.readUnavailable" } });
+      return Promise.resolve();
+    }
     this.#setMeta({ phase: "loading", error: undefined });
     this.#loading = Promise.resolve().then(() => this.#meta.phase === "closed" ? undefined : readForm(this.interaction, this.#readAbort.signal)).then(form => {
       if (this.#meta.phase === "closed" || !form) return;
@@ -103,13 +109,15 @@ export class FormSession {
         }
         this.#drafts.set(field.id, { ...EMPTY_DRAFT, text: field.kind === "text" ? field.value : "", checked });
       }
-      this.#setMeta({ phase: "open", total: form.fields.length, filled: this.#filled() });
+      const cards = form.cards ?? [];
+      for (const { id } of cards) this.#drafts.set(id, EMPTY_DRAFT);
+      this.#setMeta({ phase: "open", total: form.fields.length + cards.length, filled: this.#filled() });
       this.#setView({ ...this.#view });
       this.#startCountdown();
     }).catch(error => {
       if (this.#meta.phase !== "closed") {
         this.#loading = undefined;
-        this.#setMeta({ error: error instanceof Error ? error.message : pickLocale("表单读取失败，请重试。", "Failed to load form. Please try again.") });
+        this.#setMeta({ error: error instanceof Error ? error.message : { code: "formSession.loadFailed" } });
       }
     });
     return this.#loading;
@@ -140,6 +148,7 @@ export class FormSession {
   }
 
   setText(id: string, text: string): void { this.#edit(id, { text }); }
+  setVerdict(id: string, verdict: boolean | "skip"): void { this.#edit(id, { verdict }); }
   choose(id: string, index: number): void {
     const field = this.#fields.get(id);
     if (field?.kind !== "choice" || !field.options[index] || field.options[index].disabled) return;
@@ -194,6 +203,17 @@ export class FormSession {
         notes.push({ name: field.name, question: field.question, option: spansText(option.label).replace(/\s+/g, " ").trim() || option.value, value: option.value, text, ...(images.length ? { images } : {}) });
       });
     }
+    for (const { id, name, question, yes, no } of this.form?.cards ?? []) {
+      if (!name) continue;
+      const { verdict, text } = this.getDraft(id);
+      if (typeof verdict === "boolean") {
+        Object.defineProperty(data, name, { value: verdict, enumerable: true, configurable: true, writable: true });
+      }
+      if (text.trim()) notes.push({
+        name, question, text: text.trim(),
+        ...(typeof verdict === "boolean" ? { option: verdict ? yes : no, value: verdict } : { option: "Skip" }),
+      });
+    }
     return { data, ...(notes.length ? { notes } : {}), ...(timedOut ? { timedOut: true } : {}) };
   }
 
@@ -210,6 +230,7 @@ export class FormSession {
 
   async submit(timedOut = this.#meta.timedOut === true): Promise<boolean> {
     if (this.#meta.phase !== "open" || !this.form) return false;
+    if (timedOut && this.declinable) return this.cancel();
     const surface = this.#responseSurface();
     if (!surface) return false;
     if (!timedOut) {
@@ -224,11 +245,15 @@ export class FormSession {
     this.#pendingTimeout = undefined;
     return this.#respond(surface, "submit", this.payload(timedOut));
   }
-  async cancel(): Promise<boolean> {
+  async decline(): Promise<boolean> {
+    if (!this.declinable) return false;
+    return this.cancel("decline");
+  }
+  async cancel(action: FormDismissValue["action"] = "cancel"): Promise<boolean> {
     const surface = this.#responseSurface();
     if (!surface || this.#meta.phase === "submitting" || this.#meta.phase === "closed") return false;
     this.#pendingTimeout = undefined;
-    return this.#respond(surface, "cancel");
+    return this.#respond(surface, "cancel", this.declinable ? { action } : undefined);
   }
 
   /** Terminal/lease fencing stops the only timer and rejects late reads or receipts. */
@@ -246,7 +271,7 @@ export class FormSession {
 
   #releaseDrafts(): void { this.form = undefined; this.#drafts.clear(); this.#fields.clear(); }
   #edit(id: string, patch: Partial<FormFieldDraft>): void {
-    if (this.#meta.phase !== "open" || !this.#fields.has(id)) return;
+    if (this.#meta.phase !== "open" || !this.#drafts.has(id)) return;
     this.touch(); this.#patch(id, { ...patch, error: undefined });
     this.#setMeta({ filled: this.#filled(), error: undefined, timedOut: undefined });
   }
@@ -255,7 +280,8 @@ export class FormSession {
     for (const listener of this.#fieldListeners.get(id) ?? []) listener();
   }
   #filled(): number {
-    return [...this.#fields.values()].filter(field => this.isFieldFilled(field.id)).length;
+    return [...this.#fields.values()].filter(field => this.isFieldFilled(field.id)).length
+      + (this.form?.cards?.filter(card => this.getDraft(card.id).verdict !== undefined).length ?? 0);
   }
   /** Whether a field currently holds an answer; drives the filled count and section progress. */
   isFieldFilled(id: string): boolean {
@@ -274,14 +300,17 @@ export class FormSession {
     const surfaces = [...this.#surfaces.values()].reverse();
     return surfaces.find(surface => surface.active && !surface.disabled) ?? surfaces.find(surface => !surface.disabled);
   }
-  async #respond(surface: Surface, decision: "submit" | "cancel", value?: FormSubmitValue): Promise<boolean> {
+  async #respond(surface: Surface, decision: "submit" | "cancel", value?: FormSubmitValue | FormDismissValue): Promise<boolean> {
     this.#stopCountdown(); this.#setMeta({ phase: "submitting", error: undefined, remaining: undefined });
     try {
       const ok = await surface.respond(decision, value);
-      if (ok === false) throw new Error(pickLocale("提交失败，表单与已填写内容已保留。请重试。", "Submission failed; the form and your entries were preserved. Please try again."));
+      if (ok === false) {
+        if (this.#meta.phase !== "closed") this.#setMeta({ phase: "open", error: { code: "formSession.submitRejected" } });
+        return false;
+      }
       this.close(); return true;
     } catch (error) {
-      if (this.#meta.phase !== "closed") this.#setMeta({ phase: "open", error: error instanceof Error ? error.message : pickLocale("提交失败，请重试。", "Submission failed. Please try again.") });
+      if (this.#meta.phase !== "closed") this.#setMeta({ phase: "open", error: error instanceof Error ? error.message : { code: "formSession.submitFailed" } });
       return false;
     }
   }
@@ -295,7 +324,7 @@ export class FormSession {
       const left = this.#deadline - Date.now();
       if (left <= 0) {
         this.#stopCountdown();
-        this.#pendingTimeout = this.payload(true);
+        this.#pendingTimeout = this.declinable ? { action: "cancel", timedOut: true } : this.payload(true);
         this.#setMeta({ remaining: 0, timedOut: true });
         this.#flushTimeout();
       } else this.#setMeta({ remaining: Math.ceil(left / 1000) });
@@ -307,7 +336,7 @@ export class FormSession {
     if (!value || !surface || this.#timeoutAttempted || this.#meta.phase !== "open") return;
     this.#timeoutAttempted = true;
     this.#pendingTimeout = undefined;
-    void this.#respond(surface, "submit", value);
+    void this.#respond(surface, this.declinable ? "cancel" : "submit", value);
   }
   #stopCountdown(): void { if (this.#tick !== undefined) window.clearInterval(this.#tick); this.#tick = undefined; }
 }
@@ -317,7 +346,8 @@ const liveSessions = new Map<string, FormSession>();
 const interactionKey = (interaction: Pick<FormInteraction, "sessionId" | "interactionId" | "leaseGeneration">) => `${interaction.sessionId}:${interaction.interactionId}:${interaction.leaseGeneration}`;
 
 export function partialFormResponse(interaction: FormInteraction): FormSubmitValue | undefined {
-  return liveSessions.get(interactionKey(interaction))?.payload();
+  const session = liveSessions.get(interactionKey(interaction));
+  return interaction.declinable || session?.declinable ? undefined : session?.payload();
 }
 
 export function closeFormSession(interaction: Pick<FormInteraction, "sessionId" | "interactionId" | "leaseGeneration">): void {
@@ -335,27 +365,29 @@ export function useFormInteractionLifecycle(interaction: ClientInteraction | nul
 }
 
 export function useFormSession(interaction: FormInteraction, readForm: ReadInteractionForm | undefined): FormSession {
-  const { resolvedLanguage } = useI18n();
-  const zhRef = useRef(resolvedLanguage === "zh");
-  zhRef.current = resolvedLanguage === "zh";
   const key = interactionKey(interaction);
-  const session = useMemo(() => {
+  const candidate = useMemo(() => liveSessions.get(key) ?? new FormSession(interaction), [key]);
+  const [registered, setRegistered] = useState<FormSession>();
+  const session = registered && interactionKey(registered.interaction) === key ? registered : candidate;
+  useEffect(() => {
     const existing = liveSessions.get(key);
-    if (existing) return existing;
-    for (const [previousKey, previous] of liveSessions) {
-      if (previous.interaction.sessionId === interaction.sessionId) { previous.close(); liveSessions.delete(previousKey); }
+    if (existing && existing !== session) {
+      setRegistered(existing);
+      return;
     }
-    const created = new FormSession(interaction);
-    liveSessions.set(key, created);
+    for (const [previousKey, previous] of liveSessions) {
+      if (previousKey !== key && previous.interaction.sessionId === session.interaction.sessionId) {
+        previous.close();
+        liveSessions.delete(previousKey);
+      }
+    }
+    liveSessions.set(key, session);
     // Only terminal, already scrubbed identities are expendable; active drafts are never evicted.
     if (liveSessions.size > 64) for (const [oldKey, old] of liveSessions) {
       if (old.getMeta().phase === "closed" && !old.form) liveSessions.delete(oldKey);
       if (liveSessions.size <= 64) break;
     }
-    return created;
-  }, [key]);
-  useEffect(() => {
-    void session.load(readForm ?? (() => Promise.reject(new Error(zhRef.current ? "当前连接没有表单正文读取能力；请恢复连接或取消提问。" : "Current connection cannot read form contents; reconnect or cancel."))));
-  }, [session, readForm]);
+    void session.load(readForm);
+  }, [key, session, readForm]);
   return session;
 }

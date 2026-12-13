@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StudioClient } from "@omp-studio/client-contract";
-import type { Generation } from "@omp-studio/studio-protocol";
+import type { AgentCommandInvokeResult, Generation } from "@omp-studio/studio-protocol";
 import {
   canFlushQueuedMessage,
   composerFollowUpEnabled,
@@ -15,13 +15,17 @@ import {
   switchQueueEdit,
   type QueueEditState,
 } from "../composer/queueEdit";
+import { composerDocToRichText } from "../composer/richTextAdapter";
+import type { RichTextPart } from "@omp-studio/studio-protocol";
 import { snapshotIsEmpty } from "../composer/serialize";
 import { emptySnapshot, type ComposerSnapshot, type PromptImage } from "../composer/types";
 import type { ChipComposerHandle } from "../composer/ChipComposer";
 import type { QueuedMessage } from "../MessageQueueBar";
 import { hostErrorMessage, waitReceipt } from "../hostError";
 import { useI18n } from "../i18n";
-import { subagentComposerText, type SubagentComposerAgent } from "./subagentComposerGate";
+import { subagentComposerText, subagentSlashCatalog, subagentSlashCommands, type SubagentComposerAgent } from "./subagentComposerGate";
+import { lookupSlashCommand, type StudioSlashCommand } from "../composer/commands";
+import { snapshotFromText } from "../composer/serialize";
 import { createSubagentViewState, useSubagentViewField, type SubagentViewState } from "./subagentViewState";
 
 export type SubagentComposerClient = Pick<StudioClient, "command" | "subscribe">;
@@ -31,6 +35,7 @@ function queueEntryOf(payload: ComposerSnapshot, id: number, sessionId: string):
     id,
     text: payload.text,
     doc: payload.doc,
+    richText: payload.richText ?? composerDocToRichText(payload.doc),
     sessionId,
     ...(payload.images.length > 0 ? { images: payload.images } : {}),
   };
@@ -39,6 +44,7 @@ function queueEntryOf(payload: ComposerSnapshot, id: number, sessionId: string):
 export function useSubagentComposer(input: {
   readonly enabled: boolean;
   readonly preview?: boolean;
+  readonly supportsRichText?: boolean;
   readonly running: boolean;
   readonly pendingInteraction?: boolean;
   readonly client: SubagentComposerClient | null;
@@ -46,9 +52,7 @@ export function useSubagentComposer(input: {
   readonly sessionId: string | undefined;
   readonly viewState?: SubagentViewState;
 }) {
-  const { resolvedLanguage } = useI18n();
-  const zhRef = useRef(resolvedLanguage === "zh");
-  zhRef.current = resolvedLanguage === "zh";
+  const { t, resolvedLanguage } = useI18n();
   const composerRef = useRef<ChipComposerHandle | null>(null);
   const [localState] = useState(createSubagentViewState);
   const viewState = input.viewState ?? localState;
@@ -71,13 +75,14 @@ export function useSubagentComposer(input: {
   const pendingInteraction = input.pendingInteraction === true;
   const channelReady = input.enabled && input.agent !== undefined && !sending && (preview || input.client !== null);
   const textReady = !snapshotIsEmpty(draft);
-  const promptEnabled = composerPromptEnabled({
+  const commandDraft = subagentComposerText(draft).kind === "command";
+  const promptEnabled = commandDraft ? channelReady && textReady : composerPromptEnabled({
     textReady,
     running: input.running,
     pendingInteraction,
     promptChannelReady: channelReady,
   });
-  const queueEnabled = composerQueueEnabled({
+  const queueEnabled = !commandDraft && composerQueueEnabled({
     textReady,
     running: input.running,
     promptChannelReady: channelReady,
@@ -96,6 +101,7 @@ export function useSubagentComposer(input: {
     mode: "prompt" | "steer" | "followUp",
     text: string,
     images?: readonly PromptImage[],
+    richText?: readonly RichTextPart[],
   ): Promise<boolean> => {
     if (!input.enabled || sendingRef.current) return false;
     if (input.preview === true) return true;
@@ -111,75 +117,95 @@ export function useSubagentComposer(input: {
         expectedGeneration: agent.generation as Generation,
         text,
         mode,
+        ...(input.supportsRichText && richText?.some(part => typeof part !== "string") ? { richText } : {}),
         ...(images !== undefined && images.length > 0 ? { images: [...images] } : {}),
       });
       await waitReceipt(client as StudioClient, handle.requestId);
       return true;
     } catch (cause) {
-      setError(hostErrorMessage(cause, zhRef.current ? "发送给子 Agent 失败" : "Failed to send to subagent"));
+      setError({ kind: "sendFailed", detail: hostErrorMessage(cause, "") });
       return false;
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [input.agent, input.client, input.preview, input.enabled, setError]);
+  }, [input.agent, input.client, input.preview, input.enabled, input.supportsRichText, setError]);
+
+  const invokeCommand = useCallback(async (name: string, args: string): Promise<boolean> => {
+    if (!input.enabled || sendingRef.current) return false;
+    const command = lookupSlashCommand(name, subagentSlashCatalog(resolvedLanguage === "zh", input.agent), resolvedLanguage === "zh")?.name ?? name;
+    const commands = subagentSlashCommands(input.agent);
+    if (!commands.includes(command)) {
+      setError({ kind: "slashUnavailable", commands });
+      return false;
+    }
+    if (input.preview) { setError(undefined); return true; }
+    const { client, agent } = input;
+    if (!client || agent?.generation === undefined) return false;
+    sendingRef.current = true;
+    setSending(true);
+    setError(undefined);
+    try {
+      const handle = await client.command("agent.command.invoke", {
+        agentId: agent.agentId, expectedGeneration: agent.generation as Generation, command,
+        ...(args ? { args } : {}),
+      });
+      const { result } = await waitReceipt<{ result: AgentCommandInvokeResult }>(client, handle.requestId);
+      if (!result.ok) {
+        setError({ kind: "sendFailed", detail: result.message ?? result.output ?? "" });
+        return false;
+      }
+      return true;
+    } catch (cause) {
+      setError({ kind: "sendFailed", detail: hostErrorMessage(cause, "") });
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [input.agent, input.client, input.enabled, input.preview, resolvedLanguage, setError]);
 
   const sendSnapshot = useCallback(async (payload: ComposerSnapshot, mode: "prompt" | "steer" | "followUp"): Promise<boolean> => {
     const parsed = subagentComposerText(payload);
     if (parsed.kind === "empty") return false;
-    return deliver(mode, parsed.text, parsed.images);
-  }, [deliver]);
+    if (parsed.kind === "command") return invokeCommand(parsed.command, parsed.args);
+    return deliver(mode, parsed.text, parsed.images, payload.richText ?? composerDocToRichText(payload.doc));
+  }, [deliver, invokeCommand]);
 
   const clearDraft = () => {
     composerRef.current?.clear();
     setDraft(emptySnapshot());
   };
 
-  const submitPrompt = () => {
-    if (queueEdit !== undefined) {
-      const result = commitQueueEdit({ queue: queued, editing: queueEdit, composer: takeSnapshot() });
-      setQueued([...result.queue]);
-      setQueueEdit(undefined);
-      composerRef.current?.setSnapshot(result.composer);
-      setDraft(result.composer);
-      return;
-    }
-    if (!promptEnabled || sendingRef.current) return;
+  const commitEditing = () => {
+    const editing = viewState.queueEdit;
+    if (!editing) return false;
+    applyQueueEdit(commitQueueEdit({ queue: viewState.queued, editing, composer: takeSnapshot() }));
+    return true;
+  };
+
+  const submitNow = (mode: "prompt" | "followUp") => {
+    if (commitEditing() || sendingRef.current || !(mode === "prompt" ? promptEnabled : followUpEnabled)) return;
     const payload = takeSnapshot();
-    const revAtSend = editRevisionRef.current;
-    void sendSnapshot(payload, "prompt").then((ok) => {
-      if (ok && editRevisionRef.current === revAtSend && takeSnapshot().text === payload.text) clearDraft();
+    if (snapshotIsEmpty(payload)) return;
+    const revision = editRevisionRef.current;
+    void sendSnapshot(payload, mode).then(ok => {
+      if (ok && editRevisionRef.current === revision && takeSnapshot().text === payload.text) clearDraft();
     });
   };
 
-  const submitFollowUp = () => {
-    if (queueEdit !== undefined) {
-      const result = commitQueueEdit({ queue: queued, editing: queueEdit, composer: takeSnapshot() });
-      setQueued([...result.queue]);
-      setQueueEdit(undefined);
-      composerRef.current?.setSnapshot(result.composer);
-      setDraft(result.composer);
+  const enqueueNow = () => {
+    if (commitEditing()) return;
+    const payload = takeSnapshot();
+    const parsed = subagentComposerText(payload);
+    if (snapshotIsEmpty(payload) || parsed.kind === "empty") return;
+    if (parsed.kind === "command") {
+      const revision = editRevisionRef.current;
+      void sendSnapshot(payload, "prompt").then(ok => {
+        if (ok && editRevisionRef.current === revision) clearDraft();
+      });
       return;
     }
-    if (!followUpEnabled || sendingRef.current) return;
-    const payload = takeSnapshot();
-    const revAtSend = editRevisionRef.current;
-    void sendSnapshot(payload, "followUp").then((ok) => {
-      if (ok && editRevisionRef.current === revAtSend && takeSnapshot().text === payload.text) clearDraft();
-    });
-  };
-
-  const enqueueDraft = () => {
-    if (queueEdit !== undefined) {
-      const result = commitQueueEdit({ queue: queued, editing: queueEdit, composer: takeSnapshot() });
-      setQueued([...result.queue]);
-      setQueueEdit(undefined);
-      composerRef.current?.setSnapshot(result.composer);
-      setDraft(result.composer);
-      return;
-    }
-    const payload = takeSnapshot();
-    if (snapshotIsEmpty(payload) || subagentComposerText(payload).kind === "empty") return;
     if (!channelReady || !input.running || queueKey === undefined) return;
     viewState.nextQueueId += 1;
     setQueued((queue) => [...queue, { ...queueEntryOf(payload, viewState.nextQueueId, queueKey),
@@ -187,6 +213,32 @@ export function useSubagentComposer(input: {
     clearDraft();
     setError(undefined);
   };
+
+  const draftActionRef = useRef({
+    submitNow, enqueueNow, viewState, sessionId: input.sessionId, generation: input.agent?.generation, client: input.client, preview,
+  });
+  draftActionRef.current = {
+    submitNow, enqueueNow, viewState, sessionId: input.sessionId, generation: input.agent?.generation, client: input.client, preview,
+  };
+
+  const whenDraftReady = (apply: (latest: typeof draftActionRef.current) => void): void => {
+    const pending = composerRef.current?.waitForAttachments?.();
+    if (!pending) { apply(draftActionRef.current); return; }
+    const editing = viewState.queueEdit;
+    const before = draftActionRef.current;
+    void pending.then(ready => {
+      if (!ready) return;
+      const latest = draftActionRef.current;
+      if (composerRef.current === null || viewState.queueEdit !== editing || latest.viewState !== before.viewState ||
+        latest.sessionId !== before.sessionId || latest.generation !== before.generation ||
+        latest.client !== before.client || latest.preview !== before.preview) return;
+      apply(latest);
+    });
+  };
+
+  const submitPrompt = () => whenDraftReady(latest => latest.submitNow("prompt"));
+  const submitFollowUp = () => whenDraftReady(latest => latest.submitNow("followUp"));
+  const enqueueDraft = () => whenDraftReady(latest => latest.enqueueNow());
 
   const applyQueueEdit = (result: { queue: readonly QueuedMessage[]; editing: QueueEditState | undefined; composer: ComposerSnapshot }) => {
     setQueued([...result.queue]);
@@ -222,15 +274,19 @@ export function useSubagentComposer(input: {
     setQueued((queue) => queue.filter((item) => item.id !== entry.id));
   };
 
-  const sendQueuedNow = (entry: QueuedMessage) => {
+  const dispatchQueuedNow = (entry: QueuedMessage) => {
+    if (sendingRef.current || !(input.running ? steerEnabled : channelReady)) return;
     let target = entry;
-    if (queueEdit?.entryId === entry.id) {
-      const result = commitQueueEdit({ queue: queued, editing: queueEdit, composer: takeSnapshot() });
+    const editing = viewState.queueEdit;
+    if (editing?.entryId === entry.id) {
+      if (!viewState.queued.some(item => item.id === entry.id)) return;
+      const result = commitQueueEdit({ queue: viewState.queued, editing, composer: takeSnapshot() });
       applyQueueEdit(result);
       const updated = result.queue.find((item) => item.id === entry.id);
       if (updated === undefined) return;
       target = updated;
     }
+    if (!viewState.queued.some(item => item.id === target.id)) return;
     if (sending) return;
     const mode = input.running ? "steer" : "prompt";
     if (input.running && !steerEnabled) return;
@@ -239,6 +295,20 @@ export function useSubagentComposer(input: {
     void sendSnapshot(snapshotOfQueued(target), mode).then((ok) => {
       if (!ok) setQueued((queue) => [{ ...target }, ...queue]);
     });
+  };
+
+  const queuedDispatchRef = useRef({ dispatch: dispatchQueuedNow, viewState, sessionId: input.sessionId, generation: input.agent?.generation, client: input.client, preview });
+  queuedDispatchRef.current = { dispatch: dispatchQueuedNow, viewState, sessionId: input.sessionId, generation: input.agent?.generation, client: input.client, preview };
+  const sendQueuedNow = async (entry: QueuedMessage) => {
+    const editing = viewState.queueEdit;
+    const before = queuedDispatchRef.current;
+    if (editing?.entryId === entry.id) {
+      if (await composerRef.current?.waitForAttachments?.() === false) return;
+      const current = queuedDispatchRef.current;
+      if (composerRef.current === null || viewState.queueEdit !== editing || current.viewState !== viewState || current.sessionId !== before.sessionId ||
+        current.generation !== before.generation || current.client !== before.client || current.preview !== before.preview) return;
+    }
+    queuedDispatchRef.current.dispatch(entry);
   };
 
   // Restore only when the editor mounts or switches viewState, never overwrite active IME typing on status updates.
@@ -277,9 +347,22 @@ export function useSubagentComposer(input: {
     });
   }, [channelReady, input.running, input.agent?.generation, pendingInteraction, queueEdit, queueKey, queued, sendSnapshot, sending, flushTick, setQueued]);
 
-  const rejectSlash = useCallback(() => {
-    setError(zhRef.current ? "子 Agent 不支持斜杠指令" : "Subagents do not support slash commands");
-  }, []);
+  const runCommand = (command: StudioSlashCommand, args: string) => {
+    const payload = snapshotFromText(`/${command.name}${args ? ` ${args}` : ""}`);
+    const revision = editRevisionRef.current;
+    // ChipComposer clears accepted menu items synchronously. Restore a rejected
+    // command only if the operator has not already started another draft.
+    void sendSnapshot(payload, "prompt").then(ok => {
+      if (!ok && editRevisionRef.current <= revision + 1 && snapshotIsEmpty(takeSnapshot())) {
+        composerRef.current?.setSnapshot(payload);
+        setDraft(payload);
+      }
+    });
+  };
+  const zh = resolvedLanguage === "zh";
+  const errorText = typeof error === "string" ? error : error?.kind === "slashUnavailable"
+    ? t("agentControl.slashUnavailable", { commands: error.commands.map(name => `/${name}`).join(", ") })
+    : error?.kind === "sendFailed" ? `${t("agentControl.operationFailed")}${error.detail ? ` · ${error.detail}` : ""}` : undefined;
 
   return {
     composerRef,
@@ -288,7 +371,9 @@ export function useSubagentComposer(input: {
     queued,
     staleQueue: queued.some(entry => entry.sessionId !== queueKey || entry.agentGeneration !== input.agent?.generation),
     queueEdit,
-    error,
+    error: errorText,
+    slashCatalog: subagentSlashCatalog(zh, input.agent),
+    commandDraft,
     running: input.running,
     promptEnabled,
     queueEnabled,
@@ -301,7 +386,7 @@ export function useSubagentComposer(input: {
     cancelEdit,
     removeQueued,
     sendQueuedNow,
-    rejectSlash,
+    runCommand,
     setError,
   };
 }

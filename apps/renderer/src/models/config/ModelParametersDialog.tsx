@@ -1,16 +1,17 @@
 import { useId, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { TranslationParams } from "../../i18n";
 import { ModelParameterEditor } from "../ModelParameterEditor";
-import { modelParameterDraftError } from "../modelParameterDraft";
+import { effectiveModelParameters, modelParameterDraftError, setManualModelParameter } from "../modelParameterDraft";
 import { AppSelect } from "../../AppSelect";
-import type { AvailableModelRecord, ModelConfigReadModel, StudioClient } from "@omp-studio/client-contract";
+import type { AvailableModelRecord, ModelConfigReadModel, ModelCostMeta, StudioClient } from "@omp-studio/client-contract";
 import type { ModelServiceContext } from "../useModelAuth";
 import { ModelSystemTemplateInspector } from "../ModelSystemTemplates";
 import { useI18n } from "../../i18n";
 import { Icon } from "../../icons";
 import { type Draft, type DraftOverrideForm, type ModelEditState, type ModelsTab, type SharedModelForm } from "./types";
-import { applyOverrideToDraft, entryFromCustomForm, updateModelParameterDraft } from "./drafts";
+import { applyOverrideToDraft, entryFromCustomForm, parseExtraBody, updateModelParameterDraft } from "./drafts";
 import { BedrockMessagesControl, ModelCompatControl, NativeTransportFacts } from "./ProviderControls";
+import { ModelRequestFields } from "./ModelRequestFields";
 import { PurposeField, PurposeSeg } from "./PurposeControls";
 import { MODEL_API_TYPES, PURPOSE_ICON, PURPOSE_KIND, PURPOSE_ROLE, apiPurpose, apiServesPurpose, apiTypesFor, defaultApiFor, kindFor, kindPurpose, modelPurpose, providerPurpose, requestUrlPreview, type ModelPurpose } from "./modelPurpose";
 
@@ -37,7 +38,7 @@ interface SharedModelFieldsProps {
 }
 
 /** Request shape and provider compatibility flags. */
-function SharedRequestFields({ draft, inherited, onChange, facts }: SharedModelFieldsProps & { facts: AvailableModelRecord["compatibility"] }) {
+function SharedRequestFields({ draft, inherited, onChange, facts, extraBodySupported }: SharedModelFieldsProps & { extraBodySupported: boolean; facts: AvailableModelRecord["compatibility"] }) {
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const id = useId();
@@ -49,6 +50,7 @@ function SharedRequestFields({ draft, inherited, onChange, facts }: SharedModelF
     <ModelCompatControl label={zh ? "有状态 Responses（Responses API）" : "Stateful Responses (Responses API)"} value={draft.statefulResponses} onChange={statefulResponses => onChange({ statefulResponses })} />
     <ModelCompatControl label={zh ? "优先使用 WebSockets" : "Prefer WebSockets"} value={draft.preferWebsockets} onChange={preferWebsockets => onChange({ preferWebsockets })} />
     <BedrockMessagesControl value={draft.bedrockMessagesApi} onChange={bedrockMessagesApi => onChange({ bedrockMessagesApi })} />
+    <ModelRequestFields extraBodySupported={extraBodySupported} draft={draft} onChange={onChange} />
     <div className="field"><label htmlFor={`${id}-premium`}>{zh ? "费用倍率" : "Premium Multiplier"}</label>
       <input id={`${id}-premium`} className="input mono" placeholder={placeholder} value={draft.premiumMultiplier} onChange={event => onChange({ premiumMultiplier: event.target.value })} />
     </div>
@@ -96,11 +98,16 @@ function RemoteCompactionFields({ draft, inherited, onChange }: SharedModelField
 }
 
 /** Four prices per million tokens, each with its own label. */
-function CostFields({ draft, placeholder, onChange, t }: { draft: SharedModelForm & { costIn: string; costOut: string; costCacheR: string; costCacheW: string }; placeholder: string; onChange: (patch: Partial<Record<"costIn" | "costOut" | "costCacheR" | "costCacheW", string>>) => void; t: T }) {
-  const cells = [["costIn", "modelConfig.modelSheet.costIn"], ["costOut", "modelConfig.modelSheet.costOut"], ["costCacheR", "modelConfig.modelSheet.costCacheRead"], ["costCacheW", "modelConfig.modelSheet.costCacheWrite"]] as const;
+function CostFields({ draft, placeholder, recommended, onChange, t }: { draft: SharedModelForm & { costIn: string; costOut: string; costCacheR: string; costCacheW: string }; placeholder: string; recommended?: ModelCostMeta | undefined; onChange: (patch: Partial<Record<"costIn" | "costOut" | "costCacheR" | "costCacheW", string>>) => void; t: T }) {
+  const cells = [
+    ["costIn", "modelConfig.modelSheet.costIn", recommended?.input],
+    ["costOut", "modelConfig.modelSheet.costOut", recommended?.output],
+    ["costCacheR", "modelConfig.modelSheet.costCacheRead", recommended?.cacheRead],
+    ["costCacheW", "modelConfig.modelSheet.costCacheWrite", recommended?.cacheWrite],
+  ] as const;
   return <div className="cost-grid">
-    {cells.map(([key, label]) => <label className="mcs-cost" key={key}><span>{t(label)}</span>
-      <input className="input mono" inputMode="decimal" placeholder={placeholder} value={draft[key]} onChange={event => onChange({ [key]: event.target.value })} /></label>)}
+    {cells.map(([key, label, rec]) => <label className="mcs-cost" key={key}><span>{t(label)}</span>
+      <input className={`input mono${draft[key] === "" && rec !== undefined ? " is-recommended" : ""}`} inputMode="decimal" placeholder={rec !== undefined ? String(rec) : placeholder} value={draft[key]} onChange={event => onChange({ [key]: event.target.value })} /></label>)}
   </div>;
 }
 
@@ -120,17 +127,21 @@ interface ModelParametersDialogProps {
   preview: boolean;
   modelEditHost: Draft;
   data: ModelConfigReadModel | null;
-  editor: Draft | null;
   persistProviderDraft: (draft: Draft, okMessage: string) => Promise<void>;
   setEditor: Dispatch<SetStateAction<Draft | null>>;
   toast: (text: string) => void;
   setModelsTab: Dispatch<SetStateAction<ModelsTab>>;
 }
 
-export function ModelParametersDialog({ context, availableModels, modelEditLeaving, setModelEdit, modelEditView, t, client, preview, modelEditHost, data, editor, persistProviderDraft, setEditor, toast, setModelsTab }: ModelParametersDialogProps) {
+export function ModelParametersDialog({ context, availableModels, modelEditLeaving, setModelEdit, modelEditView, t, client, preview, modelEditHost, data, persistProviderDraft, setEditor, toast, setModelsTab }: ModelParametersDialogProps) {
   const { resolvedLanguage } = useI18n();
   const ids = useId();
-  const selector = `${modelEditHost.id}/${modelEditView.kind === "override" ? modelEditView.modelId : modelEditView.draft.id}`;
+  const modelId = modelEditView.kind === "override" ? modelEditView.modelId : modelEditView.draft.id;
+  const selector = `${modelEditHost.id}/${modelId}`;
+  const metadata = data?.availableModels.find(row => row.provider === modelEditHost.id && row.id === modelId);
+  const extraBodySupported = metadata?.extraBodySupported ?? modelEditHost.models.find(row => row.id === modelId)?.extraBodySupported ?? false;
+  const saveDisabled = modelEditView.draft.parameters.pending || Boolean(modelParameterDraftError(modelEditView.draft.parameters))
+    || parseExtraBody(modelEditView.draft.extraBodyText) === null;
   const model = availableModels.find(row => row.selector === selector);
   const hostName = modelEditHost.name.trim() || modelEditHost.id || t("modelConfig.modelSheet.thisProvider");
   // Override: "" inherits the catalog. The host entry already carries a saved
@@ -256,7 +267,7 @@ export function ModelParametersDialog({ context, availableModels, modelEditLeavi
                       </AppSelect>
                     </div>
                     <SharedRequestFields draft={modelEditView.draft} inherited
-                      facts={data?.availableModels.find(model => model.provider === (modelEditView.providerId ?? editor?.id) && model.id === modelEditView.modelId)?.compatibility}
+                      facts={metadata?.compatibility} extraBodySupported={extraBodySupported}
                       onChange={patch => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, ...patch } })} />
                   </div>
                 </MoreGroup>
@@ -277,7 +288,7 @@ export function ModelParametersDialog({ context, availableModels, modelEditLeavi
             <ModelSystemTemplateInspector context={context} selector={selector} visible={!modelEditLeaving && !!model} />
           </div>
           {foot(
-            <button type="button" className="btn primary" disabled={modelEditView.draft.parameters.pending || Boolean(modelParameterDraftError(modelEditView.draft.parameters))} onClick={() => {
+            <button type="button" className="btn primary" disabled={saveDisabled} onClick={() => {
               if (!modelEditHost) return;
               const { next, parsed } = applyOverrideToDraft(modelEditHost, modelEditView.modelId, modelEditView.draft);
               if (modelEditView.providerId) {
@@ -346,23 +357,28 @@ export function ModelParametersDialog({ context, availableModels, modelEditLeavi
               </details>
             </div>
 
-            {customPurpose === "chat" ? (
-              <ModelParameterEditor client={client} preview={preview}
-                input={{ providerId: modelEditHost.id, api: modelEditView.draft.api === "inherit" ? modelEditHost.api : modelEditView.draft.api, modelId: modelEditView.draft.id, name: modelEditView.draft.name }}
-                value={modelEditView.draft.parameters}
-                onChange={update => setModelEdit(current => updateModelParameterDraft(current, update))}
-                extra={<>
-                  <label className="mcs-check"><input type="checkbox" checked={modelEditView.draft.tools} onChange={event => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, tools: event.target.checked } })} /><Icon name="check" extra="sm" />{t("modelConfig.modelSheet.tools")}</label>
-                  <label className="mcs-check" data-tip={t("modelConfig.purposeUi.imageInputHint")}><input type="checkbox" checked={modelEditView.draft.image} onChange={event => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, image: event.target.checked } })} /><Icon name="check" extra="sm" />{t("modelConfig.purposeUi.imageInputLabel")}</label>
-                </>} />
-            ) : null}
+            {customPurpose === "chat" ? (() => {
+              const effectiveCustom = effectiveModelParameters(modelEditView.draft.parameters);
+              const checkedTools = effectiveCustom.tools ?? modelEditView.draft.tools;
+              const checkedImage = effectiveCustom.image ?? modelEditView.draft.image;
+              return (
+                <ModelParameterEditor client={client} preview={preview}
+                  input={{ providerId: modelEditHost.id, api: modelEditView.draft.api === "inherit" ? modelEditHost.api : modelEditView.draft.api, modelId: modelEditView.draft.id, name: modelEditView.draft.name }}
+                  value={modelEditView.draft.parameters}
+                  onChange={update => setModelEdit(current => updateModelParameterDraft(current, update))}
+                  extra={<>
+                    <label className="mcs-check"><input type="checkbox" checked={checkedTools} onChange={event => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, tools: event.target.checked, parameters: setManualModelParameter(modelEditView.draft.parameters, "tools", event.target.checked) } })} /><Icon name="check" extra="sm" />{t("modelConfig.modelSheet.tools")}</label>
+                    <label className="mcs-check" data-tip={t("modelConfig.purposeUi.imageInputHint")}><input type="checkbox" checked={checkedImage} onChange={event => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, image: event.target.checked, parameters: setManualModelParameter(modelEditView.draft.parameters, "image", event.target.checked) } })} /><Icon name="check" extra="sm" />{t("modelConfig.purposeUi.imageInputLabel")}</label>
+                  </>} />
+              );
+            })() : null}
 
             <details className="mp-advanced mc-model-adv">
               <summary data-marker="none"><span className="tw"><Icon name="chevron-r" extra="sm" /></span>{t("modelConfig.modelSheet.more")}<span className="hint">{t(customPurpose === "chat" ? "modelConfig.modelSheet.moreHint" : "modelConfig.modelSheet.moreHintMedia")}</span></summary>
               <div className="adv-body">
                 {customPurpose === "chat" ? (
                   <MoreGroup title={t("modelConfig.modelSheet.price")} hint="$ / M tokens">
-                    <CostFields draft={modelEditView.draft} placeholder="—" t={t} onChange={patch => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, ...patch } })} />
+                    <CostFields draft={modelEditView.draft} placeholder="—" recommended={effectiveModelParameters(modelEditView.draft.parameters).cost} t={t} onChange={patch => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, ...patch } })} />
                   </MoreGroup>
                 ) : null}
                 <MoreGroup title={t("modelConfig.modelSheet.request")}>
@@ -375,7 +391,7 @@ export function ModelParametersDialog({ context, availableModels, modelEditLeavi
                       </span>
                     </div>
                     <SharedRequestFields draft={modelEditView.draft} inherited={false}
-                      facts={data?.availableModels.find(model => model.provider === (modelEditView.providerId ?? editor?.id) && model.id === modelEditView.draft.id)?.compatibility}
+                      facts={metadata?.compatibility} extraBodySupported={extraBodySupported}
                       onChange={patch => setModelEdit({ ...modelEditView, draft: { ...modelEditView.draft, ...patch } })} />
                   </div>
                 </MoreGroup>
@@ -398,7 +414,7 @@ export function ModelParametersDialog({ context, availableModels, modelEditLeavi
             <ModelSystemTemplateInspector context={context} selector={selector} visible={!modelEditLeaving && !!model} />
           </div>
           {foot(
-            <button type="button" className="btn primary" disabled={modelEditView.draft.parameters.pending || Boolean(modelParameterDraftError(modelEditView.draft.parameters))} onClick={() => {
+            <button type="button" className="btn primary" disabled={saveDisabled} onClick={() => {
               if (!modelEditHost) return;
               const entry = entryFromCustomForm(modelEditHost.id || "provider-id", modelEditView.draft);
               if (!entry) {

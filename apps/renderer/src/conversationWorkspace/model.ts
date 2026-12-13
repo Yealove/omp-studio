@@ -1,7 +1,31 @@
 import type { DockPinMode, DockRect, DockScope } from "../dock/types";
+import type { ApprovalMode, ChatSystemPromptConfig, SessionKind, SessionThinkingSelector } from "@omp-studio/studio-protocol";
 import type { ConversationSnapLayout, SnapTemplate } from "./snap";
 export type WorkspaceRoute = "home" | "workbench" | "canvas" | "history" | "agent-hub" | "capabilities" | "model-config" | "settings" | "diagnostics" | "media" | "evaluation" | "statistics";
-export type ConversationRef = { targetId: string | null; workspaceId?: string | undefined; sessionId?: string | undefined; draftId?: string | undefined; threadId?: string | undefined; historyId?: string | undefined; previewThreadId?: string | undefined; previewProjectId?: string | undefined };
+export type ConversationRef = {
+  targetId: string | null;
+  workspaceId?: string | undefined;
+  sessionId?: string | undefined;
+  draftId?: string | undefined;
+  threadId?: string | undefined;
+  historyId?: string | undefined;
+  previewThreadId?: string | undefined;
+  previewProjectId?: string | undefined;
+  noContextFiles?: boolean | undefined;
+  sessionKind?: SessionKind | undefined;
+  chatSystemPrompt?: ChatSystemPromptConfig | undefined;
+  /** The project to return to when a Chat draft switches back to Agent. */
+  agentWorkspaceId?: string | undefined;
+};
+export type DraftSessionPreset = {
+  model?: { selector: string; roleId: string | null };
+  thinking?: SessionThinkingSelector;
+  approvalMode?: ApprovalMode;
+};
+export const isUnboundDraftRef = (ref: ConversationRef | undefined): boolean =>
+  ref !== undefined && ref.sessionId === undefined && ref.historyId === undefined;
+export const isDraftInteractiveReady = (document: ConversationDocument | undefined, preview: boolean, hasWorkspaces: boolean): boolean =>
+  document !== undefined && isUnboundDraftRef(document.ref) && (preview || hasWorkspaces);
 export type ConversationViewId = string;
 export type Rect = DockRect;
 export type ConversationView = {
@@ -10,7 +34,14 @@ export type ConversationView = {
   nativeRect?: Rect;
   restoreSnap?: { template: SnapTemplate; cell: number } | undefined;
 };
-export type ConversationDocument = { id: string; ref: ConversationRef; title: string; projectName?: string | undefined; route?: WorkspaceRoute | undefined; page?: boolean; pagePhase?: "in" | "out"; toolsTransferred?: boolean };
+export type ConversationDocument = { id: string; ref: ConversationRef; title: string; projectName?: string | undefined; route?: WorkspaceRoute | undefined; page?: boolean; pagePhase?: "in" | "out"; toolsTransferred?: boolean; initialWorkspaceId?: string };
+/** The original project adopts the unbound draft's slot. Moved documents keep one slot per other project. */
+export function conversationDocumentMemoryKey(document: ConversationDocument): string {
+  return document.initialWorkspaceId === undefined || document.ref.workspaceId === document.initialWorkspaceId
+    ? document.id : JSON.stringify([document.id, document.ref.workspaceId]);
+}
+/** The view owns mounted UI; the document owns its conversation and draft data. */
+export type MountedConversationView = { key: string; document: ConversationDocument; view?: ConversationView };
 export type ConversationWorkspaceLayout = {
   version: 4; coordinateVersion: 0 | 1; views: ConversationView[]; documents: ConversationDocument[];
   snap: ConversationSnapLayout | null; snapAssistCell: number | null;

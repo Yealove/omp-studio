@@ -1,13 +1,19 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as net from "node:net";
+import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { RUNTIME_VIEW_KINDS } from "./runtime-views-protocol";
 import { CONTEXT_VIEW_KINDS } from "./context-view-protocol";
 import { isComputerWorkspaceQuery, type ComputerWorkspaceQuery } from "./computer-workspace-protocol";
 import { SessionControlError } from "./services/session-control-service";
 import { setRuntimeLocale } from "./locale";
+import { forkGrantFailure } from "./services/fork-grants-service";
+import type {
+	StudioForkGrantRequest,
+	StudioForkGrantResultMap,
+	StudioProtocolError,
+} from "./generated/contracts/protocol";
 import { isConcurrentStudioOperation } from "./command-arbiter";
-import * as crypto from "node:crypto";
-import * as fs from "node:fs/promises";
-import * as net from "node:net";
-import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { StudioBridgeDispatcher } from "./bridge-dispatcher";
 import {
 	createChallengeProof,
@@ -18,20 +24,21 @@ import {
 	STUDIO_LIMITED_CAPABILITIES,
 	STUDIO_PROTOCOL_VERSION,
 	StudioFrameDecoder,
+	StudioFrameError,
 	type StudioHelloResponse,
 	stableImplementedManifestHash,
 } from "./bridge-protocol";
 import { StudioStateProjector } from "./state-projector";
 import type { StudioBridgeLifecycle, StudioHostRuntime } from "./studio-host-mode";
 
-const UPSTREAM_COMMIT = "67e3ac158b31c811b126d7e0e201ce62c60001b7";
+const UPSTREAM_COMMIT = "a5f826f1852f60006122faf97da8a784dee50396";
 /**
  * Must match `omp-patch/patches/series.json` `patchsetVersion`. The Runtime
  * reports `${VERSION}-${PATCHSET_VERSION}` in its Studio Hello, and packaging
  * refuses to sign an artifact whose probed identity disagrees with the series,
  * so a stale value here fails the build (see `scripts/build-omp-host.mjs`).
  */
-const PATCHSET_VERSION = "studio.19";
+const PATCHSET_VERSION = "studio.13";
 
 /** Reads and interrupts must not wait for `core.prompt` to finish. Prompt holds
  *  `#dispatchQueue` for the whole turn, including 503 auto-retry backoff. */
@@ -78,6 +85,15 @@ export interface StudioBridgeServerOptions {
 	 * once kernel buffers fill, which no fast test can arrange.
 	 */
 	pendingOutboundBytes?: (socket: net.Socket) => number;
+}
+
+/** Log categories, never request payloads or potentially secret-bearing error messages. */
+function bridgeErrorCategory(error: unknown): string {
+	if (error instanceof StudioFrameError) return "frame";
+	if (error instanceof SyntaxError) return "syntax";
+	if (error instanceof TypeError) return "type";
+	if (error instanceof RangeError) return "range";
+	return error instanceof Error ? "runtime" : typeof error;
 }
 
 async function consumeBridgeToken(tokenFile: string): Promise<string> {
@@ -153,8 +169,11 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 				if (socket === undefined || socket.destroyed) return;
 				if (!this.#admitEventFrame(socket)) return;
 				socket.write(encodeStudioFrame(`event:${event.eventSeq}`, runtime.runtimeEpoch, event));
-			} catch {
-				// Isolate mapper/write failures so a bad conversation frame cannot destroy the socket.
+			} catch (error) {
+				logger.warn("Studio Bridge event frame failed", {
+					requestId: `event:${event.eventSeq}`,
+					errorCategory: bridgeErrorCategory(error),
+				});
 			}
 		});
 		this.#unsubscribeComputer = runtime.services.workbench?.computerWorkspace?.subscribe(event => {
@@ -170,8 +189,11 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 						event,
 					}),
 				);
-			} catch {
-				/* Reconnect takes a fresh snapshot. */
+			} catch (error) {
+				logger.warn("Studio Bridge computer event frame failed", {
+					requestId: `computer:${event.revision}`,
+					errorCategory: bridgeErrorCategory(error),
+				});
 			}
 		});
 		this.#token = await consumeBridgeToken(this.#tokenFile);
@@ -210,6 +232,7 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 		for (const socket of this.#sockets) socket.destroy();
 		this.#sockets.clear();
 		this.#authenticatedSocket = undefined;
+		this.#runtime?.services.forkGrants?.disconnect();
 		this.#congested = false;
 		this.#droppedEvents = 0;
 		const server = this.#server;
@@ -276,17 +299,23 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 				this.#authenticatedSocket = undefined;
 				this.#timeTravelCapture = false;
 				this.#runtime?.services.timeTravel?.disconnect();
+				this.#runtime?.services.forkGrants?.disconnect();
 				// Congestion is a property of one peer; a reconnect starts even.
 				this.#congested = false;
 				this.#droppedEvents = 0;
 			}
 		});
-		socket.once("error", () => socket.destroy());
+		socket.once("error", error => {
+			logger.debug("Studio Bridge socket failed", { errorCategory: bridgeErrorCategory(error) });
+			socket.destroy();
+		});
 		socket.on("data", chunk => {
+			let activeRequestId: string | undefined;
 			if (authenticated) {
 				try {
 					const frames = decoder.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
 					for (const frame of frames) {
+						activeRequestId = frame.header.frameId;
 						const runtime = this.#runtime;
 						const dispatcher = this.#dispatcher;
 						if (
@@ -317,6 +346,43 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 							runtime.services.timeTravel?.complete(result.requestId, result.error);
 							continue;
 						}
+						const forkGrant = frame.body as StudioForkGrantRequest;
+						if (forkGrant.type === "studio.forkGrants.request") {
+							// Envelope only; the private executing service owns operation validation.
+							// No payload/error/request identifier from this channel enters generic logs.
+							activeRequestId = undefined;
+							if (
+								typeof forkGrant.requestId !== "string" ||
+								!forkGrant.requestId ||
+								forkGrant.requestId.length > 256 ||
+								forkGrant.runtimeEpoch !== runtime.runtimeEpoch
+							)
+								throw forkGrantFailure();
+							const requestId = forkGrant.requestId;
+							const send = (
+								value:
+									| { ok: true; result: StudioForkGrantResultMap[keyof StudioForkGrantResultMap] }
+									| { ok: false; error: StudioProtocolError },
+							): void => {
+								if (!socket.destroyed && socket === this.#authenticatedSocket)
+									socket.write(
+										encodeStudioFrame(requestId, runtime.runtimeEpoch, {
+											type: "studio.forkGrants.result",
+											requestId,
+											runtimeEpoch: runtime.runtimeEpoch,
+											...value,
+										}),
+									);
+							};
+							void runtime.services.forkGrants
+								.execute(forkGrant.operation)
+								.then(
+									result => send({ ok: true, result }),
+									() => send({ ok: false, error: forkGrantFailure().toProtocolError() }),
+								)
+								.catch(() => socket.destroy());
+							continue;
+						}
 						const computer = frame.body as {
 							type?: string;
 							requestId?: string;
@@ -332,6 +398,7 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 								!isComputerWorkspaceQuery(computer.operation.kind)
 							)
 								throw new Error("Invalid Computer query envelope");
+							activeRequestId = computer.requestId;
 							const requestId = computer.requestId;
 							const send = (value: object): void => {
 								if (!socket.destroyed && socket === this.#authenticatedSocket)
@@ -344,21 +411,31 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 										}),
 									);
 							};
-							void runtime.services.workbench.computerWorkspace.query(computer.operation).then(
-								result => send({ ok: true, result }),
-								error =>
-									send({
-										ok: false,
-										error: {
-											code: error instanceof SessionControlError ? error.code : "COMMAND_FAILED",
-											message: error instanceof Error ? error.message : "Computer query failed",
-											retryable: false,
-										},
-									}),
-							);
+							void runtime.services.workbench.computerWorkspace
+								.query(computer.operation)
+								.then(
+									result => send({ ok: true, result }),
+									error =>
+										send({
+											ok: false,
+											error: {
+												code: error instanceof SessionControlError ? error.code : "COMMAND_FAILED",
+												message: error instanceof Error ? error.message : "Computer query failed",
+												retryable: false,
+											},
+										}),
+								)
+								.catch(error => {
+									logger.warn("Studio Bridge computer result frame failed", {
+										requestId,
+										errorCategory: bridgeErrorCategory(error),
+									});
+									socket.destroy();
+								});
 							continue;
 						}
 						const request = parseStudioRequest(frame.body);
+						activeRequestId = request.requestId;
 						if (request.runtimeEpoch !== runtime.runtimeEpoch) throw new Error("Stale Runtime epoch");
 						if (request.operation.kind === "runtime.snapshot")
 							this.#timeTravelCapture = request.operation.timeTravelCapture === true;
@@ -371,16 +448,30 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 							});
 						if (
 							CONCURRENT_DISPATCH_OPERATION_KINDS.has(request.operation.kind) ||
-							isConcurrentStudioOperation(request.operation.kind)
+							isConcurrentStudioOperation(request.operation)
 						) {
-							void dispatch().catch(() => socket.destroy());
+							void dispatch().catch(error => {
+								logger.warn("Studio Bridge concurrent dispatch failed", {
+									requestId: request.requestId,
+									errorCategory: bridgeErrorCategory(error),
+								});
+								socket.destroy();
+							});
 						} else {
-							this.#dispatchQueue = this.#dispatchQueue.then(dispatch).catch(() => {
+							this.#dispatchQueue = this.#dispatchQueue.then(dispatch).catch(error => {
+								logger.warn("Studio Bridge queued dispatch failed", {
+									requestId: request.requestId,
+									errorCategory: bridgeErrorCategory(error),
+								});
 								socket.destroy();
 							});
 						}
 					}
-				} catch {
+				} catch (error) {
+					logger.debug("Studio Bridge request frame failed", {
+						requestId: activeRequestId,
+						errorCategory: bridgeErrorCategory(error),
+					});
 					socket.destroy();
 				}
 				return;
@@ -388,8 +479,10 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 			try {
 				const frames = decoder.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
 				if (frames.length === 0) return;
+				activeRequestId = frames[0]?.header.frameId;
 				if (frames.length !== 1 || frames[0]?.header.runtimeEpoch !== 0) throw new Error("Invalid hello frame");
 				const hello = parseStudioHelloRequest(frames[0].body);
+				activeRequestId = hello.requestId;
 				if (!hello.supportedProtocolVersions.includes(STUDIO_PROTOCOL_VERSION)) {
 					socket.destroy();
 					return;
@@ -429,7 +522,11 @@ export class StudioBridgeServer implements StudioBridgeLifecycle {
 				authenticated = true;
 				clearTimeout(timeout);
 				this.#authenticatedSocket = socket;
-			} catch {
+			} catch (error) {
+				logger.debug("Studio Bridge handshake failed", {
+					requestId: activeRequestId,
+					errorCategory: bridgeErrorCategory(error),
+				});
 				socket.destroy();
 			}
 		});

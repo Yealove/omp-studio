@@ -16,6 +16,7 @@ import type {
 import type { ModelAuthProvider, ModelAuthProvidersResult, ModelProviderRoster } from "@omp-studio/studio-protocol";
 
 import { ModelConfigPage } from "./ModelConfigPage";
+import { bindConnectionReads } from "./conversationWorkspace/projectReads";
 import { I18nProvider } from "./i18n";
 import { PreviewModeProvider } from "./preview/PreviewContext";
 import { PREVIEW_MODE_STORAGE_KEY } from "./preview/mode";
@@ -46,8 +47,7 @@ afterEach(() => {
 
 const T0 = "2026-08-20T00:00:00.000Z";
 
-/* Mounting the whole page brings the CodeMirror YAML editor with it, which is
-   slow enough under a loaded parallel suite to trip the 5s default. */
+// Editor interactions load CodeMirror on demand.
 vi.setConfig({ testTimeout: 30_000 });
 
 function gateway(): ModelProviderRecord {
@@ -110,6 +110,34 @@ function readModel(): ModelConfigReadModel {
   };
 }
 
+it("keeps the engine and icon drafts on a mounted provider editor across zh → en → zh", async () => {
+  const provider = gateway();
+  const client = fakeClient(PROBE_OK, { ...readModel(), providers: [{
+    ...provider,
+    engine: { type: "vllm", source: "probe-cache" },
+    discovery: { type: "openai-models-list" },
+    models: provider.models.map(model => ({
+      ...model, reasoning: true, thinkingConfig: { mode: "effort", efforts: ["low"], dialectUnverified: true },
+    })),
+  }] });
+  const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={client} />
+  </I18nProvider>;
+  const { rerender } = render(page("zh"));
+  expect(await screen.findByText(/GET 自动探测缓存/)).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "编辑供应商" }));
+  const icon = await screen.findByLabelText<HTMLInputElement>("Runtime 供应商图标");
+  fireEvent.change(icon, { target: { value: "cpu" } });
+  await selectOption(screen.getByLabelText("服务引擎／网关"), "sglang");
+  rerender(page("en"));
+  expect(screen.getByLabelText<HTMLInputElement>("Runtime provider icon").value).toBe("cpu");
+  expect(screen.getByText(/45-second budget/)).toBeTruthy();
+  expect(screen.getByText(/Explicit configuration/).textContent).toContain("sglang");
+  rerender(page("zh"));
+  expect(screen.getByLabelText<HTMLInputElement>("Runtime 供应商图标").value).toBe("cpu");
+  expect(screen.getAllByText(/显式配置/).some(item => item.textContent?.includes("sglang"))).toBe(true);
+});
+
 it.each([
   { previewMode: "0", providerName: "Company Gateway", count: 1 },
   { previewMode: "1", providerName: "Anthropic", count: 3 },
@@ -124,7 +152,9 @@ it.each([
   const header = expand.closest<HTMLElement>(".pv-head")!;
   const models = header.parentElement!.querySelector(".pv-models-shell")!;
 
+  expect(models.querySelector(".pm-row")).toBeNull();
   fireEvent.click(header.querySelector(".pv-title")!);
+  expect(models.querySelectorAll(".pm-row")).toHaveLength(count);
   expect(expand.getAttribute("aria-expanded")).toBe("true");
   expect(models.getAttribute("aria-hidden")).toBe("false");
 
@@ -236,6 +266,41 @@ function fakeClient(probe: ModelDiscoveryResult | Error = PROBE_OK, modelConfig?
     readonly command: ReturnType<typeof vi.fn>;
   };
 }
+
+it("shows cached providers during revalidation, then applies the new authoritative roster", async () => {
+  const client = fakeClient();
+  const model = { ...readModel(), availability: { status: "verified", source: "runtime" } } as const;
+  const next = Promise.withResolvers<ModelConfigReadModel>();
+  const models = vi.fn().mockResolvedValueOnce(model).mockReturnValue(next.promise);
+  client.query.mockImplementation(async name => name === "models.get" ? models() : { agents: [] });
+  bindConnectionReads(client, { subscribe: () => () => {} } as unknown as StudioClient);
+  const page = <ModelConfigPage client={client} sessionId="same" workspaceId="project" runtimeAvailable />;
+  const first = render(page);
+  await screen.findByText("Company Gateway");
+  first.unmount();
+  const second = render(page);
+  expect(screen.getByText("Company Gateway")).toBeTruthy();
+  expect(second.container.querySelector(".pv-list.is-pending")).toBeNull();
+  expect(models).toHaveBeenCalledTimes(2);
+  next.resolve({ ...model, contentHash: "updated", providers: [{ ...gateway(), name: "Updated Gateway" }] });
+  await screen.findByText("Updated Gateway");
+  expect(client.command).not.toHaveBeenCalled();
+  expect(client.query.mock.calls.filter(([name]) => name === "agents.definitions.get")).toHaveLength(2);
+});
+
+it("uses one legacy model read for an unverified connected roster across tab changes", async () => {
+  const client = fakeClient(PROBE_OK, { ...readModel(), availability: { status: "unverified", source: "none" } });
+  Object.assign(client, { getState: () => ({ commands: {
+    "req-runtime.models.list": { status: "completed", result: { result: { models: [], total: 0 } } },
+  } }) });
+  render(<ModelConfigPage client={client} sessionId="old" runtimeAvailable />);
+  await waitFor(() => expect(client.command).toHaveBeenCalledWith("runtime.models.list", { limit: 200 }));
+  fireEvent.click(document.getElementById("mcTabRoles")!);
+  await screen.findByRole("tabpanel", { name: /角色/ });
+  fireEvent.click(document.getElementById("mcTabProviders")!);
+  await screen.findByText("Company Gateway");
+  expect(client.command.mock.calls.filter(([name]) => name === "runtime.models.list")).toHaveLength(1);
+});
 
 it("saves only the edited global provider limit from the main form while a session override is active", async () => {
   const key = "providers.maxInFlightRequests";
@@ -382,9 +447,12 @@ it("searches and replaces an unavailable preview model with the keyboard without
   const client = fakeClient();
   const { container } = render(<PreviewModeProvider switchEnabled><ModelConfigPage client={client} /></PreviewModeProvider>);
   fireEvent.click(document.getElementById("mcTabRoles")!);
-  const row = (await screen.findByRole("button", { name: "编辑 Designer" })).closest(".role-row") as HTMLElement;
+  const rolePanel = await screen.findByRole("tabpanel", { name: /角色/ });
+  await waitFor(() => expect(rolePanel.hidden).toBe(false), { container: rolePanel });
+  const roleControls = within(rolePanel);
+  const row = roleControls.getByRole("button", { name: "编辑 Designer" }).closest(".role-row") as HTMLElement;
   fireEvent.click(within(row).getByRole("button", { name: "主模型" }));
-  const defaultRow = screen.getByRole("button", { name: "编辑 Default" }).closest(".role-row") as HTMLElement;
+  const defaultRow = roleControls.getByRole("button", { name: "编辑 Default" }).closest(".role-row") as HTMLElement;
   const defaultPicker = within(defaultRow).getByRole("button", { name: "主模型" });
   fireEvent.mouseDown(defaultPicker);
   fireEvent.click(defaultPicker);
@@ -399,7 +467,7 @@ it("searches and replaces an unavailable preview model with the keyboard without
   await waitFor(() => expect(within(row).queryByText("不可用")).toBeNull());
   expect(within(row).getByRole("button", { name: "主模型" }).textContent).toContain("GPT-5.2");
   expect(client.command).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "编辑 Designer" }));
+  fireEvent.click(roleControls.getByRole("button", { name: "编辑 Designer" }));
   await waitFor(async () => expect(plainText(await yamlCardText(container, "designer"))).toContain("openai/gpt-5.2"));
 });
 
@@ -529,7 +597,7 @@ describe("ModelConfigPage 自动获取模型", () => {
   it("applies gray recommendations to the model draft and the provider YAML save, including provenance", async () => {
     const { client, container } = await openEditor();
     fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
-    fireEvent.change(await screen.findByPlaceholderText("如 gpt-example"), { target: { value: "glm-5" } });
+    fireEvent.change(await screen.findByPlaceholderText("如 gpt-example", {}, { timeout: 5000 }), { target: { value: "glm-5" } });
     const context = await screen.findByRole("spinbutton", { name: "上下文窗口" }) as HTMLInputElement;
     await waitFor(() => expect(context.placeholder).toBe("131072"));
     expect(context.value).toBe("");
@@ -794,4 +862,52 @@ describe("ModelConfigPage YAML 卡片随表单实时更新", () => {
     expect(String(input.text)).not.toContain("baseUrl");
     expect(input.overlay).toMatchObject({ id: "gateway", endpointUrl: "" });
   });
+});
+
+it.each([["9", 9], ["off", "off"], ["", null]])("writes image fallback %s with the expected file hash", async (text, value) => {
+  localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, "0");
+  const client = fakeClient(PROBE_OK, {
+    ...readModel(), contentHash: "saved-hash", fallbackImageCountBudget: 5,
+    providers: [{ ...gateway(), deprecation: { status: "sunset", sunsetDate: "2026-01-01", message: "Use gateway B" } }],
+  });
+  render(<PreviewModeProvider switchEnabled><I18nProvider forcedLanguage="en"><ModelConfigPage client={client} /></I18nProvider></PreviewModeProvider>);
+  expect(await screen.findByText("Retired")).toBeTruthy();
+  expect(screen.getByText("January 1, 2026")).toBeTruthy();
+  expect(screen.getByText("Use gateway B")).toBeTruthy();
+  const field = screen.getByLabelText("Default image limit per request") as HTMLInputElement;
+  expect(field.value).toBe("5");
+  fireEvent.change(field, { target: { value: "0" } });
+  const save = within(field.form!).getByRole<HTMLButtonElement>("button", { name: "Save" });
+  expect(save.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: text } });
+  fireEvent.click(save);
+  await waitFor(() => expect(client.command).toHaveBeenCalledWith("models.yml.write", { expectedHash: "saved-hash", fallbackImageCountBudget: value }));
+});
+
+it("keeps preview image limits local and localizes provider notices in place", async () => {
+  localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, "1");
+  const client = fakeClient();
+  const page = (language: "zh" | "en") => <PreviewModeProvider switchEnabled><I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={client} />
+  </I18nProvider></PreviewModeProvider>;
+  const view = render(page("zh"));
+  const field = await screen.findByLabelText("每次请求的默认图片上限") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "off" } });
+  fireEvent.click(within(field.form!).getByRole("button", { name: "保存" }));
+  expect(screen.getByText("2026年12月29日")).toBeTruthy();
+  view.rerender(page("en"));
+  expect(screen.getByText("December 29, 2026")).toBeTruthy();
+  expect(screen.getByText("Retiring soon")).toBeTruthy();
+  expect(field.value).toBe("off");
+  view.rerender(page("zh"));
+  expect(screen.getByText("即将停服")).toBeTruthy();
+  fireEvent.click(screen.getByRole("heading", { name: /原生供应商目录/ }));
+  selectOption(await screen.findByRole("combobox", { name: "原生供应商" }), /Inception/);
+  expect(screen.getAllByText("2026年12月29日")).toHaveLength(2);
+  view.rerender(page("en"));
+  expect(screen.getAllByText("Retiring soon")).toHaveLength(2);
+  view.rerender(page("zh"));
+  expect(screen.getAllByText("即将停服")).toHaveLength(2);
+  expect(field.value).toBe("off");
+  expect(client.command).not.toHaveBeenCalled();
 });

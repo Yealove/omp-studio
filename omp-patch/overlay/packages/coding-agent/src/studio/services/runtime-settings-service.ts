@@ -1,3 +1,4 @@
+import { StudioDomainError } from "../domain-error";
 import {
 	GUI_SETTING_KEYS,
 	isGuiSettingKey,
@@ -7,6 +8,7 @@ import {
 import { cfgModelRoles } from "../../config/model-settings";
 import {
 	cfgProvidersCacheWarming,
+	cfgProvidersFetch,
 	cfgProvidersMaxInFlightRequests,
 	normalizeProviderMaxInFlightRequests,
 } from "../../session/settings";
@@ -51,6 +53,15 @@ import { cfgEditAutoRepairEnabled } from "../../edit/settings";
 import { cfgPlanAutosave, cfgPlanAutosaveDir } from "../../plan-mode/settings";
 import { cfgTaskAgentServiceTierOverrides, cfgTaskEnableEffort, cfgTaskMaxEffort } from "../../task/settings";
 import { cfgImagesQuestionTimeoutMs } from "../../tools/settings";
+import { cfgSecretsEnabled } from "../../secrets/settings";
+import { cfgToolsApprovalKeys } from "../../tools/settings";
+import {
+	cfgConfirmClear,
+	cfgConfirmExit,
+	cfgConfirmInterrupt,
+	cfgContinueShortcuts,
+	cfgPasteLargeMenuThreshold,
+} from "../../modes/settings";
 import { isServiceTierInheritSettingValue } from "../../config/service-tier";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { cfgSteeringMode, cfgFollowUpMode, cfgInterruptMode } from "../../modes/settings";
@@ -76,7 +87,7 @@ import {
 	cfgEditEnforceSeenLines,
 } from "../../edit/settings";
 import { cfgLspFormatOnWrite, cfgLspDiagnosticsOnWrite, cfgLspDiagnosticsOnEdit } from "../../lsp/settings";
-import { cfgBashAutoBackgroundEnabled, cfgBashDirenv } from "../../exec/settings";
+import { cfgBashDirenv } from "../../exec/settings";
 import {
 	cfgTaskMaxConcurrency,
 	cfgTaskMaxRecursionDepth,
@@ -85,7 +96,8 @@ import {
 } from "../../task/settings";
 import { type AnySetting, type DefinitionValue } from "../../config/registry";
 import type { AgentSession } from "../../session/agent-session";
-import { type CompactionMethod, isCompactionMethod } from "../../session/compaction-methods";
+import { isCompactionMethod } from "../../session/compaction/labels";
+import type { CompactionMethod } from "../../session/compaction/types";
 import { cfgContextPromotionEnabled, cfgWorkspaceAdditionalDirectories } from "../../session/context-settings";
 import { cfgIncludeWorkspaceTree } from "../../session/settings";
 import { cfgMemoryBackend } from "../../memory-backend/settings";
@@ -113,7 +125,6 @@ import {
 	cfgReadDefaultLimit,
 	cfgReadSummarizeEnabled,
 	cfgReadRenderMarkdown,
-	cfgAsyncEnabled,
 	cfgAsyncMaxJobs,
 	cfgToolsMaxTimeout,
 } from "../../tools/settings";
@@ -154,7 +165,6 @@ const GUI_SETTING_HANDLES = {
 	"eval.py": cfgEvalPy,
 	"eval.js": cfgEvalJs,
 	"python.interpreter": cfgPythonInterpreter,
-	"async.enabled": cfgAsyncEnabled,
 	"async.maxJobs": cfgAsyncMaxJobs,
 	"tools.maxTimeout": cfgToolsMaxTimeout,
 	"plan.enabled": cfgPlanEnabled,
@@ -181,7 +191,6 @@ const GUI_SETTING_HANDLES = {
 	"lsp.formatOnWrite": cfgLspFormatOnWrite,
 	"lsp.diagnosticsOnWrite": cfgLspDiagnosticsOnWrite,
 	"lsp.diagnosticsOnEdit": cfgLspDiagnosticsOnEdit,
-	"bash.autoBackground.enabled": cfgBashAutoBackgroundEnabled,
 	"bash.direnv": cfgBashDirenv,
 	"task.maxConcurrency": cfgTaskMaxConcurrency,
 	"task.maxRecursionDepth": cfgTaskMaxRecursionDepth,
@@ -264,6 +273,14 @@ const RUNTIME_SETTING_HANDLES = {
 	"providers.autoThinkingMaxEffort": cfgProvidersAutoThinkingMaxEffort,
 	"images.describeForTextModels": cfgImagesDescribeForTextModels,
 	"images.questionTimeoutMs": cfgImagesQuestionTimeoutMs,
+	"providers.fetch": cfgProvidersFetch,
+	"secrets.enabled": cfgSecretsEnabled,
+	"tools.approvalKeys": cfgToolsApprovalKeys,
+	"input.confirmClear": cfgConfirmClear,
+	"input.confirmExit": cfgConfirmExit,
+	"input.confirmInterrupt": cfgConfirmInterrupt,
+	"input.continueShortcuts": cfgContinueShortcuts,
+	"paste.largeMenuThreshold": cfgPasteLargeMenuThreshold,
 };
 type SettingValue<K extends keyof typeof RUNTIME_SETTING_HANDLES> = DefinitionValue<
 	(typeof RUNTIME_SETTING_HANDLES)[K]["definition"]
@@ -271,33 +288,43 @@ type SettingValue<K extends keyof typeof RUNTIME_SETTING_HANDLES> = DefinitionVa
 
 /** Runtime settings intentionally exposed to the Studio Bridge. */
 export const STUDIO_RUNTIME_SETTING_KEYS = [
-	...GUI_SETTING_KEYS,
-	"modelRoles.judge",
-	"claudeResets.autoRedeem5h",
-	"claudeResets.autoRedeemWeekly",
-	"claudeResets.autoRedeemFable",
-	"claudeResets.minBlockedMinutes",
-	"claudeResets.keepCredits",
-	"claudeResets.salvageHorizonHours",
-	"mcp.startupTimeoutMs",
-	"ttsr.judge",
-	"edit.autoRepair.enabled",
-	"features.unexpectedStopDetection",
-	"extendedContext",
-	"compaction.asyncEnabled",
-	"compaction.methodOrder",
-	"providers.openai-codex.codeMode",
-	"plan.autosave",
-	"plan.autosaveDir",
-	"retry.waitForUsageReset",
-	"compaction.experimentalContextManagement",
-	"task.enableEffort",
-	"task.maxEffort",
-	"task.agentServiceTierOverrides",
-	"providers.autoThinkingMaxEffort",
-	"images.describeForTextModels",
-	"images.questionTimeoutMs",
-] as const;
+	...new Set([
+		...GUI_SETTING_KEYS,
+		"modelRoles.judge",
+		"claudeResets.autoRedeem5h",
+		"claudeResets.autoRedeemWeekly",
+		"claudeResets.autoRedeemFable",
+		"claudeResets.minBlockedMinutes",
+		"claudeResets.keepCredits",
+		"claudeResets.salvageHorizonHours",
+		"mcp.startupTimeoutMs",
+		"ttsr.judge",
+		"edit.autoRepair.enabled",
+		"features.unexpectedStopDetection",
+		"extendedContext",
+		"compaction.asyncEnabled",
+		"compaction.methodOrder",
+		"providers.openai-codex.codeMode",
+		"plan.autosave",
+		"plan.autosaveDir",
+		"retry.waitForUsageReset",
+		"compaction.experimentalContextManagement",
+		"task.enableEffort",
+		"task.maxEffort",
+		"task.agentServiceTierOverrides",
+		"providers.autoThinkingMaxEffort",
+		"images.describeForTextModels",
+		"images.questionTimeoutMs",
+		"providers.fetch",
+		"secrets.enabled",
+		"tools.approvalKeys",
+		"input.confirmClear",
+		"input.confirmExit",
+		"input.confirmInterrupt",
+		"input.continueShortcuts",
+		"paste.largeMenuThreshold",
+	] as const),
+];
 
 export type StudioRuntimeSettingKey = (typeof STUDIO_RUNTIME_SETTING_KEYS)[number];
 
@@ -327,6 +354,14 @@ export interface StudioRuntimeSettingsSnapshot extends Required<GuiSettingsSnaps
 	"providers.autoThinkingMaxEffort": SettingValue<"providers.autoThinkingMaxEffort">;
 	"images.describeForTextModels": boolean;
 	"images.questionTimeoutMs": number;
+	"providers.fetch": SettingValue<"providers.fetch">;
+	"secrets.enabled": SettingValue<"secrets.enabled">;
+	"tools.approvalKeys": SettingValue<"tools.approvalKeys">;
+	"input.confirmClear": SettingValue<"input.confirmClear">;
+	"input.confirmExit": SettingValue<"input.confirmExit">;
+	"input.confirmInterrupt": SettingValue<"input.confirmInterrupt">;
+	"input.continueShortcuts": SettingValue<"input.continueShortcuts">;
+	"paste.largeMenuThreshold": number;
 }
 
 export interface StudioRuntimeSettingsActivation {
@@ -342,12 +377,12 @@ export interface StudioRuntimeSettingsActivation {
 
 export type StudioRuntimeSettingValue = StudioRuntimeSettingsSnapshot[StudioRuntimeSettingKey];
 
-export class StudioRuntimeSettingsError extends Error {
+export class StudioRuntimeSettingsError extends StudioDomainError {
 	constructor(
 		readonly code: "INVALID_ARGUMENT" | "COMMAND_BLOCKED",
 		message: string,
 	) {
-		super(message);
+		super(code, message);
 		this.name = "StudioRuntimeSettingsError";
 	}
 }
@@ -373,6 +408,9 @@ export function isStudioRuntimeSettingValue(
 	switch (key) {
 		case "modelRoles.judge":
 			return typeof value === "string" && value.length <= 4096 && !/[\u0000-\u001f]/u.test(value);
+		case "input.continueShortcuts":
+			return Array.isArray(value) && value.every(key => key === "." || key === "c");
+		case "input.confirmInterrupt":
 		case "edit.autoRepair.enabled":
 		case "extendedContext":
 		case "compaction.asyncEnabled":
@@ -387,6 +425,7 @@ export function isStudioRuntimeSettingValue(
 		case "claudeResets.salvageHorizonHours":
 		case "mcp.startupTimeoutMs":
 		case "images.questionTimeoutMs":
+		case "paste.largeMenuThreshold":
 			return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2147483647;
 		case "task.agentServiceTierOverrides":
 			return (
@@ -409,6 +448,11 @@ export function isStudioRuntimeSettingValue(
 		case "ttsr.judge":
 		case "task.maxEffort":
 		case "providers.autoThinkingMaxEffort":
+		case "providers.fetch":
+		case "tools.approvalKeys":
+		case "input.confirmClear":
+		case "input.confirmExit":
+		case "secrets.enabled":
 		case "features.unexpectedStopDetection":
 			return typeof value === "string" && RUNTIME_SETTING_HANDLES[key].enumValues?.includes(value) === true;
 		case "compaction.methodOrder":
@@ -541,6 +585,14 @@ export class StudioRuntimeSettingsService {
 			),
 			"images.describeForTextModels": structuredClone(cfgImagesDescribeForTextModels.get(this.session.settings)),
 			"images.questionTimeoutMs": structuredClone(cfgImagesQuestionTimeoutMs.get(this.session.settings)),
+			"providers.fetch": cfgProvidersFetch.get(this.session.settings),
+			"secrets.enabled": cfgSecretsEnabled.get(this.session.settings),
+			"tools.approvalKeys": cfgToolsApprovalKeys.get(this.session.settings),
+			"input.confirmClear": cfgConfirmClear.get(this.session.settings),
+			"input.confirmExit": cfgConfirmExit.get(this.session.settings),
+			"input.confirmInterrupt": cfgConfirmInterrupt.get(this.session.settings),
+			"input.continueShortcuts": cfgContinueShortcuts.get(this.session.settings),
+			"paste.largeMenuThreshold": cfgPasteLargeMenuThreshold.get(this.session.settings),
 		};
 	}
 

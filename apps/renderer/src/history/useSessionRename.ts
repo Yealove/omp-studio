@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
+import { useRef } from "react";
+import { useOwnerRef, useOwnerState, useSessionLifetime } from "../conversationWorkspace/SessionSurface";
 import type { Dispatch, SetStateAction } from "react";
 import type { OperatorInvokeOutcome, SessionHistoryEntry, SessionHistoryReadModel, SessionId, ThreadId, WorkspaceId } from "@omp-studio/client-contract";
 import type { OperatorStateSnapshot } from "@omp-studio/studio-protocol";
@@ -21,19 +23,21 @@ interface useSessionRenameInput {
   refreshHistoryAfterTitle: (workspaceId?: WorkspaceId) => Promise<SessionHistoryReadModel | undefined>;
   patchSessionHistoryMetadata: (sessionId: SessionId, patch: SessionHistoryMetadataPatch) => void;
   setShellNotice: Dispatch<SetStateAction<{ text: string; icon: IconName; } | null>>;
+  renameChat: (sessionId: SessionId, title: string) => Promise<string>;
   ensureWorkspaceActive: (workspaceId?: WorkspaceId) => Promise<void>;
 }
 
-export function useSessionRename({ renameTargetSessionId, selected, renameTargetWorkspaceId, threadTitle, workspaceActionQueue, snapshot, can, client, refreshHistoryAfterTitle, patchSessionHistoryMetadata, setShellNotice, ensureWorkspaceActive }: useSessionRenameInput) {
+export function useSessionRename({ renameTargetSessionId, selected, renameTargetWorkspaceId, threadTitle, workspaceActionQueue, snapshot, can, client, refreshHistoryAfterTitle, patchSessionHistoryMetadata, setShellNotice, ensureWorkspaceActive, renameChat }: useSessionRenameInput) {
   const { resolvedLanguage } = useI18n();
+  const { scope, isCurrent } = useSessionLifetime();
   const zhRef = useRef(resolvedLanguage === "zh");
   zhRef.current = resolvedLanguage === "zh";
   /** 顶栏「重命名对话」模态：builtin.rename 持久化到会话标题槽。 */
-  const [renameOpen, setRenameOpen] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState<string | undefined>(undefined);
-  const renameContextRef = useRef<{ sessionId?: SessionId; threadId?: ThreadId; workspaceId?: WorkspaceId } | undefined>(undefined);
+  const [renameOpen, setRenameOpen] = useOwnerState(scope, false);
+  const [renameValue, setRenameValue] = useOwnerState(scope, "");
+  const [renameBusy, setRenameBusy] = useOwnerState(scope, false);
+  const [renameError, setRenameError] = useOwnerState<string | undefined>(scope, undefined);
+  const renameContextRef = useOwnerRef<{ sessionId?: SessionId; threadId?: ThreadId; workspaceId?: WorkspaceId } | undefined>(scope, undefined);
   /** initialTitle：行级菜单显式传入所在行标题；顶栏缺省用当前查看会话标题。 */
   const openRenameDialog = (initialTitle?: string, context?: { sessionId?: SessionId; threadId?: ThreadId; workspaceId?: WorkspaceId }) => {
     renameContextRef.current = context ?? {
@@ -51,22 +55,35 @@ export function useSessionRename({ renameTargetSessionId, selected, renameTarget
     setRenameError(undefined);
     setRenameBusy(true);
     void workspaceActionQueue.enqueue(async () => {
+      if (!isCurrent()) return;
       const zh = zhRef.current;
+      const finishRename = (title: string) => {
+        if (!isCurrent()) return;
+        setShellNotice({
+          text: zhRef.current ? `已重命名为「${title}」` : `Renamed to "${title}"`,
+          icon: "check",
+        });
+        setRenameOpen(false);
+      };
       try {
         const context = renameContextRef.current;
         const targetSessionId = context?.sessionId ?? renameTargetSessionId;
         const targetThreadId = context?.threadId ?? selected?.threadId;
         const targetWorkspaceId = context?.workspaceId ?? renameTargetWorkspaceId;
+        if (targetWorkspaceId === CHAT_WORKSPACE_ID && targetSessionId) {
+          const title = await renameChat(targetSessionId, next);
+          if (!isCurrent()) return;
+          patchSessionHistoryMetadata(targetSessionId, { title });
+          await refreshHistoryAfterTitle(targetWorkspaceId);
+          finishRename(title);
+          return;
+        }
         if (!generate && targetSessionId && snapshot?.sessionId && can("session.history.rename")) {
           const handle = await client.command("session.history.rename", { sessionId: snapshot.sessionId, targetSessionId, title: next });
           const outcome = await waitReceipt<{ result: { targetSessionId: string; title: string } }>(client, handle.requestId);
           patchSessionHistoryMetadata(targetSessionId, { title: outcome.result.title });
           await refreshHistoryAfterTitle(targetWorkspaceId);
-          setShellNotice({
-            text: zh ? `已重命名为「${outcome.result.title}」` : `Renamed to "${outcome.result.title}"`,
-            icon: "check",
-          });
-          setRenameOpen(false);
+          finishRename(outcome.result.title);
           return;
         }
         let renamedSessionId = targetSessionId;
@@ -79,6 +96,7 @@ export function useSessionRename({ renameTargetSessionId, selected, renameTarget
             throw new Error(zh ? "当前查看会话缺少 threadId，无法重命名" : "Current session is missing threadId and cannot be renamed");
           }
           await ensureWorkspaceActive(targetWorkspaceId);
+          if (!isCurrent()) return;
           const resume = await client.command("session.resume", { threadId: targetThreadId });
           const resumed = await waitReceipt<OperatorStateSnapshot>(client, resume.requestId);
           if (selected?.sessionId !== undefined && resumed.sessionId !== selected.sessionId) {
@@ -86,6 +104,7 @@ export function useSessionRename({ renameTargetSessionId, selected, renameTarget
           }
           renamedSessionId = resumed.sessionId;
         }
+        if (!isCurrent()) return;
         const handle = await client.command("operator.invoke", { commandId: "builtin.rename", arguments: next });
         const outcome = await waitReceipt<OperatorInvokeOutcome>(client, handle.requestId);
         if (renamedSessionId !== undefined && outcome.snapshot.sessionId !== renamedSessionId) {
@@ -106,11 +125,7 @@ export function useSessionRename({ renameTargetSessionId, selected, renameTarget
           throw new Error(zh ? "重命名回执或历史记录未确认目标标题" : "Rename receipt or history did not confirm the target title");
         }
         if (renamedSessionId !== undefined) patchSessionHistoryMetadata(renamedSessionId, { title: confirmedTitle });
-        setShellNotice({
-          text: zh ? `已重命名为「${confirmedTitle}」` : `Renamed to "${confirmedTitle}"`,
-          icon: "check",
-        });
-        setRenameOpen(false);
+        finishRename(confirmedTitle);
       } catch (error) {
         setRenameError(hostErrorMessage(error, zh ? "重命名失败" : "Rename failed"));
       } finally {

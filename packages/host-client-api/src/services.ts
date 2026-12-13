@@ -1,5 +1,6 @@
-import type { CommandInput, CommandResult, QueryInput, QueryResult } from "@omp-studio/client-contract";
-import type { ModelServicesCommandResultMap } from "@omp-studio/studio-protocol";
+import type { CommandInput, CommandResult, GitLabQuery, QueryInput, QueryResult } from "@omp-studio/client-contract";
+import type { ModelServicesCommandResultMap, SessionKind } from "@omp-studio/studio-protocol";
+import type { ManagedSkillSourceRegistry } from "./managed-skill-provenance.js";
 import type { ModelAdaptationInput, ModelAdaptationResult, ModelCatalogRefreshResult } from "@omp-studio/client-contract";
 /**
  * Injected service ports consumed by {@link StudioHostClientFacade}.
@@ -28,6 +29,7 @@ import type {
   ClientErrorCode,
   ConversationTranscriptReadPage,
   ConfigWriteResult,
+  ContinueTurnOutcome,
   DiagnosticEntryId,
   ExtensibilityReadModel,
   McpLogsReadModel,
@@ -58,6 +60,8 @@ import type {
   OperatorInvokeOutcome,
   OpaqueCursor,
   SessionTreeCommandOutcome,
+  SessionForkOutcome,
+  SessionRewindOutcome,
   RuntimeChannel,
   RuntimeInstallState,
   RuntimeDisconnectCode,
@@ -82,7 +86,6 @@ import type {
   GitCommitDiffReadModel,
   GitExecuteInput,
   GitOperationResult,
-  GitHubAuthReadModel,
   GitHubPullRequestListReadModel,
   GitHubPullRequestDetailReadModel,
   GitHubChecksReadModel,
@@ -114,6 +117,7 @@ import {
   type HostBackend,
   type RuntimePublication,
   type StudioBtwForward,
+  type StudioTanForward,
   type StudioConversationForward,
   type StudioInteractionForward,
   type StudioTelemetryForward,
@@ -252,6 +256,16 @@ export interface HostRuntimeAccess {
   readonly session?: StudioRuntimeSessionController;
   /** Live session holder so transcript reads follow workspace/runtime rebind. */
   readonly currentSession?: () => StudioRuntimeSessionController | undefined;
+  /** Borrow a healthy resident for model reads without binding the current context. */
+  readonly readModelSession?: () => {
+    readonly controller: StudioRuntimeSessionController;
+    readonly snapshot: OperatorStateSnapshot;
+    readonly runtimeVersion?: string;
+    readonly upstreamCommit?: string;
+    readonly isCurrent?: () => boolean;
+  } | undefined;
+  /** Draft contexts can read configuration without starting a Runtime. */
+  readonly deferRuntimeForModelRead?: () => boolean;
   /**
    * Optional test/composition seam. When omitted, the facade calls
    * `currentSession()?.readTranscript` / `session.readTranscript`.
@@ -308,6 +322,7 @@ export interface HostRuntimeAccess {
   readonly onConversationResync?: (listener: (reason: string) => void) => () => void;
   readonly onTelemetryEvent?: (listener: (event: StudioTelemetryForward) => void) => () => void;
   readonly onInteractionEvent?: (listener: (event: StudioInteractionForward) => void) => () => void;
+  readonly onTanEvent?: (listener: (event: StudioTanForward) => void) => () => void;
   readonly onBtwEvent?: (listener: (event: StudioBtwForward) => void) => () => void;
   /** Optional for older Runtime/composition roots; no command/receipt fallback. */
   readonly readComputer?: StudioRuntimeSessionController["readComputer"];
@@ -333,16 +348,21 @@ export type HostInvokeOutcome =
   | OperatorStateSnapshot
   | OperatorInvokeOutcome
   | SessionTreeCommandOutcome
+  | SessionForkOutcome
+  | SessionRewindOutcome
   | BtwAskOutcome
   | BtwBranchOutcome
+  | ContinueTurnOutcome
   | StudioRuntimeSettingsGetResult
   | StudioRuntimeSettingsSetResult
   | StudioPlanSaveAndQuitResult
   | ModelServicesCommandResultMap[keyof ModelServicesCommandResultMap];
 
 /** One session-history row as supplied by the Host-side catalog provider. */
-export interface HostCatalogEntry {
+export interface HostCatalogEntry extends Pick<import("@omp-studio/studio-host").SessionCatalogEntry, "parentSessionId" | "rootSessionId" | "forkPointId" | "originLeafId" | "branchCount" | "branches"> {
+  readonly sessionKind?: SessionKind;
   readonly waitingForApproval?: boolean;
+  readonly lastTurnError?: boolean;
   /** Opaque OMP session identity; the facade derives all public ids from it deterministically. */
   readonly sessionId: string;
   /** Safe display title; the facade bounds and sanitizes it again. */
@@ -358,6 +378,8 @@ export interface HostCatalogEntry {
   readonly origin?: "studio" | "cli" | "unknown";
   /** OMP v18 global session pin state; absent is treated as unpinned for old providers. */
   readonly pinned?: boolean;
+  /** Opaque identity of the session this one was forked from. */
+  readonly forkedFromSessionId?: string;
 }
 
 /**
@@ -368,18 +390,22 @@ export interface HostCatalogEntry {
 export interface HostSessionCatalogProvider {
   /** Omit workspaceId to retain the active-workspace compatibility path. */
   list(input?: { readonly workspaceId?: WorkspaceId }): HostCatalogEntry[] | Promise<HostCatalogEntry[]>;
-  locate?(sessionId: string): Promise<readonly {
+  locate?(sessionId: string, input?: { readonly workspaceId?: WorkspaceId; readonly allowPrefix?: boolean }): Promise<readonly {
     readonly workspaceId: WorkspaceId;
     readonly workspaceName: string;
     readonly entry: HostCatalogEntry;
   }[]>;
   /**
-   * Resolve a thread id to its session when the session is not in any list
+   * Resolve a thread id to its session identity and kind when it is not in any list
    * view — a fresh session without a conversation message yet. Returns
    * undefined when no catalog session derives the given thread id.
    */
-  resolveThreadId?(threadId: string): Promise<string | undefined>;
+  resolveThread?(threadId: string): Promise<Pick<HostCatalogEntry, "sessionId" | "sessionKind"> | undefined>;
 }
+
+export type HostManagedSkillSources = (
+  sessionIds: readonly string[],
+) => ManagedSkillSourceRegistry | undefined | Promise<ManagedSkillSourceRegistry | undefined>;
 
 /** Runtime-independent persistent transcript reader owned by the Host/Broker. */
 export interface HostSessionArchiveProvider {
@@ -488,8 +514,10 @@ export type HostRuntimeInstallProbe = () => RuntimeInstallState | Promise<Runtim
  * the facade only publishes the public read model and write receipts.
  */
 export interface HostModelsService {
+  previewProviderIcon?(value: string): Promise<{ image?: string }>;
   resolveAdaptation?(input: ModelAdaptationInput): Promise<ModelAdaptationResult>;
   refreshCatalog?(): Promise<ModelCatalogRefreshResult>;
+  syncCatalogOnStartup?(options?: { readonly maxAgeMs?: number }): Promise<ModelCatalogRefreshResult | undefined>;
   get(): ModelConfigReadModel | Promise<ModelConfigReadModel>;
   upsertProvider(input: ModelProviderUpsertInput): ConfigWriteResult | Promise<ConfigWriteResult>;
   deleteProvider(input: { readonly id: string; readonly expectedHash?: string }): ConfigWriteResult | Promise<ConfigWriteResult>;
@@ -501,7 +529,7 @@ export interface HostModelsService {
   setRoleStorage(input: { readonly storage: "global" | "project" }): ConfigWriteResult | Promise<ConfigWriteResult>;
   setFallback(input: ModelFallbackSetInput): ConfigWriteResult | Promise<ConfigWriteResult>;
   setProviderOrder(input: { readonly order: ReadonlyArray<string> }): ConfigWriteResult | Promise<ConfigWriteResult>;
-  writeModelsYml(input: {
+  writeModelsYml(input: { readonly fallbackImageCountBudget: number | "off" | null; readonly expectedHash?: string } | {
     readonly text: string;
     readonly expectedHash?: string;
     readonly overlay?: ModelProviderUpsertInput;
@@ -534,23 +562,12 @@ export interface HostExtensibilityService {
     readonly scope?: "user" | "project";
   }): ConfigWriteResult | Promise<ConfigWriteResult>;
   /**
-   * Whole-skill enable/disable: toggles the winning SKILL.md frontmatter
-   * `enabled` field. `scope` maps user → global, project → workspace;
-   * builtin skills are rejected.
+   * Whole-skill enable/disable: toggles the discovered SKILL.md frontmatter
+   * `enabled` field. Builtin skills are rejected.
    */
-  setSkillEnabled(input: {
-    readonly name: string;
-    readonly enabled: boolean;
-    readonly scope?: "user" | "project";
-  }): ConfigWriteResult | Promise<ConfigWriteResult>;
-  /**
-   * Open the winning skill directory in the system file manager. Paths stay
-   * in the adapter; the Renderer only supplies the skill name.
-   */
-  revealSkill(input: {
-    readonly name: string;
-    readonly scope?: "user" | "project";
-  }): ConfigWriteResult | Promise<ConfigWriteResult>;
+  setSkillEnabled(input: CommandInput<"skills.setEnabled">): ConfigWriteResult | Promise<ConfigWriteResult>;
+  /** Open a discovered skill directory; the filesystem path stays in the adapter. */
+  revealSkill(input: CommandInput<"skills.reveal">): ConfigWriteResult | Promise<ConfigWriteResult>;
   /**
    * Open the native OMP skills root (user or project). Creates it if missing.
    */
@@ -603,6 +620,7 @@ export interface HostWorkspaceService {
   remove?(input: { readonly workspaceId: WorkspaceId; readonly deleteSessions?: boolean }): Promise<WorkspaceListReadModel>;
   /** Change the display name only; the id, path and sessions stay unchanged. */
   rename?(input: { readonly workspaceId: WorkspaceId; readonly name: string }): Promise<WorkspaceListReadModel>;
+  move?(input: CommandInput<"workspace.move">): Promise<WorkspaceListReadModel>;
 }
 
 /** Host-owned workspace-relative file tree and mutation adapter. */
@@ -670,6 +688,10 @@ export interface HostGitService {
   dispose?(): void;
 }
 
+export interface HostGitLabService {
+  query<K extends GitLabQuery>(name: K, input: QueryInput<K>): Promise<QueryResult<K>>;
+}
+
 /** Host-owned GitHub CLI adapter. Tokens and gh configuration never cross this port. */
 export interface HostGitHubService {
   /** Optional: GitHub reads and commands accept `repositoryPath` for nested repositories. */
@@ -700,7 +722,7 @@ export interface HostUsageService {
    * Loopback endpoint of the native statistics dashboard. Starts the dashboard
    * when nothing is listening yet, so `available` means a server answered.
    */
-  dashboard?(): Promise<import("@omp-studio/client-contract").StatsDashboardReadModel>;
+  dashboard?(input?: QueryInput<"stats.dashboard">): Promise<QueryResult<"stats.dashboard">>;
 }
 
 /** Input accepted by the semantic interaction responder. */
@@ -721,7 +743,7 @@ export interface HostInteractionRespondInput {
  * fabricates a completion.
  */
 export interface HostSemanticCommandService {
-  create?(input?: { readonly noContextFiles?: boolean; readonly model?: string }): OperatorStateSnapshot | Promise<OperatorStateSnapshot>;
+  create?(input?: CommandInput<"session.create">): OperatorStateSnapshot | Promise<OperatorStateSnapshot>;
   resume(input: { readonly threadId: ThreadId; readonly model?: string }): OperatorStateSnapshot | Promise<OperatorStateSnapshot>;
   drop(input: {
     readonly threadId: ThreadId;
@@ -754,14 +776,16 @@ export interface HostSemanticCommandService {
    * rejected / outcome_unknown rows stay aligned with the same command.
    * The Host remains the sole operation owner. `operator.invoke` returns
    * an `OperatorInvokeOutcome` (command output beside the snapshot);
-   * `session.tree.navigate` / `session.tree.branch` return the snapshot plus
-   * editor fill-back; `btw.ask` returns the ephemeral id and branch token,
-   * `btw.branch` the branch outcome; every other operation returns the
-   * post-command snapshot.
+   * tree navigation, fork and rewind return their complete outcomes plus the
+   * snapshot (including editor rich text/images); `btw.ask` returns the ephemeral id and branch token,
+   * `btw.branch` the branch outcome; `core.continue` returns whether the turn
+   * started and how it resumed. Workbench operations, including focused subagent
+   * commands, return their domain result alongside the post-command snapshot.
    */
   invoke?(
     operation: StudioOperation,
     requestId?: CommandRequestId,
+    expectedSessionId?: string,
   ):
     | HostInvokeOutcome
     | Promise<HostInvokeOutcome>;
@@ -801,6 +825,7 @@ export function createDefaultHostDiagnosticsFactory(): HostDiagnosticsFactory {
 const CLIENT_ERROR_CODES: Record<ClientErrorCode, true> = {
   UNAVAILABLE: true,
   INVALID_ARGUMENT: true,
+  COMMAND_UNKNOWN: true,
   STALE_EPOCH: true,
   STATE_VERSION_CONFLICT: true,
   CAPABILITY_UNAVAILABLE: true,
@@ -809,6 +834,9 @@ const CLIENT_ERROR_CODES: Record<ClientErrorCode, true> = {
   OUTCOME_UNKNOWN: true,
   INTERNAL_ERROR: true,
   CURSOR_STALE: true,
+  BUSY_STREAMING: true,
+  BUSY_COMPACTING: true,
+  REWIND_CONFLICT: true,
 };
 
 /** Narrow check for an already-shaped ClientError (e.g. thrown by a service). */
@@ -856,6 +884,9 @@ function mapStudioHostError(error: StudioHostError): ClientError {
     case "CAPABILITY_UNAVAILABLE":
       return { code: "CAPABILITY_UNAVAILABLE", message: error.message };
     case "BUSY_STREAMING":
+    case "BUSY_COMPACTING":
+    case "REWIND_CONFLICT":
+      return { code: error.code, message: error.message };
     case "COMMAND_BLOCKED":
     case "INTERACTION_STALE":
     case "NOT_OWNER":

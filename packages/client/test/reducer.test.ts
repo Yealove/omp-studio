@@ -35,7 +35,7 @@ import type {
   WorkspaceId,
   ResidentsReadModel,
 } from "@omp-studio/client-contract";
-import type { CommandId, OperatorStateSnapshot } from "@omp-studio/studio-protocol";
+import type { AgentId, CommandId, OperatorStateSnapshot, TanSessionView } from "@omp-studio/studio-protocol";
 
 import { MemoryClientTransport } from "../src/memory-transport.js";
 import {
@@ -515,6 +515,31 @@ test("stale-session telemetry consumes its cursor without replacing current tele
   assert.equal(state.connection.resyncRequired, false);
 });
 
+test("a tangent follow-up updates its card while stale sessions and resync cannot repopulate it", () => {
+  const first: TanSessionView = {
+    tanId: "review", name: "Review", agentId: "task-1" as AgentId, status: "running",
+    work: "Review changes", startedAt: TS, followUps: [], canFollowUp: true,
+  };
+  const answered: TanSessionView = {
+    ...first, status: "completed", followUps: [{ id: "u1", status: "completed", prompt: "Why?", reply: "Because", startedAt: TS }],
+  };
+  const update = (cursor: number, sessionId: string, tan: TanSessionView): ClientEvent => ({
+    ...base(String(cursor), { runtimeEpoch: 1 as RuntimeEpoch }),
+    kind: "tan.changed", sessionId: sessionId as SessionId, eventSeq: cursor, tan,
+  });
+  let state = reduceClientState(bootedState(), { type: "event", event: update(11, "sess-1", first) });
+  state = reduceClientState(state, { type: "event", event: update(12, "sess-1", answered) });
+  state = reduceClientState(state, { type: "event", event: update(13, "archived", first) });
+  assert.deepEqual(state.entities.tans, { review: answered });
+  assert.equal(state.connection.cursor, "13");
+
+  state = reduceClientState(state, { type: "event", event: update(15, "sess-1", first) });
+  assert.equal(state.connection.resyncRequired, true);
+  assert.deepEqual(state.entities.tans, {});
+  state = reduceClientState(state, { type: "event", event: update(14, "sess-1", first) });
+  assert.deepEqual(state.entities.tans, {});
+});
+
 test("btw.changed writes the side-channel snapshot for the live session", () => {
   let state = bootedState();
   const snapshot = { ephemeralId: "ephemeral-1", status: "running" as const, text: "partial" };
@@ -771,9 +796,9 @@ test("a runtime epoch change via snapshot marks in-flight commands outcome_unkno
   }
 });
 
-test("workspace commands survive the Runtime epoch change they trigger", () => {
+for (const commandName of ["workspace.open", "workspace.move"] as const) test(commandName + " survives the Runtime epoch change it triggers", () => {
   let state = bootedState();
-  state = issue(state, "workspace.open", REQ_1);
+  state = issue(state, commandName, REQ_1);
   state = reduceClientState(state, { type: "event", event: accepted(REQ_1, 11) });
   state = reduceClientState(state, { type: "event", event: snapshotEvent(12, snapshot(2, 2)) });
   assert.equal(state.commands[REQ_1]?.status, "accepted");
@@ -974,6 +999,7 @@ test("sensitive mutations are blocked with RESYNC_REQUIRED while resync is requi
   }
   assert.equal(isSensitiveCommand("session.resume"), true);
   assert.equal(isSensitiveCommand("core.continue"), true);
+  assert.equal(isSensitiveCommand("richText.submit"), true);
   assert.equal(isSensitiveCommand("interaction.respond"), true);
   assert.equal(isSensitiveCommand("btw.ask"), true);
   assert.equal(isSensitiveCommand("btw.branch"), true);
@@ -981,6 +1007,9 @@ test("sensitive mutations are blocked with RESYNC_REQUIRED while resync is requi
   assert.equal(isSensitiveCommand("runtime.settings.get"), false);
   assert.equal(isSensitiveCommand("runtime.settings.set"), true);
   assert.equal(isSensitiveCommand("mode.plan.review.saveAndQuit"), true);
+  assert.equal(isSensitiveCommand("agent.command.invoke"), true);
+  assert.equal(isSensitiveCommand("agent.view.focus"), false);
+  assert.equal(isSensitiveCommand("skills.managed.delete"), true);
   // workspace mutations change Host-side selection, so they are sensitive too
   assert.equal(isSensitiveCommand("workspace.open"), true);
   assert.equal(isSensitiveCommand("workspace.pick"), true);

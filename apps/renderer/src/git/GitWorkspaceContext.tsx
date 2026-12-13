@@ -82,6 +82,13 @@ export function GitWorkspaceProvider({ client, workspaceId, repositoryPath: scop
   const [activeRequest, setActiveRequest] = useState<ActiveRequest>();
   const [revision, setRevision] = useState(0);
   const [githubRevision, setGithubRevision] = useState(0);
+  useEffect(() => {
+    if (preview || !workspaceId) return;
+    return client.subscribe({ scope: "all" }, event => {
+      if (event.kind === "git.repository.changed" && event.repository.workspaceId === workspaceId &&
+          event.repository.reason === "collaboration") setGithubRevision(value => value + 1);
+    });
+  }, [client, workspaceId, preview]);
   const lock = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);

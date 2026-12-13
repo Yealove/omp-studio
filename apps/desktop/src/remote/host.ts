@@ -8,6 +8,7 @@ import { createDesktopHostComposition } from "../host-composition.js";
 import { createDesktopRuntimeSessionPort } from "../runtime-session.js";
 import { createDesktopGitService } from "../git-service.js";
 import { createDesktopGithubService } from "../github-service.js";
+import { DesktopGitLabService } from "../gitlab-service.js";
 import { GitWriteQueue, HostProcessRunner } from "../git-process.js";
 import { createWorkspaceFileService } from "../workspace-files.js";
 import { createSystemFileService } from "../system-files.js";
@@ -35,7 +36,7 @@ export interface RemoteHost {
   replaceMemoryCredentials?(entries: MemoryCredentialEntry[]): void;
   readonly composition: DesktopHostComposition;
   workspacePath(workspaceId: string): string;
-  registerWorkspace(path: string): Promise<WorkspaceListReadModel>;
+  registerWorkspace(path: string, name?: string): Promise<WorkspaceListReadModel>;
   close(): Promise<void>;
 }
 
@@ -55,7 +56,7 @@ export async function createRemoteHost(options: RemoteHostOptions): Promise<Remo
   process.env.NO_PROXY = "localhost,127.0.0.1,::1";
   const log = createHostFileLog({ directory: join(stateDirectory, "logs") });
   const memoryCredentials = new TransientMemoryCredentials();
-  const runtimes = createDesktopRuntimeSessionPort({ log, memoryCredentials });
+  const runtimes = createDesktopRuntimeSessionPort({ log, memoryCredentials, workspaces: registry });
   const runner = new HostProcessRunner();
   const queue = new GitWriteQueue();
   const pickDirectory = async (): Promise<undefined> => { throw new Error("Choose a remote directory with workspace.register"); };
@@ -76,6 +77,7 @@ export async function createRemoteHost(options: RemoteHostOptions): Promise<Remo
       await composition?.rebindWorkspace(undefined);
     },
     deleteWorkspaceSessions: path => composition!.deleteWorkspaceSessions!(path),
+    moveWorkspace: (id, destination) => composition!.moveWorkspace!(registry, id, destination),
   });
   const { key: authorityKey, liveness } = remoteAuthority(stateDirectory);
   const unavailable = async (): Promise<never> => { throw new Error("Desktop system actions are unavailable on this remote Host"); };
@@ -108,6 +110,7 @@ export async function createRemoteHost(options: RemoteHostOptions): Promise<Remo
         workspaceFiles: createWorkspaceFileService({ registry }),
         systemFiles: createSystemFileService({ registry }),
         git, github,
+        gitlab: new DesktopGitLabService(registry, git, runner),
         catalog: createWorkspaceSessionCatalog(() => cwd, workspaceId => registry.get(workspaceId)?.canonicalPath, () => registry.list()),
         getWorkspaceCwd: () => cwd,
         getActiveWorkspace: () => {
@@ -131,9 +134,9 @@ export async function createRemoteHost(options: RemoteHostOptions): Promise<Remo
         if (!stored) throw new Error("Unknown remote workspace");
         return stored.canonicalPath;
       },
-      async registerWorkspace(path) {
+      async registerWorkspace(path, name) {
         if (!isAbsolute(path)) throw new Error("Remote workspace path must be absolute on the remote system");
-        const stored = await registry.upsertByPath(path, undefined, undefined, false);
+        const stored = await registry.upsertByPath(path, undefined, name?.trim() || undefined, false);
         return workspaces.open({ workspaceId: stored.workspaceId as WorkspaceId });
       },
       close: async () => { await host.shutdown(); await network.close(); },

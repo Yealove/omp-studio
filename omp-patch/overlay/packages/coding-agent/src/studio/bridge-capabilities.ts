@@ -8,6 +8,8 @@ import { WORKBENCH_OPERATION_KINDS } from "./workbench-protocol";
 
 export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"timeTravel.capture",
+	"session.rewind.fineGrained",
+	"session.handoff.local",
 	...COMPUTER_WORKSPACE_QUERY_KINDS,
 	...CONTEXT_VIEW_KINDS,
 	...RUNTIME_VIEW_KINDS,
@@ -17,6 +19,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"composer.predictions",
 	...WORKBENCH_OPERATION_KINDS,
 	...UPGRADE_OPERATION_KINDS,
+	"session.import.agy",
 	"runtime.pause",
 	"runtime.resume",
 	"runtime.snapshot",
@@ -31,6 +34,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"session.drop",
 	"turn.retry",
 	"core.continue",
+	"session.execute",
 	"core.prompt",
 	"core.steer",
 	"core.followUp",
@@ -61,6 +65,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"btw.abort",
 	"btw.branch",
 	"tan.start",
+	"tan.live",
 	"omfg.generate",
 	"omfg.amend",
 	"omfg.commit",
@@ -82,6 +87,10 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"session.tree.navigate",
 	"session.tree.branch",
 	"session.fork",
+	"session.fork.nonDestructive",
+	"session.rewind",
+	"session.rewind.execute",
+	"session.rewind.undo",
 	"session.handoff",
 	"session.model.set",
 	"session.thinking.set",
@@ -96,11 +105,15 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"remoteUi.standard",
 	"remoteUi.leaseGeneration",
 	"studio.locale",
+	"studio.forkGrants",
 	"tui.manualCompatibility",
 ] as const;
 
 /** Shared by the hello manifest and packaging's static expected identity. */
 export const STUDIO_LIMITED_CAPABILITIES: Readonly<Record<string, { limitations: readonly string[] }>> = {
+	"diagnostics.debug.capture": {
+		limitations: ["Requires the private artifact channel. CPU profiling depends on the Runtime inspector."],
+	},
 	"live.start": {
 		limitations: ["Requires a frontend-owned authenticated audio device and media sideband"],
 	},

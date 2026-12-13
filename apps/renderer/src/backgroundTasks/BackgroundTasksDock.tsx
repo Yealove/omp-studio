@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { ConversationBackgroundJobStrip } from "../conversation/ConversationBackgroundJobStrip";
+import { PREVIEW_STRIP_JOBS } from "../preview/backgroundTasksPreview";
 import type { StudioClient } from "@omp-studio/client-contract";
 import type { OperatorStateSnapshot, StudioJobSnapshot, StudioJobAgentLink } from "@omp-studio/studio-protocol";
 import { DockPanel, useDock, usePanelInstances } from "../dock/DockContext";
@@ -14,6 +17,8 @@ import { routeBrowserLink } from "../browser/browserLinks";
 import { useConversationView } from "../conversationWorkspace/Context";
 import { surfaceWindow, useSurfaceDocument } from "../dock/SurfaceContext";
 import { useWindowFocusStore } from "../dock/windowOrder";
+import { activityHub } from "../notifications/activityStore";
+import { notifyBackgroundTaskEvent } from "../settings/desktopNotice";
 
 const NO_JOBS: readonly StudioJobSnapshot[] = [];
 const NO_LINKS: readonly StudioJobAgentLink[] = [];
@@ -47,10 +52,13 @@ export function backgroundTasksDetailTarget(layout: DockLayout, activeWindowId: 
 }
 
 /** A card opens another surface, not another data source or another running task. */
-export function BackgroundTasksDock({ client, snapshot, sessionId, scopeKey, available, jobsReady, canListServices, canStopServices, canCancelJobs, workbenchVisible }: {
+export function BackgroundTasksDock({ client, snapshot, sessionId, workspaceName, scopeKey, available, jobsReady, canListServices, canStopServices, canCancelJobs, workbenchVisible, stripHost, onStatus }: {
+  stripHost?: HTMLElement | null;
+  onStatus?: (message: string) => void;
   client?: StudioClient | undefined;
   snapshot?: OperatorStateSnapshot | null | undefined;
   sessionId?: string | undefined;
+  workspaceName?: string | undefined;
   scopeKey: string;
   available: boolean;
   jobsReady: boolean;
@@ -70,7 +78,7 @@ export function BackgroundTasksDock({ client, snapshot, sessionId, scopeKey, ava
   const pointerFocus = useRef<{ button: HTMLButtonElement; id: string | null } | null>(null);
   const clickFocus = useRef<string | null | undefined>(undefined);
   const openPreview = (url: string, key: string) => routeBrowserLink(url, true, { reuse: true, reuseKey: JSON.stringify([dock.scope.target, dock.scope.project, key]), sessionId: dock.scope.session, documentId: view?.document.id, preview });
-  const { resolvedLanguage } = useI18n();
+  const { resolvedLanguage, t } = useI18n();
   const instanceKey = usePanelInstances("jobs").join("|");
   const ids = useMemo(() => instanceKey.split("|") as PanelId[], [instanceKey]);
   useLayoutEffect(() => {
@@ -127,19 +135,82 @@ export function BackgroundTasksDock({ client, snapshot, sessionId, scopeKey, ava
   const sourceDocument = useSyncExternalStore(subscribe, () => ids.map(id => hosts.get(id)).find(host => host.snapshot().visible && !host.surfaceSnapshot().hidden)?.surfaceSnapshot() ?? originDocument);
   const active = bodyVisible || summaryVisible;
   const source = useBackgroundTasks({
+    ...(preview && stripHost ? { previewJobs: PREVIEW_STRIP_JOBS } : {}),
+    onJobResult: (job, error) => onStatus?.(error ?? t("r195.jobs.cancelSent", { name: job.label })),
     ...(client ? { client } : {}), ...(sessionId ? { sessionId } : {}), scopeKey,
     jobs: jobsReady ? snapshot?.jobs ?? NO_JOBS : NO_JOBS, jobAgents: snapshot?.jobAgents ?? NO_LINKS,
-    mainAgentId: snapshot?.agents.find(agent => agent.kind === "main")?.agentId,
+    // Peer processes also report kind "main" and can sort ahead of this session's owner.
+    mainAgentId: snapshot?.agents.find(agent => agent.kind === "main" && !agent.peer)?.agentId,
     jobsReady, available, canListServices, canStopServices, canCancelJobs, active, expanded: bodyVisible, preview, document: sourceDocument,
   });
   const [now, setNow] = useState(Date.now);
-  const running = source.rows.some(row => row.active);
+  const stripRows = stripHost ? source.rows.filter(row => row.active && (row.job?.type === "bash" || row.job?.type === "eval")) : [];
+  const running = (bodyVisible && source.rows.some(row => row.active)) || (workbenchVisible && stripRows.length > 0);
+  const previousTasksRef = useRef<Map<string, { active: boolean; startedAt?: number }>>(new Map());
+  const zhRef = useRef(resolvedLanguage === "zh");
+  zhRef.current = resolvedLanguage === "zh";
   useEffect(() => {
-    if (!bodyVisible || !running) return;
+    if (preview) {
+      activityHub.clearBackgroundTaskScope(scopeKey);
+      previousTasksRef.current.clear();
+      return;
+    }
+    const targetId = dock.scope.target && dock.scope.target !== "local" ? dock.scope.target : null;
+    activityHub.setBackgroundTaskScope(
+      scopeKey,
+      source.rows.map((row) => ({
+        scopeKey,
+        key: row.key,
+        targetId,
+        ...(sessionId ? { sessionId } : {}),
+        ...(dock.scope.project ? { workspaceId: dock.scope.project } : {}),
+        label: row.label,
+        kind: row.kind,
+        state: row.state,
+        active: row.active,
+        failed: row.failed,
+        ...(row.kind === "service" && row.service.previewUrl ? { previewUrl: row.service.previewUrl } : {}),
+        ...(row.startedAt === undefined ? {} : { startedAt: row.startedAt }),
+      })),
+    );
+    const prev = previousTasksRef.current;
+    const next = new Map<string, { active: boolean; startedAt?: number }>();
+    const nowMs = Date.now();
+    for (const row of source.rows) {
+      const prior = prev.get(row.key);
+      next.set(row.key, { active: row.active, ...(row.startedAt === undefined ? {} : { startedAt: row.startedAt }) });
+      if (prior?.active && !row.active) {
+        const elapsed = row.startedAt !== undefined ? nowMs - row.startedAt : 0;
+        if (row.failed || (row.kind === "job" && row.state === "completed" && elapsed >= 15_000)) {
+          notifyBackgroundTaskEvent(
+            {
+              zh: zhRef.current,
+              targetId,
+              ...(dock.scope.project ? { workspaceId: dock.scope.project } : {}),
+              ...(workspaceName ? { workspaceName } : {}),
+              ...(sessionId ? { sessionId } : {}),
+              ...(snapshot?.sessionTitle ? { sessionTitle: snapshot.sessionTitle } : {}),
+            },
+            {
+              key: row.key,
+              label: row.label,
+              kind: row.kind,
+              failed: row.failed,
+              ...(row.kind === "service" && row.service.exitCode !== undefined ? { exitCode: row.service.exitCode } : {}),
+            },
+          );
+        }
+      }
+    }
+    previousTasksRef.current = next;
+  }, [preview, scopeKey, source.rows, sessionId, workspaceName, dock.scope.project, dock.scope.target, snapshot?.sessionTitle]);
+  useEffect(() => () => { activityHub.clearBackgroundTaskScope(scopeKey); }, [scopeKey]);
+  useEffect(() => {
+    if (!running) return;
     setNow(Date.now());
     const timer = setInterval(() => { if (!sourceDocument.hidden) setNow(Date.now()); }, 1000);
     return () => clearInterval(timer);
-  }, [bodyVisible, running, sourceDocument]);
+  }, [running, sourceDocument]);
   const meter = useMemo(() => buildBackgroundTasksMeter(source, { available, preview, marks, zh: resolvedLanguage === "zh" }),
     [source.rows, source.jobsReady, source.servicesState, available, preview, marks, resolvedLanguage]);
   const [intents, setIntents] = useState<{ scope: string; values: Partial<Record<PanelId, BackgroundTaskIntent>> }>({ scope: scopeKey, values: {} });
@@ -161,7 +232,29 @@ export function BackgroundTasksDock({ client, snapshot, sessionId, scopeKey, ava
       setIntents(current => ({ scope: scopeKey, values: { ...(current.scope === scopeKey ? current.values : {}), [id]: intent } }));
     }
   };
+  const openWindowRef = useRef(openWindow);
+  openWindowRef.current = openWindow;
+  const focusRequest = useSyncExternalStore(activityHub.subscribe, activityHub.getFocusRequest, activityHub.getFocusRequest);
+  useEffect(() => {
+    if (preview || !focusRequest || focusRequest.kind !== "background-task") return;
+    const currentTargetId = dock.scope.target === "local" ? null : dock.scope.target;
+    if (focusRequest.targetId !== undefined && focusRequest.targetId !== currentTargetId) return;
+    if (focusRequest.sessionId ? focusRequest.sessionId !== sessionId : (view && !view.active)) return;
+    if (focusRequest.workspaceId && focusRequest.workspaceId !== dock.scope.project) return;
+    activityHub.consumeFocusRequest(focusRequest.id);
+    openWindowRef.current(focusRequest.itemKey);
+  }, [preview, focusRequest, sessionId, dock.scope.target, dock.scope.project, view?.active]);
+  const openJob = (id?: string) => openWindow(stripRows.find(row => row.job?.jobId === id)?.key);
   return <>
+    {stripHost && stripRows.length > 0 && createPortal(
+      <ConversationBackgroundJobStrip jobs={stripRows.map(row => row.job!)} now={now}
+        canCancel={preview || (available && canCancelJobs)}
+        cancelReason={available ? t("r195.common.unknown") : t("common.unavailable")}
+        onFocus={openJob} onInspect={openJob}
+        onCancel={job => {
+          const row = stripRows.find(row => row.job === job);
+          if (row) void source.stop(row);
+        }} />, stripHost)}
     <DockPanelMeter id="jobs" value={meter} />
     {ids.map(id => <DockPanel id={id} key={id}>{visibility => <BackgroundTasksPanel key={scopeKey}
       source={source} client={client} sessionId={sessionId} scopeKey={scopeKey} available={available} onOpenPreview={openPreview}

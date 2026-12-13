@@ -1,6 +1,9 @@
 import type { AgentId, Generation, JobId, OpaqueCursor } from "./ids";
+import type { RichTextPart } from "./conversation";
 import type { JobWidgetView } from "./runtime-features";
 import type { JobActionsView } from "./job-actions";
+
+import type { ShellProgramStep } from "./shell-view.js";
 
 export type AgentStatus =
   | "starting"
@@ -38,7 +41,32 @@ export interface StudioAgentUsage {
   contextWindow?: number;
 }
 
+export interface SubagentRetryState {
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly nextRetryAt: number;
+  readonly errorSummary?: string;
+}
+
+export interface ExternalSourceCapabilities {
+  readonly canSteer?: boolean;
+  readonly canFollowUp?: boolean;
+  readonly canKill?: boolean;
+  readonly canRevive?: boolean;
+  readonly disabledReasons?: Readonly<Record<string, string>>;
+}
+
 export interface StudioAgentSnapshot {
+  /** Shared task input recorded at the subagent's session_init. */
+  sharedContext?: string;
+  retry?: SubagentRetryState;
+  source?: "native" | "extension";
+  extensionId?: string;
+  extensionName?: string;
+  capabilities?: ExternalSourceCapabilities;
+  mcpServers?: readonly string[] | "none";
+  skillsAllowlist?: readonly string[];
+  cacheRetention?: string;
   waitingOn?: string[];
   waiters?: Array<{ waiter: string; since: number; via: string[] }>;
   peer?: boolean;
@@ -74,11 +102,69 @@ export interface StudioAgentSnapshot {
   nestedPatchPaths?: string[];
   isolated?: boolean;
   canRevive?: boolean;
+  /** The agent definition explicitly disables long-term memory. */
+  memoryDisabled?: boolean;
+  /** Native task effort ceiling for the agent's current model, when capped. */
+  effectiveMaxEffort?: string;
+  peerMessagingEnabled?: boolean;
+  allowedSlashCommands?: readonly string[];
 }
+
+/** Mirror of the native focused-subagent command names; Runtime owns argument checks. */
+export const SUBAGENT_SLASH_COMMAND_KINDS = [
+  "btw", "copy", "effort", "export", "jobs", "model", "retry", "switch", "usage",
+  "advisor", "changelog", "computer", "context", "debug", "dirs", "dump", "extended-context",
+  "fast", "memory", "rename", "sampling", "session", "share", "skillful", "slow",
+  "stats", "todo", "tools", "trace", "ultrafast",
+] as const;
+
+export interface AgentCommandInvokeResult {
+  ok: boolean;
+  command: string;
+  output?: string;
+  message?: string;
+  agentInvoked?: boolean;
+  snapshot: StudioAgentSnapshot;
+}
+
+/** Peer discovery deliberately carries no cwd, session file or artifact path. */
+export interface StudioAgentPeerSnapshot {
+  id: string;
+  agentId?: string;
+  displayName: string;
+  projectLabel: string;
+  workspaceLabel?: string;
+  scope: "tree" | "external";
+  status: string;
+}
+
+export interface AgentPeersResult {
+  peers: readonly StudioAgentPeerSnapshot[];
+  peerMessagingEnabled: boolean;
+}
+
+export type AgentSubcommandsOperation =
+  | { kind: "agent.command.invoke"; agentId: AgentId; expectedGeneration: Generation; command: string; args?: string }
+  | { kind: "agent.view.focus"; agentId: AgentId | null };
+
+export interface AgentSubcommandsResultMap {
+  "agent.command.invoke": AgentCommandInvokeResult;
+  "agent.view.focus": { changed: boolean };
+}
+
+export const AGENT_SUBCOMMAND_KINDS = ["agent.command.invoke", "agent.view.focus"] as const;
 
 export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 export interface StudioJobSnapshot {
+  latestLine?: string;
+  source?: "native" | "extension";
+  extensionId?: string;
+  extensionName?: string;
+  capabilities?: ExternalSourceCapabilities;
+  programChain?: readonly ShellProgramStep[];
+  activeStep?: ShellProgramStep;
+  changedFilesCount?: number;
   caption?: string;
   jobId: JobId;
   generation: Generation;
@@ -133,6 +219,7 @@ export type AgentOperation =
       expectedGeneration: Generation;
       text: string;
       mode: "prompt" | "steer" | "followUp";
+      richText?: readonly RichTextPart[];
       images?: unknown[];
     }
   | { kind: "agent.kill"; agentId: AgentId; expectedGeneration: Generation }

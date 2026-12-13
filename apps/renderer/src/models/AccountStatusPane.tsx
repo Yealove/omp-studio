@@ -1,9 +1,10 @@
+import { readWorkbench } from "../workbenchRead";
 import { WorkspaceSection } from "../workspaces/Workspace";
 import { AppSelect } from "../AppSelect";
 import { AccountBudgetTable } from "./AccountBudgetTable";
 import { Icon } from "../icons";
 import "./accounts.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClientBootstrap,
   StudioClient,
@@ -12,9 +13,11 @@ import type {
   AccountQuotaWindow,
   AccountResetPolicy,
   AccountStatusResult,
+  SessionOAuthAccountsReadModel,
+  WorkbenchResultMap,
 } from "@omp-studio/studio-protocol";
 import { usePreviewMode } from "../preview/PreviewContext";
-import { PREVIEW_ACCOUNT_STATUS } from "../preview/accountsPreview";
+import { getPreviewAccountStatus, PREVIEW_SESSION_OAUTH } from "../preview/accountsPreview";
 import { useI18n } from "../i18n";
 import { hostErrorMessage, waitReceipt } from "../hostError";
 import { quotaResetLabel, quotaWindowLabel } from "./quotaLabels";
@@ -35,10 +38,15 @@ export function AccountStatusPane({
   capabilities?: ClientBootstrap["capabilityManifest"] | undefined;
 }) {
   const { preview, marks } = usePreviewMode();
-  const { resolvedLanguage } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
+  const locale = zh ? "zh-CN" : "en-US";
+  const previewStatus = useMemo(() => preview ? getPreviewAccountStatus(zh) : undefined, [preview, zh]);
+  const previewAccounts = useMemo(() => previewStatus ? new Map(previewStatus.accounts.map(account => [account.id, account])) : null, [previewStatus]);
+  const supports = (id: string) => preview || available && capabilities?.capabilities.some(row => row.id === id && row.grade !== "unavailable") === true;
   const [open, setOpen] = useState(standalone);
   const [status, setStatus] = useState<AccountStatusResult>();
+  const [signOutWarning, setSignOutWarning] = useState<{ account: string; detail?: string; demo?: boolean }>();
   const [logoutTarget, setLogoutTarget] = useState<{
     id: string;
     label: string;
@@ -47,64 +55,85 @@ export function AccountStatusPane({
   const policyLock = useRef(false);
   const [policyTarget, setPolicyTarget] = useState<AccountResetPolicy>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ cause?: unknown; operation: "unsupported" | "load" | "logout" | "policy" }>();
   const generation = useRef(0);
+  const [oauth, setOauth] = useState<SessionOAuthAccountsReadModel>();
+  const [streaming, setStreaming] = useState<boolean>();
+  const [provider, setProvider] = useState<string>();
+  const [pinError, setPinError] = useState<unknown>();
+  const [pinBusy, setPinBusy] = useState(false);
+  const pinLock = useRef(false);
+  const pinEpoch = useRef(0);
+  const oauthSupported = preview || !!sessionId && supports("session.accounts.oauth.list");
+  useEffect(() => {
+    pinEpoch.current++;
+    pinLock.current = false;
+    setOauth(preview ? PREVIEW_SESSION_OAUTH : undefined);
+    setStreaming(undefined); setProvider(undefined); setPinError(undefined); setPinBusy(false);
+    return () => { pinEpoch.current++; };
+  }, [client, sessionId, preview]);
+  useEffect(() => {
+    if (preview || !oauthSupported || !visible || !open) return;
+    let active = true;
+    const current = pinEpoch.current;
+    void (async () => {
+      const accepted = await client.command("session.accounts.oauth.list", { sessionId: sessionId! });
+      const response = await waitReceipt<{ result: SessionOAuthAccountsReadModel }>(client, accepted.requestId);
+      if (active && current === pinEpoch.current) setOauth(response.result);
+    })().catch(cause => { if (active && current === pinEpoch.current) setPinError(cause); });
+    const unsubscribe = client.subscribe?.({ scope: "runtime" }, event => {
+      if (event.kind !== "snapshot" || event.snapshot.sessionId !== sessionId) return;
+      setStreaming(event.snapshot.isStreaming);
+      setProvider(event.snapshot.model?.provider);
+    });
+    return () => { active = false; unsubscribe?.(); };
+  }, [client, sessionId, preview, oauthSupported, visible, open, provider]);
+  async function pinAccount(account: AccountStatusResult["accounts"][number], unpin: boolean) {
+    const operation = unpin ? "session.accounts.unpin" : "session.accounts.pin";
+    if (pinLock.current || busy || (streaming ?? oauth?.streaming) || !oauth || !supports(operation)) return;
+    pinLock.current = true; setPinBusy(true); setPinError(undefined);
+    const current = ++pinEpoch.current;
+    try {
+      let next: SessionOAuthAccountsReadModel;
+      if (preview) next = { ...oauth, accounts: oauth.accounts.map(row => ({ ...row, selection: !unpin && row.credentialId === account.credentialId ? "pinned" : row.selection === "pinned" ? "available" : row.selection })) };
+      else {
+        const accepted = unpin
+          ? await client.command("session.accounts.unpin", { sessionId: sessionId!, provider: account.provider })
+          : await client.command("session.accounts.pin", { sessionId: sessionId!, provider: account.provider, credentialId: account.credentialId! });
+        next = (await waitReceipt<{ result: SessionOAuthAccountsReadModel }>(client, accepted.requestId)).result;
+      }
+      if (current === pinEpoch.current) setOauth(next);
+    } catch (cause) { if (current === pinEpoch.current) setPinError(cause); }
+    finally { if (current === pinEpoch.current) { pinLock.current = false; setPinBusy(false); } }
+  }
   useEffect(() => {
     setStatus(undefined);
+    setSignOutWarning(undefined);
     setBusy(false);
-    setError("");
+    setError(undefined);
     setLogoutTarget(undefined);
     setPolicyTarget(undefined);
     logoutLock.current = false;
     policyLock.current = false;
   }, [client, preview, sessionId]);
   const load = async (refresh: boolean) => {
-    if (
-      !preview &&
-      (!available ||
-        capabilities?.capabilities.some(
-          (item) =>
-            item.id === "accounts.status" && item.grade !== "unavailable",
-        ) !== true)
-    ) {
-      setError(
-        zh
-          ? "此 Runtime 尚不支持账户状态。"
-          : "This Runtime does not support account status.",
-      );
+    if (!supports("accounts.status")) {
+      setError({ operation: "unsupported" });
       return;
     }
     const epoch = ++generation.current;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try {
       if (preview) {
-        setStatus(PREVIEW_ACCOUNT_STATUS);
+        setStatus(previewStatus);
         return;
       }
-      const handle = await client.command(
-        capabilities?.capabilities.some(
-          (row) =>
-            row.id === "accounts.status.details" && row.grade !== "unavailable",
-        )
-          ? "accounts.status.details"
-          : "accounts.status",
-        { refresh },
-      );
-      const result = await waitReceipt<{ result: AccountStatusResult }>(
-        client,
-        handle.requestId,
-        45000,
-      );
-      if (epoch === generation.current) setStatus(result.result);
+      const status = await readWorkbench(client, supports("accounts.status.details") ? "accounts.status.details" : "accounts.status",
+        { refresh }, capabilities, 45000);
+      if (epoch === generation.current) setStatus(status);
     } catch (cause) {
-      if (epoch === generation.current)
-        setError(
-          hostErrorMessage(
-            cause,
-            zh ? "账户状态不可用" : "Account status unavailable",
-          ),
-        );
+      if (epoch === generation.current) setError({ cause, operation: "load" });
     } finally {
       if (epoch === generation.current) setBusy(false);
     }
@@ -115,21 +144,17 @@ export function AccountStatusPane({
       generation.current++;
     };
   }, [client, preview, open, visible, available, capabilities, sessionId]);
-  const canLogout =
-    preview ||
-    (!!sessionId &&
-      available &&
-      capabilities?.capabilities.some(
-        (item) => item.id === "accounts.logout" && item.grade !== "unavailable",
-      ) === true);
+  const canLogout = preview || !!sessionId && supports("accounts.logout");
   const logout = async () => {
     if (!logoutTarget || logoutLock.current || busy || !canLogout) return;
     logoutLock.current = true;
     setBusy(true);
-    setError("");
+    setError(undefined);
+    setSignOutWarning(undefined);
     const epoch = generation.current;
     try {
-      if (preview)
+      if (preview) {
+        setSignOutWarning({ account: logoutTarget.label, demo: true });
         setStatus((current) =>
           current
             ? {
@@ -140,12 +165,16 @@ export function AccountStatusPane({
               }
             : current,
         );
+      }
       else {
         const handle = await client.command("accounts.logout", {
           sessionId: sessionId!,
           accountId: logoutTarget.id,
         });
-        await waitReceipt(client, handle.requestId);
+        const result = await waitReceipt<WorkbenchResultMap["accounts.logout"]>(client, handle.requestId);
+        if (epoch === generation.current && result.signOutError) {
+          setSignOutWarning({ account: logoutTarget.label, detail: result.signOutError });
+        }
       }
       if (epoch === generation.current) {
         setLogoutTarget(undefined);
@@ -153,15 +182,7 @@ export function AccountStatusPane({
         if (!preview) await load(false);
       }
     } catch (cause) {
-      if (epoch === generation.current)
-        setError(
-          hostErrorMessage(
-            cause,
-            zh
-              ? "账户退出失败，请刷新后检查。"
-              : "Sign-out failed. Refresh to check account status.",
-          ),
-        );
+      if (epoch === generation.current) setError({ cause, operation: "logout" });
     } finally {
       if (epoch === generation.current) {
         logoutLock.current = false;
@@ -170,11 +191,11 @@ export function AccountStatusPane({
     }
   };
   const windowLabel = (window: AccountResetPolicy["window"]) => ({ "5h": zh ? "5 小时" : "5 Hour", weekly: zh ? "每周" : "Weekly", fable: "Fable" }[window]);
-  const canSetPolicy = preview || !!sessionId && available && capabilities?.capabilities.some(row => row.id === "models.accounts.resetPolicy.set" && row.grade !== "unavailable") === true;
+  const canSetPolicy = preview || !!sessionId && supports("models.accounts.resetPolicy.set");
   const savePolicy = async (policy: AccountResetPolicy, mode: AccountResetPolicy["mode"]) => {
     if (busy || policyLock.current || !canSetPolicy) return;
     policyLock.current = true;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     const epoch = generation.current;
     try {
       let next: AccountResetPolicy;
@@ -188,7 +209,7 @@ export function AccountStatusPane({
         setPolicyTarget(undefined);
       }
     } catch (cause) {
-      if (epoch === generation.current) setError(hostErrorMessage(cause, zh ? "窗口策略保存失败" : "Window policy could not be saved"));
+      if (epoch === generation.current) setError({ cause, operation: "policy" });
     } finally {
       if (epoch === generation.current) { setBusy(false); policyLock.current = false; }
     }
@@ -216,11 +237,23 @@ export function AccountStatusPane({
       {windows.length ? <div className="account-quota-grid">{windows.map(limit => {
         const used = limit.usedFraction;
         const tone = limit.status === "exhausted" || (used ?? 0) >= 0.95 ? "danger" : limit.status === "warning" || (used ?? 0) >= 0.8 ? "warn" : "";
-        const label = quotaWindowLabel(limit, zh);
+        const copilot = limit.id.startsWith("copilot:");
+        const amount = copilot ? limit.amount : undefined;
+        const creditMeter = amount?.unit === "credits";
+        const unit = creditMeter ? (zh ? "积分" : "credits") : (zh ? "次" : "requests");
+        const copilotLabels: Record<string, string> = {
+          "copilot:premium": creditMeter ? (zh ? "AI 积分" : "AI Credits") : (zh ? "高级请求" : "Premium Requests"),
+          "copilot:chat": creditMeter ? (zh ? "聊天 AI 积分" : "Chat AI Credits") : (zh ? "聊天请求" : "Chat Requests"),
+          "copilot:completions": creditMeter ? (zh ? "补全 AI 积分" : "Completion AI Credits") : (zh ? "补全请求" : "Completions"),
+        };
+        const formatAmount = (value: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 9 }).format(value);
+        const label = copilot
+          ? copilotLabels[limit.id] ?? (limit.model ? (zh ? "模型" : "Model") : quotaWindowLabel(limit, zh))
+          : quotaWindowLabel(limit, zh);
         const balanceOnly = limit.status === "unknown" && limit.amount?.remaining !== undefined;
         const detail = [
           balanceOnly ? undefined : statusLabel(limit.status),
-          limit.resetsAt === undefined ? undefined : `${quotaResetLabel(limit, zh, zh ? "恢复时间" : "Recovers")} ${new Date(limit.resetsAt).toLocaleString()}`,
+          limit.resetsAt === undefined ? undefined : `${quotaResetLabel(limit, zh, zh ? "恢复时间" : "Recovers")} ${new Date(limit.resetsAt).toLocaleString(locale)}`,
         ].filter(Boolean).join(" · ");
         return <div key={limit.id} className={`account-quota is-${limit.status}`}>
           <div className="account-quota-head">
@@ -233,6 +266,9 @@ export function AccountStatusPane({
             {balanceOnly ? null : <span className={`account-quota-dot is-${limit.status}`} aria-hidden />}
             {detail}
           </span> : null}
+          {amount?.used !== undefined && <span className="small muted">
+            {formatAmount(amount.used)}{amount.limit === undefined ? "" : ` / ${formatAmount(amount.limit)}`} {unit}
+          </span>}
           {limit.scope ? <details className="account-quota-scope">
             <summary>{zh ? "额度作用域" : "Quota scope"}{limit.scope.shared ? (zh ? " · 共享额度" : " · Shared quota") : ""}{limit.scope.tier ? " · " + limit.scope.tier : ""}</summary>
             <dl>{Object.entries(limit.scope).filter(([key]) => key !== "shared").map(([key, value]) => <div key={key}><dt>{scopeLabel(key)}</dt><dd>{String(value)}</dd></div>)}</dl>
@@ -250,8 +286,14 @@ export function AccountStatusPane({
     { value: "yes", zh: "允许自动使用", en: "Allow automatic spending" },
   ];
   const resetsSummary = (account: AccountStatusResult["accounts"][number]) => account.resets.state === "available"
-    ? zh ? `${account.resets.availableCount ?? "未知"} 张 · 可用 ${account.resets.redeemableCount ?? "未知"}` : `${account.resets.availableCount ?? "Unknown"} saved · ${account.resets.redeemableCount ?? "Unknown"} usable`
+    ? zh ? `${account.resets.availableCount?.toLocaleString(locale) ?? "未知"} 张 · 可用 ${account.resets.redeemableCount?.toLocaleString(locale) ?? "未知"}` : `${account.resets.availableCount?.toLocaleString(locale) ?? "Unknown"} saved · ${account.resets.redeemableCount?.toLocaleString(locale) ?? "Unknown"} usable`
     : account.resets.state === "unfetched" ? zh ? "尚未读取" : "Not fetched" : zh ? "不可读取或此服务商不支持" : "Unavailable or unsupported";
+  const errorFallback = error ? {
+    unsupported: zh ? "此 Runtime 尚不支持账户状态。" : "This Runtime does not support account status.",
+    load: zh ? "账户状态不可用" : "Account status unavailable",
+    logout: zh ? "账户退出失败，请刷新后检查。" : "Sign-out failed. Refresh to check account status.",
+    policy: zh ? "窗口策略保存失败" : "Window policy could not be saved",
+  }[error.operation] : "";
   return (
     <WorkspaceSection
       className="runtime-credentials account-status"
@@ -273,7 +315,7 @@ export function AccountStatusPane({
                 : "Refresh only reads quotas and resets; it never redeems them."}
               <span className="account-status-time">
                 {status?.refreshedAt
-                  ? `${zh ? "上次读取" : "Last fetched"} · ${new Date(status.refreshedAt).toLocaleString()}`
+                  ? `${zh ? "上次读取" : "Last fetched"} · ${new Date(status.refreshedAt).toLocaleString(locale)}`
                   : zh ? "点击刷新读取服务商状态" : "Refresh to read provider status"}
               </span>
             </p>
@@ -281,7 +323,16 @@ export function AccountStatusPane({
               <Icon name="refresh" extra="sm" />{busy ? "…" : zh ? "刷新额度" : "Refresh quotas"}
             </button>
           </div>
-          {error ? <p className="account-status-alert" role="alert">{error}</p> : null}
+          <p className="small muted">{t("sessionAccountPin.description")}{(streaming ?? oauth?.streaming) ? <>{" "}{t("sessionAccountPin.streaming")}</> : null}</p>
+          {!oauthSupported ? <p className="small muted">{t("sessionAccountPin.unavailable")}</p> : null}
+          {pinError !== undefined ? <p className="account-status-alert" role="alert">{hostErrorMessage(pinError, t("sessionAccountPin.failed"))}</p> : null}
+          {error ? <p className="account-status-alert" role="alert">{hostErrorMessage(error.cause, errorFallback)}</p> : null}
+          {signOutWarning ? <div className="account-status-alert" role="alert">
+            <strong>{zh ? "本机凭据已移除，供应商未确认撤销授权" : "Local credentials removed. Provider revocation was not confirmed."}</strong>
+            <p>{signOutWarning.account}</p>
+            <p>{signOutWarning.demo ? (zh ? "服务商暂时无法撤销授权，请前往账户安全设置检查。" : "The provider could not revoke access. Review the account security settings.") : signOutWarning.detail}</p>
+            <button type="button" className="btn small" onClick={() => setSignOutWarning(undefined)}>{zh ? "知道了" : "Dismiss"}</button>
+          </div> : null}
           {status?.usageUnavailable ? (
             <p className="account-status-alert is-warn" role="status">
               {zh
@@ -290,27 +341,47 @@ export function AccountStatusPane({
             </p>
           ) : null}
           <div className="account-cards">
-          {status?.accounts.map((account) => (
-            <section className={`account-status-row account-card${account.active ? " is-active" : ""}`} key={account.id} aria-label={`${account.provider} · ${account.label}`}>
+          {status?.accounts.map((account) => {
+            const localized = previewAccounts?.get(account.id);
+            const accountLabel = localized?.label ?? account.label;
+            const route = oauth?.provider === account.provider ? oauth.accounts.find(row => row.credentialId === account.credentialId) : undefined;
+            const selection = route?.selection ?? account.selection;
+            const unpin = selection === "pinned";
+            const operation = unpin ? "session.accounts.unpin" : "session.accounts.pin";
+            const policyState = account.policy ? {
+              eligible: zh ? "可用" : "Eligible",
+              "inside-reserve": zh ? "处于保留额度内" : "Inside reserve",
+              exhausted: zh ? "额度已用尽" : "Exhausted",
+              unknown: zh ? "状态未知" : "Unknown",
+            }[account.policy.state] : "";
+            const canPin = !!route && (!provider || provider === account.provider) && supports(operation);
+            return <section className={`account-status-row account-card${account.active ? " is-active" : ""}`} key={account.id} aria-label={`${account.provider} · ${accountLabel}`}>
               <div className="account-status-toolbar account-card-head">
                 <span className="account-avatar" aria-hidden>{account.provider.slice(0, 1).toUpperCase()}</span>
                 <b>{account.provider}</b>
-                <span>{account.label}</span>
+                <span>{accountLabel}</span>
                 {account.organization ? <span className="small muted">{account.organization}</span> : null}
                 <span className="chip gray xs">{account.source}</span>
                 {account.active ? <span className="chip blue xs">{zh ? "当前会话" : "Current session"}</span> : null}
                 {account.subscriptionPlan && <span className="chip xs purple account-plan"><Icon name="diamond" extra="xs" />{account.subscriptionPlan}</span>}
                 {account.activeCredential && <span className="chip xs green account-live" data-tip={zh ? "当前会话的请求由这个凭据发出" : "This session's requests use this credential"}><span className="dot green" aria-hidden />{zh ? "正在使用" : "In use"}</span>}
                 {account.credentialId !== undefined && <span className="chip xs outline account-credential mono">#{account.credentialId}</span>}
+                {selection === "pinned" || selection === "affinity" ? <span className={`chip xs ${selection === "pinned" ? "purple" : "gray"}`}>{selection === "pinned" ? (t("sessionAccountPin.explicit")) : (t("sessionAccountPin.affinity"))}</span> : null}
+                {account.source === "oauth" && account.credentialId !== undefined ? <button type="button" className="btn small outline" disabled={busy || pinBusy || (streaming ?? oauth?.streaming) === true || !canPin} data-tip={(streaming ?? oauth?.streaming) ? (t("sessionAccountPin.disabledStreaming")) : !canPin ? (t("sessionAccountPin.disabledProvider")) : (t("sessionAccountPin.tip"))} onClick={() => void pinAccount(account, unpin)}>{unpin ? (t("sessionAccountPin.unpin")) : (t("sessionAccountPin.pin"))}</button> : null}
                 {account.source === "oauth" ? (
-                  <button className="btn small ghost danger account-signout" disabled={busy || !canLogout} onClick={() => setLogoutTarget({ id: account.id, label: account.label })}>
+                  <button className="btn small ghost danger account-signout" disabled={busy || !canLogout} onClick={() => setLogoutTarget({ id: account.id, label: accountLabel })}>
                     {zh ? "退出登录" : "Sign out"}
                   </button>
                 ) : null}
               </div>
               {account.fastEligibility ? <p className="account-policy-line account-fast-line small muted" data-tip={account.fastEligibility.model}><span>{zh ? "加速资格" : "Fast eligibility"}</span><span className={`chip xs ${account.fastEligibility.state === "eligible" ? "green" : account.fastEligibility.state === "unavailable" ? "amber" : "gray"}`}>{account.fastEligibility.state === "eligible" ? (zh ? "原生目录确认支持" : "Supported by native discovery") : account.fastEligibility.state === "unavailable" ? (zh ? "当前凭据不支持" : "Unavailable for this credential") : (zh ? "尚未报告" : "Not reported")}</span></p> : null}
-              {account.policy ? <p className="account-policy-line small muted">Priority {account.policy.priority} · Reserve {account.policy.reservePct}% ({account.policy.reserveSource}) · {account.policy.state}{account.policy.remainingPct === undefined ? "" : ` · ${account.policy.remainingPct}% left`}</p> : null}
-              {quotas(account.limits)}
+              {account.policy ? <p className="account-policy-line small muted">
+                {zh ? "优先级" : "Priority"} {account.policy.priority.toLocaleString(locale)} · {zh ? "保留" : "Reserve"} {account.policy.reservePct.toLocaleString(locale)}% ({account.policy.reserveSource === "global" ? (zh ? "全局" : "global") : (zh ? "账户覆盖" : "override")}) · {policyState}
+                {account.policy.remainingPct === undefined ? "" : zh ? ` · 剩余 ${account.policy.remainingPct.toLocaleString(locale)}%` : ` · ${account.policy.remainingPct.toLocaleString(locale)}% left`}
+              </p> : null}
+              {account.equivalentListPriceUsd !== undefined ? <p className="muted small">{zh ? "等效目录价格" : "Equivalent list price"} · USD {account.equivalentListPriceUsd.toFixed(2)}</p> : null}
+              {account.googleSearchGrounding ? <span className="chip xs">Google Search · {zh ? "搜索接地" : "Grounding"}</span> : null}
+              {quotas(localized?.limits ?? account.limits)}
               {account.resetPolicies?.length || account.source === "oauth" ? <div className="account-resets-block">
                 <div className="account-resets-head">
                   <h4>{zh ? "重置券" : "Saved resets"}</h4>
@@ -328,10 +399,10 @@ export function AccountStatusPane({
                   </div>)}
                 </div> : null}
                 {account.resets.credits.length ? <ul className="account-credits">{account.resets.credits.map((credit, index) => <li key={index}>
-                  <span className="account-credit-title">{credit.title}<span className="mono"> × {credit.remainingCount ?? "—"}</span></span>
+                  <span className="account-credit-title">{localized?.resets.credits[index]?.title ?? credit.title}<span className="mono"> × {credit.remainingCount?.toLocaleString(locale) ?? "—"}</span></span>
                   <span className={`chip xs ${credit.usable === undefined ? "gray" : credit.usable ? "green" : "amber"}`}>{credit.usable === undefined ? "—" : credit.usable ? (zh ? "可用" : "Usable") : (zh ? "暂不可用" : "Not usable")}</span>
                   <span className="tiny muted">
-                    {[credit.requiresLimit ? (zh ? "需额度耗尽" : "Requires an exhausted quota") : "", credit.clears.length ? credit.clears.join(", ") : "", credit.expiresAt ? `${zh ? "到期" : "expires"} ${Number.isFinite(Date.parse(credit.expiresAt)) ? new Date(credit.expiresAt).toLocaleString() : credit.expiresAt}` : ""].filter(Boolean).join(" · ")}
+                    {[credit.requiresLimit ? (zh ? "需额度耗尽" : "Requires an exhausted quota") : "", credit.clears.length ? credit.clears.join(", ") : "", credit.expiresAt ? `${zh ? "到期" : "expires"} ${Number.isFinite(Date.parse(credit.expiresAt)) ? new Date(credit.expiresAt).toLocaleString(locale) : credit.expiresAt}` : ""].filter(Boolean).join(" · ")}
                   </span>
                 </li>)}</ul> : null}
                 {account.resetPolicies?.length ? <details className="account-policy-help">
@@ -340,8 +411,8 @@ export function AccountStatusPane({
                   {!canSetPolicy ? <p>{zh ? "此 Runtime 未提供窗口策略写入能力。" : "This Runtime cannot update saved-reset window policies."}</p> : null}
                 </details> : null}
               </div> : null}
-            </section>
-          ))}
+            </section>;
+          })}
           {status?.unassigned.map((report, index) => (
             <section className="account-status-row account-card is-unassigned" key={index}>
               <div className="account-status-toolbar account-card-head">

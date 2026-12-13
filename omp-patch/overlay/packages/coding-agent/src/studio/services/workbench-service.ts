@@ -1,8 +1,20 @@
+import { StudioExtensionLayers } from "./extension-layers-service";
+import {
+	createWorkbenchHandlers,
+	type CoreWorkbenchOperation,
+	type RuntimeModelChoice,
+	type StudioLeftoverProcess,
+	type StudioServiceRow,
+	type WorkbenchOperation,
+} from "../workbench-protocol";
+import { runtimeText } from "../locale";
+import { StudioSecretsService } from "./secrets-service";
+import { StudioScheduledPromptsService } from "./scheduled-prompts-service";
+import { StudioSamplingService } from "./sampling-service";
+import { StudioManagedSkillsService } from "./managed-skills-service";
+import type { StudioAgentHubService } from "./agent-hub-service";
 import { StudioChromeRelayHostService } from "./chrome-relay-host-service";
-import { isChromeRelayHostKind, type ChromeRelayHostOperation } from "../chrome-relay-host-protocol";
-import { isMcpAuthKind, type McpAuthOperation } from "../mcp-auth-protocol";
 import { StudioTodoBackendService } from "./todo-backend-service";
-import { isTodoBackendKind, type TodoBackendOperation } from "../todo-backend-protocol";
 import { StudioSearchCredentialsService } from "./search-credentials-service";
 import { inspectStudioAntigravity } from "./antigravity-readiness";
 import { StudioCommitService } from "./commit-service";
@@ -15,41 +27,26 @@ import { StudioQueuedCompactionService } from "./queued-compaction-service";
 import { StudioRuntimeViews } from "./runtime-view-service";
 import type { MCPManager } from "../../mcp/manager";
 import { StudioEvaluationWorkspaceService } from "./evaluation-workspace-service";
-import { isEvaluationWorkspaceKind, type EvaluationWorkspaceOperation } from "../evaluation-workspace-protocol";
 import { StudioAdvisorConfigService } from "./advisor-config-service";
-import { isAdvisorConfigKind, type AdvisorConfigOperation } from "../advisor-config-protocol";
-import { isLocalResourceKind, type LocalResourceOperation } from "../local-resources-protocol";
-import { isDictationKind, type DictationOperation } from "../dictation-protocol";
 import { StudioContextViewService } from "./context-view-service";
 import type { StudioModeControlService } from "./mode-control-service";
-import { isNativePlanReviewKind, type NativePlanReviewOperation } from "../plan-review-protocol";
 import { StudioSessionWorktreesService } from "./session-worktrees-service";
-import { isSessionWorktreeKind, type SessionWorktreeOperation } from "../session-worktrees-protocol";
 import { StudioSessionCompressionService } from "./session-compression-service";
-import { isSessionCompressionKind, type SessionCompressionOperation } from "../session-compression-protocol";
 import { StudioSessionPortabilityService } from "./session-portability-service";
-import { isSessionPortabilityKind, type SessionPortabilityOperation } from "../session-portability-protocol";
 import { StudioFeatureSettingsService } from "./feature-settings-service";
-import { isFeatureSettingsKind, type FeatureSettingsOperation } from "../feature-settings-protocol";
+import { StudioSettingsRegistryService } from "./settings-registry-service";
 import { StudioDisassemblerService } from "./disassembler-service";
 import { StudioSessionTitlesService } from "./session-titles-service";
-import { isSessionTitlesKind, type SessionTitlesOperation } from "../session-titles-protocol";
 import { StudioPredictionService } from "./prediction-service";
-import { isPredictionKind, type PredictionChannelOperation } from "../prediction-channel-protocol";
 import { StudioMaintenanceService } from "./maintenance-service";
-import { isMaintenanceKind, type MaintenanceOperation } from "../maintenance-protocol";
+import { StudioProcessDiagnosticsService } from "./process-diagnostics-service";
 import { StudioArchiveService } from "./archive-service";
-import { isArchiveOperationKind, type ArchiveOperation } from "../archive-protocol";
 import { StudioAgentModelService } from "./agent-model-service";
 import type { Model } from "@oh-my-pi/pi-ai";
-import type { RuntimeModelChoice } from "../workbench-protocol";
 import { StudioSessionRestoreService } from "./session-restore-service";
 import { StudioRuntimeQueueService } from "./runtime-queue-service";
-import { isRuntimeQueueKind, type RuntimeQueueOperation } from "../runtime-queue-protocol";
 import { StudioNativePreferencesService } from "./native-preferences-service";
-import { isNativePreferenceKind, type NativePreferenceOperation } from "../native-preferences-protocol";
 import { StudioRatchetService } from "./ratchet-service";
-import { isRatchetKind, type RatchetOperation } from "../ratchet-protocol";
 import { cfgLaunchEnabled } from "../../tools/settings";
 import { StudioSessionGuiService } from "./session-gui-service";
 import { StudioAgentBtwService } from "./agent-btw-service";
@@ -67,35 +64,6 @@ import { StudioManagedBrowserService } from "./managed-browser-service";
 import { activateStudioExtensionLink } from "./extension-links-service";
 import { StudioComputerObservationService } from "./computer-observation-service";
 import { StudioComputerWorkspaceService } from "./computer-workspace-service";
-import { isComputerWorkspaceCommand, type ComputerWorkspaceCommand } from "../computer-workspace-protocol";
-import { isComputerObservationKind, type ComputerObservationOperation } from "../computer-observation-protocol";
-import { isBrowserObservationKind, type BrowserObservationOperation } from "../browser-observation-protocol";
-import { isDisassemblerKind, type DisassemblerOperation } from "../disassembler-protocol";
-import { isSessionOptionsKind, type SessionOptionsOperation } from "../session-options-protocol";
-import { type JudgmentOperation } from "../judgments-protocol";
-import { isRuntimeFeatureKind, type RuntimeFeatureOperation } from "../runtime-features-protocol";
-
-function isChromeRelayHostOperation(
-	operation: WorkbenchOperation,
-): operation is Exclude<ChromeRelayHostOperation, { kind: "browser.relayHost.status" }> {
-	return isChromeRelayHostKind(operation.kind);
-}
-
-function isMcpAuthOperation(operation: WorkbenchOperation): operation is McpAuthOperation {
-	return isMcpAuthKind(operation.kind);
-}
-
-function isTodoBackendOperation(operation: WorkbenchOperation): operation is TodoBackendOperation {
-	return isTodoBackendKind(operation.kind);
-}
-
-function isAgentModelOperation(operation: WorkbenchOperation): operation is AgentModelOperation {
-	return isAgentModelKind(operation.kind);
-}
-
-function isRuntimeFeatureOperation(operation: { kind: string }): operation is RuntimeFeatureOperation {
-	return isRuntimeFeatureKind(operation.kind);
-}
 import { StudioAnnotationService } from "./annotation-service";
 import { StudioAccountStatusService } from "./account-status-service";
 import * as path from "node:path";
@@ -105,63 +73,9 @@ import type { UnitSnapshot } from "../../daemon/protocol";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
 import { heldShellProcesses } from "../../exec/bash-executor";
 import { killLeftoverProcesses, listLeftoverProcesses, type LeftoverProcess } from "../../exec/session-processes";
-import { cfgBashReapBackground } from "../../exec/settings";
 import { adoptService, listServices, modeService, requestService, startService } from "../../launch/services";
 import type { AgentSession } from "../../session/agent-session";
-import type { ToolSession } from "../../tools";
-import { isAgentModelKind, type AgentModelOperation } from "../agent-model-protocol";
-import type { StudioLeftoverProcess, StudioServiceRow, WorkbenchOperation } from "../workbench-protocol";
-import { SessionControlError } from "./session-control-service";
-
-function isAdvisorConfigOperation(operation: WorkbenchOperation): operation is AdvisorConfigOperation {
-	return isAdvisorConfigKind(operation.kind);
-}
-function isLocalResourceOperation(operation: WorkbenchOperation): operation is LocalResourceOperation {
-	return isLocalResourceKind(operation.kind);
-}
-function isDictationOperation(operation: WorkbenchOperation): operation is DictationOperation {
-	return isDictationKind(operation.kind);
-}
-
-function isSessionTitlesOperation(operation: WorkbenchOperation): operation is SessionTitlesOperation {
-	return isSessionTitlesKind(operation.kind);
-}
-function isPredictionChannelOperation(operation: WorkbenchOperation): operation is PredictionChannelOperation {
-	return isPredictionKind(operation.kind);
-}
-function isMaintenanceOperation(operation: WorkbenchOperation): operation is MaintenanceOperation {
-	return isMaintenanceKind(operation.kind);
-}
-function isArchiveOperation(operation: WorkbenchOperation): operation is ArchiveOperation {
-	return isArchiveOperationKind(operation.kind);
-}
-function isDisassemblerOperation(operation: WorkbenchOperation): operation is DisassemblerOperation {
-	return isDisassemblerKind(operation.kind);
-}
-function isSessionOptionsOperation(operation: WorkbenchOperation): operation is SessionOptionsOperation {
-	return isSessionOptionsKind(operation.kind);
-}
-function isBrowserObservationOperation(operation: WorkbenchOperation): operation is BrowserObservationOperation {
-	return isBrowserObservationKind(operation.kind);
-}
-function isComputerWorkspaceOperation(operation: WorkbenchOperation): operation is ComputerWorkspaceCommand {
-	return isComputerWorkspaceCommand(operation.kind);
-}
-function isComputerObservationOperation(operation: WorkbenchOperation): operation is ComputerObservationOperation {
-	return isComputerObservationKind(operation.kind);
-}
-
-function isEvaluationWorkspaceOperation(operation: WorkbenchOperation): operation is EvaluationWorkspaceOperation {
-	return isEvaluationWorkspaceKind(operation.kind);
-}
-
-function isRatchetOperation(operation: WorkbenchOperation): operation is RatchetOperation {
-	return isRatchetKind(operation.kind);
-}
-
-function isNativePreferenceOperation(operation: WorkbenchOperation): operation is NativePreferenceOperation {
-	return isNativePreferenceKind(operation.kind);
-}
+import { SessionControlError, type SessionControlService } from "./session-control-service";
 export function projectService(daemon: UnitSnapshot, sessionId?: string): StudioServiceRow {
 	return {
 		name: daemon.key,
@@ -201,11 +115,17 @@ export function projectLeftoverProcess(proc: LeftoverProcess): StudioLeftoverPro
 
 /** Uses the current worker's native ToolSession and its lifecycle/owner subscriptions. */
 export class StudioWorkbenchService {
+	agentHub?: StudioAgentHubService;
+	readonly secrets: StudioSecretsService;
+	readonly scheduledPrompts: StudioScheduledPromptsService;
+	readonly sampling: StudioSamplingService;
+	readonly managedSkills: StudioManagedSkillsService;
 	readonly advisorConfig: StudioAdvisorConfigService;
 	readonly contextView: StudioContextViewService;
 	readonly titles: StudioSessionTitlesService;
 	readonly prediction: StudioPredictionService;
 	readonly maintenance: StudioMaintenanceService;
+	readonly processDiagnostics: StudioProcessDiagnosticsService;
 	readonly archive: StudioArchiveService;
 	readonly agentModels: StudioAgentModelService;
 	readonly sessionRestore: StudioSessionRestoreService;
@@ -213,6 +133,8 @@ export class StudioWorkbenchService {
 	readonly queuedCompaction: StudioQueuedCompactionService;
 	readonly nativePreferences: StudioNativePreferencesService;
 	readonly featureSettings: StudioFeatureSettingsService;
+	readonly extensionLayers: StudioExtensionLayers;
+	readonly settingsRegistry: StudioSettingsRegistryService;
 	readonly portability: StudioSessionPortabilityService;
 	readonly compression: StudioSessionCompressionService;
 	readonly worktrees: StudioSessionWorktreesService;
@@ -249,13 +171,20 @@ export class StudioWorkbenchService {
 		readonly liveAudio = new StudioLiveAudioService(session),
 		mcpManager?: MCPManager,
 		readonly runtimeEpoch: () => number = () => 0,
+		sessionControl?: SessionControlService,
 	) {
+		this.secrets = new StudioSecretsService(session, sessionControl);
+		this.scheduledPrompts = new StudioScheduledPromptsService(session);
+		this.sampling = new StudioSamplingService(session);
+		this.managedSkills = new StudioManagedSkillsService(session);
+		this.extensionLayers = new StudioExtensionLayers(session);
 		this.advisorConfig = new StudioAdvisorConfigService(session);
 		this.contextView = new StudioContextViewService(session);
 		this.titles = new StudioSessionTitlesService(session);
 		this.prediction = new StudioPredictionService(session);
 		if (typeof session.runEphemeralTurn === "function") this.prediction.enableMessagePrediction(session);
 		this.maintenance = new StudioMaintenanceService(session);
+		this.processDiagnostics = new StudioProcessDiagnosticsService(session);
 		this.archive = new StudioArchiveService(session);
 		this.agentModels = new StudioAgentModelService(session);
 		this.sessionRestore = new StudioSessionRestoreService(session);
@@ -264,6 +193,13 @@ export class StudioWorkbenchService {
 		this.nativePreferences = new StudioNativePreferencesService(session);
 		this.computerWorkspace = new StudioComputerWorkspaceService(session);
 		this.featureSettings = new StudioFeatureSettingsService(session, this.computerWorkspace);
+		this.accounts = new StudioAccountStatusService(session);
+		this.settingsRegistry = new StudioSettingsRegistryService(
+			session,
+			this.accounts,
+			this.featureSettings,
+			this.nativePreferences,
+		);
 		this.portability = new StudioSessionPortabilityService(session);
 		this.compression = new StudioSessionCompressionService(session);
 		this.worktrees = new StudioSessionWorktreesService(session);
@@ -273,12 +209,11 @@ export class StudioWorkbenchService {
 		this.sessionGui = new StudioSessionGuiService(session);
 		this.agentBtw = new StudioAgentBtwService(session);
 		this.resources = new StudioResourceService(session);
-		this.accounts = new StudioAccountStatusService(session);
 		this.judgments = new StudioJudgmentService(session);
 		this.runtimeFeatures = new StudioRuntimeFeatureService(session, mcpManager);
 		this.catalog = new StudioRuntimeCatalogService(session, mcpManager, this.runtimeFeatures.mcpAuth);
 		this.modelSystemTemplates = new StudioModelSystemTemplatesService(session);
-		this.modelAuth = new StudioModelAuthService(session);
+		this.modelAuth = new StudioModelAuthService(session, this.accounts);
 		this.modelRoster = new StudioModelRosterService(session);
 		this.promptHistory = new StudioPromptHistoryService(session);
 		this.views = new StudioRuntimeViews(session, liveAudio);
@@ -299,6 +234,32 @@ export class StudioWorkbenchService {
 	}
 	get commit(): StudioCommitService {
 		return (this.#commit ??= new StudioCommitService(this.session, this.runtimeEpoch));
+	}
+	hasActiveWork(): boolean {
+		return (
+			this.processDiagnostics.running ||
+			this.liveAudio.running ||
+			this.skillshare.running ||
+			this.modelAuth.isBusy() ||
+			this.disassembler.running ||
+			this.agentBtw.running ||
+			this.benchmarks.running ||
+			this.evaluations.running ||
+			this.media.running ||
+			this.prediction.running ||
+			this.portability.running ||
+			this.compression.running ||
+			this.worktrees.running ||
+			this.queuedCompaction.running ||
+			this.ratchet.running ||
+			this.maintenance.running ||
+			this.runtimeFeatures.mcpAuth.running ||
+			this.judgments.running ||
+			this.managedBrowser.running ||
+			this.browserObservation.running ||
+			this.computerObservation.running ||
+			this.computerWorkspace.running
+		);
 	}
 	dispose(): void {
 		this.#commit?.dispose();
@@ -345,136 +306,115 @@ export class StudioWorkbenchService {
 			return this.accounts.setResetPolicy(operation.sessionId, operation.key, operation.mode);
 		throw new SessionControlError("COMMAND_BLOCKED", "Unknown native model operation");
 	}
-	async execute(operation: WorkbenchOperation): Promise<unknown> {
-		const result = await this.#execute(operation);
-		return result;
-	}
-	async #execute(operation: WorkbenchOperation): Promise<unknown> {
-		if (operation.kind === "commit.draft.select" || operation.kind === "commit.draft.execute")
-			return this.commit.execute(operation);
-		if (operation.kind === "history.prompts.delete") return this.promptHistory.execute(operation);
-		if (
-			operation.kind === "search.credentials.list" ||
-			operation.kind === "search.credentials.set" ||
-			operation.kind === "search.credentials.remove"
-		)
-			return new StudioSearchCredentialsService(this.session).execute(operation);
-		if (isEvaluationWorkspaceOperation(operation)) return this.evaluations.execute(operation);
-		if (isAdvisorConfigOperation(operation)) return this.advisorConfig.execute(operation);
-		if (isLocalResourceOperation(operation)) return this.resources.local(operation);
-		if (isDictationOperation(operation)) return this.liveAudio.dictation(operation);
-		if (isSessionTitlesOperation(operation)) return this.titles.execute(operation);
-		if (isPredictionChannelOperation(operation)) return this.prediction.execute(operation);
-		if (isMaintenanceOperation(operation)) return this.maintenance.execute(operation);
-		if (isChromeRelayHostOperation(operation)) return this.relayHost.execute(operation as ChromeRelayHostOperation);
-		if (isMcpAuthOperation(operation)) return this.runtimeFeatures.mcpAuth.execute(operation as McpAuthOperation);
-		if (isTodoBackendOperation(operation)) return this.todoBackend.execute(operation as TodoBackendOperation);
-		if (isArchiveOperation(operation)) return this.archive.execute(operation);
-		if (isAgentModelOperation(operation)) return this.agentModels.execute(operation);
-		if (operation.kind === "session.restore.inspect") return this.sessionRestore.execute(operation);
-		if (isRuntimeQueueOperation(operation)) return this.runtimeQueue.execute(operation);
-		if (isNativePreferenceOperation(operation)) return this.nativePreferences.execute(operation);
-		if (isFeatureSettingsOperation(operation)) return this.featureSettings.execute(operation);
-		if (isSessionPortabilityOperation(operation)) return this.portability.execute(operation);
-		if (isSessionCompressionOperation(operation)) return this.compression.execute(operation);
-		if (isSessionWorktreeOperation(operation)) return this.worktrees.execute(operation);
-		if (isNativePlanReviewOperation(operation)) {
-			if (!this.planControl) throw new Error("Plan review host unavailable");
+	readonly #handlers = createWorkbenchHandlers({
+		tan: operation => {
+			const tan = this.views.tan;
+			if (!tan) throw new SessionControlError("CAPABILITY_UNAVAILABLE", "Tangent service is unavailable");
+			return operation.kind === "tan.abort"
+				? tan.abort(operation.sessionId, operation.tanId)
+				: tan.followUp(operation.sessionId, operation.tanId, operation.text, operation.images);
+		},
+		agentSubcommands: operation => {
+			const hub = this.agentHub;
+			if (!hub) throw new SessionControlError("CAPABILITY_UNAVAILABLE", "Subagent commands are unavailable");
+			if (operation.kind === "agent.view.focus") return hub.notifyFocusedAgent(operation.agentId);
+			return hub.invokeCommand({ ...operation, callerAgentId: this.session.getAgentId() ?? "Main" });
+		},
+		secrets: operation => this.secrets.execute(operation),
+		scheduledPrompts: operation => {
+			if (operation.kind === "session.schedule.list") return this.scheduledPrompts.list(operation.sessionId);
+			if (operation.kind === "session.schedule.add")
+				return this.scheduledPrompts.add(operation.sessionId, operation.when, operation.text);
+			if (operation.kind === "session.schedule.cancel")
+				return this.scheduledPrompts.cancel(operation.sessionId, operation.id);
+			return this.scheduledPrompts.cancelAll(operation.sessionId);
+		},
+		sampling: operation =>
+			operation.kind === "session.sampling.get"
+				? this.sampling.get(operation.sessionId)
+				: this.sampling.set(operation.sessionId, operation.parameter, operation.value),
+		sessionAccounts: operation => {
+			if (operation.kind === "session.accounts.oauth.list") return this.accounts.listOAuth(operation.sessionId);
+			if (operation.kind === "session.accounts.pin")
+				return this.accounts.pin(operation.sessionId, operation.provider, operation.credentialId);
+			return this.accounts.unpin(operation.sessionId, operation.provider);
+		},
+		managedSkills: operation => this.managedSkills.execute(operation),
+		extensionLayers: operation => this.extensionLayers.execute(operation),
+		settingsRegistry: operation => this.settingsRegistry.execute(operation),
+		todoBackend: operation => this.todoBackend.execute(operation),
+		mcpAuth: operation => this.runtimeFeatures.mcpAuth.execute(operation),
+		relayHost: operation => this.relayHost.execute(operation),
+		commit: operation => this.commit.execute(operation),
+		promptHistory: operation => this.promptHistory.execute(operation),
+		searchCredentials: operation => new StudioSearchCredentialsService(this.session).execute(operation),
+		extensionLinks: operation => activateStudioExtensionLink(this.session, operation),
+		webmcp: operation => this.managedBrowser.webMcpInvoke(operation),
+		evaluations: operation => this.evaluations.execute(operation),
+		advisorConfig: operation => this.advisorConfig.execute(operation),
+		resources: operation => this.resources.local(operation),
+		dictation: operation => this.liveAudio.dictation(operation),
+		titles: operation => this.titles.execute(operation),
+		prediction: operation => this.prediction.execute(operation),
+		maintenance: operation => this.maintenance.execute(operation),
+		processDiagnostics: operation => this.processDiagnostics.execute(operation),
+		archive: operation => this.archive.execute(operation),
+		agentModels: operation => this.agentModels.execute(operation),
+		sessionRestore: operation => this.sessionRestore.execute(operation),
+		runtimeQueue: operation => this.runtimeQueue.execute(operation),
+		nativePreferences: operation => this.nativePreferences.execute(operation),
+		featureSettings: operation => this.featureSettings.execute(operation),
+		portability: operation => this.portability.execute(operation),
+		compression: operation => this.compression.execute(operation),
+		worktrees: operation => this.worktrees.execute(operation),
+		planReview: operation => {
+			if (!this.planControl)
+				throw new SessionControlError(
+					"CAPABILITY_UNAVAILABLE",
+					runtimeText("计划审查控制不可用。", "Plan review host unavailable"),
+				);
 			return this.planControl.executeReview(operation);
-		}
-		if (operation.kind === "accounts.logout") return this.accounts.logout(operation.sessionId, operation.accountId);
-		if (isRatchetOperation(operation)) return this.ratchet.execute(operation);
-		if (isComputerWorkspaceOperation(operation)) return this.computerWorkspace.execute(operation);
-		if (isComputerObservationOperation(operation)) return this.computerObservation.execute(operation);
-		if (operation.kind === "browser.managed.prepare") return this.managedBrowser.prepare(operation.sessionId);
-		if (operation.kind === "browser.webmcp.invoke") return this.managedBrowser.webMcpInvoke(operation);
-		if (operation.kind === "extensions.links.activate") return activateStudioExtensionLink(this.session, operation);
-		if (isBrowserObservationOperation(operation)) return this.browserObservation.execute(operation);
-		if (isDisassemblerOperation(operation)) return this.disassembler.execute(operation);
-		if (isSessionOptionsOperation(operation)) return this.sessionOptions.execute(operation);
-		if (operation.kind === "resource.read") return this.resources.read(operation);
-		if (
-			operation.kind === "agent.btw.read" ||
-			operation.kind === "agent.btw.ask" ||
-			operation.kind === "agent.btw.abort"
-		)
-			return this.agentBtw.execute(operation);
-		if (operation.kind === "prediction.control") {
-			if (operation.sessionId !== this.session.sessionId)
-				throw new SessionControlError("COMMAND_BLOCKED", "Prediction session changed");
-			return this.prediction.control(operation.action);
-		}
-		if (
-			operation.kind === "session.queue.ack" ||
-			operation.kind === "session.queue.steer" ||
-			operation.kind === "session.queue.list" ||
-			operation.kind === "session.queue.remove" ||
-			operation.kind === "session.queue.takeback" ||
-			operation.kind === "session.tier.get" ||
-			operation.kind === "session.tier.set" ||
-			operation.kind === "session.skills.list"
-		)
+		},
+		ratchet: operation => this.ratchet.execute(operation),
+		computerObservation: operation => this.computerObservation.execute(operation),
+		computerWorkspace: operation => this.computerWorkspace.execute(operation),
+		browserObservation: operation =>
+			operation.kind === "browser.managed.prepare"
+				? this.managedBrowser.prepare(operation.sessionId)
+				: this.browserObservation.execute(operation),
+		disassembler: operation => this.disassembler.execute(operation),
+		sessionOptions: operation => this.sessionOptions.execute(operation),
+		sessionGui: operation => {
+			if (operation.kind === "resource.read") return this.resources.read(operation);
+			if (
+				operation.kind === "agent.btw.read" ||
+				operation.kind === "agent.btw.ask" ||
+				operation.kind === "agent.btw.abort"
+			)
+				return this.agentBtw.execute(operation);
+			if (operation.kind === "prediction.control") {
+				if (operation.sessionId !== this.session.sessionId)
+					throw new SessionControlError("COMMAND_BLOCKED", "Prediction session changed");
+				return this.prediction.control(operation.action);
+			}
 			return this.sessionGui.execute(operation);
-		if (
-			operation.kind === "skillshare.status" ||
-			operation.kind === "skillshare.home" ||
-			operation.kind === "skillshare.search" ||
-			operation.kind === "skillshare.package" ||
-			operation.kind === "skillshare.installed" ||
-			operation.kind === "skillshare.tokens" ||
-			operation.kind === "skillshare.prepare" ||
-			operation.kind === "skillshare.execute" ||
-			operation.kind === "skillshare.action" ||
-			operation.kind === "skillshare.discard"
-		)
-			return this.skillshare.execute(operation);
-		if (
-			operation.kind === "live.audio.prepare" ||
-			operation.kind === "live.audio.start" ||
-			operation.kind === "live.audio.status" ||
-			operation.kind === "live.audio.mute" ||
-			operation.kind === "live.audio.release"
-		)
-			return this.liveAudio.execute(operation);
-		if (
-			operation.kind === "media.models" ||
-			operation.kind === "media.list" ||
-			operation.kind === "media.start" ||
-			operation.kind === "media.startOnce" ||
-			operation.kind === "media.read" ||
-			operation.kind === "media.cancel" ||
-			operation.kind === "media.resume" ||
-			operation.kind === "media.close"
-		)
-			return this.media.execute(operation);
-		if (
-			operation.kind === "benchmarks.accounts.read" ||
-			operation.kind === "benchmarks.list" ||
-			operation.kind === "benchmarks.start" ||
-			operation.kind === "benchmarks.read" ||
-			operation.kind === "benchmarks.cancel" ||
-			operation.kind === "benchmarks.close"
-		)
-			return this.benchmarks.execute(operation);
-		if (
-			operation.kind === "templates.list" ||
-			operation.kind === "templates.get" ||
-			operation.kind === "templates.prepare" ||
-			operation.kind === "mcp.runtime.status"
-		)
-			return this.catalog.execute(operation);
-		if (
-			operation.kind === "judgments.list" ||
-			operation.kind === "judgments.create" ||
-			operation.kind === "judgments.read" ||
-			operation.kind === "judgments.cancel" ||
-			operation.kind === "judgments.close" ||
-			operation.kind === "judgments.retry"
-		)
-			return this.judgments.execute(operation as JudgmentOperation);
-		if (isRuntimeFeatureOperation(operation)) return this.runtimeFeatures.execute(operation);
-		if (operation.kind === "annotations.capture" || operation.kind === "annotations.prepare")
-			return this.annotations.execute(operation);
+		},
+		skillshare: operation => this.skillshare.execute(operation),
+		liveAudio: operation => this.liveAudio.execute(operation),
+		media: operation => this.media.execute(operation),
+		benchmarks: operation => this.benchmarks.execute(operation),
+		catalog: operation => this.catalog.execute(operation),
+		judgments: operation => this.judgments.execute(operation),
+		runtimeFeatures: operation => this.runtimeFeatures.execute(operation),
+		annotations: operation => this.annotations.execute(operation),
+	});
+	async execute(operation: WorkbenchOperation): Promise<unknown> {
+		const handle = this.#handlers.get(operation.kind);
+		if (handle) return handle(operation);
+		return this.#executeCore(operation as CoreWorkbenchOperation);
+	}
+	async #executeCore(operation: CoreWorkbenchOperation): Promise<unknown> {
+		if (operation.kind === "accounts.logout") return this.accounts.logout(operation.sessionId, operation.accountId);
 		if (operation.kind === "accounts.status") return this.accounts.get(operation.refresh);
 		if (operation.kind === "accounts.status.details") return this.accounts.get(operation.refresh, true);
 		if (operation.kind === "tokens.count") {
@@ -516,7 +456,6 @@ export class StudioWorkbenchService {
 			const leftovers = await this.#listLeftovers();
 			return {
 				enabled,
-				reapBackground: cfgBashReapBackground.get(this.session.settings),
 				leftovers: leftovers.map(projectLeftoverProcess),
 			};
 		}
@@ -543,7 +482,7 @@ export class StudioWorkbenchService {
 				);
 			}
 			try {
-				const unit = await adoptService(session, operation.name, operation.pid);
+				const { unit } = await adoptService(session, operation.name, operation.pid);
 				return { service: projectService(unit, this.session.sessionId) };
 			} catch (error) {
 				throw new SessionControlError("COMMAND_BLOCKED", error instanceof Error ? error.message : String(error));
@@ -620,12 +559,13 @@ export class StudioWorkbenchService {
 
 	async #listLeftovers(): Promise<LeftoverProcess[]> {
 		const sessionId = this.session.sessionManager.getSessionId();
-		const excluded: number[] = [];
-		for (const job of this.session.asyncJobManager?.getAllJobs() ?? []) {
-			if (job.status === "running" && job.process) excluded.push(...job.process.pids());
-		}
+		const activePids = () =>
+			(this.session.asyncJobManager?.getAllJobs() ?? []).flatMap(job =>
+				job.status === "running" && job.process ? job.process.pids() : [],
+			);
+		const excluded = activePids();
 		const held = heldShellProcesses(sessionId);
-		const initial = listLeftoverProcesses(sessionId, held, excluded, () => excluded);
+		const initial = listLeftoverProcesses(sessionId, held, excluded, activePids);
 		if (initial.length === 0) return [];
 		if (cfgLaunchEnabled.get(this.session.settings)) {
 			const toolSession = this.session.studioToolSession;
@@ -647,7 +587,7 @@ export class StudioWorkbenchService {
 				);
 			}
 		}
-		return listLeftoverProcesses(sessionId, held, excluded, () => excluded);
+		return listLeftoverProcesses(sessionId, held, excluded, activePids);
 	}
 
 	#selectLeftovers(
@@ -676,10 +616,6 @@ export class StudioWorkbenchService {
 		}
 		return selected;
 	}
-}
-
-function isRuntimeQueueOperation(operation: WorkbenchOperation): operation is RuntimeQueueOperation {
-	return isRuntimeQueueKind(operation.kind);
 }
 
 /** Public model facts only; endpoints, headers and credential material stay in Runtime. */
@@ -715,24 +651,4 @@ export function projectRuntimeModel(model: Model, includeExecution = false): Run
 				}
 			: {}),
 	};
-}
-
-function isFeatureSettingsOperation(operation: WorkbenchOperation): operation is FeatureSettingsOperation {
-	return isFeatureSettingsKind(operation.kind);
-}
-
-function isSessionPortabilityOperation(operation: WorkbenchOperation): operation is SessionPortabilityOperation {
-	return isSessionPortabilityKind(operation.kind);
-}
-
-function isSessionCompressionOperation(operation: WorkbenchOperation): operation is SessionCompressionOperation {
-	return isSessionCompressionKind(operation.kind);
-}
-
-function isSessionWorktreeOperation(operation: WorkbenchOperation): operation is SessionWorktreeOperation {
-	return isSessionWorktreeKind(operation.kind);
-}
-
-function isNativePlanReviewOperation(operation: WorkbenchOperation): operation is NativePlanReviewOperation {
-	return isNativePlanReviewKind(operation.kind);
 }

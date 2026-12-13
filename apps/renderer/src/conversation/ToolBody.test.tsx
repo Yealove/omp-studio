@@ -2,7 +2,155 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { preloadSyncHighlight } from "../highlight/toolCodeHighlight";
 import { ToolBody, TOOL_ROWS_MAX } from "./ToolBody";
+import { SpillViewer } from "./SpillLink";
 import { CHUNK_LINES } from "./textChunks";
+import { I18nProvider } from "../i18n";
+import { PreviewSurface } from "../preview/PreviewContext";
+import type { ToolView } from "./conversationViewModel";
+import { ChangesPanel } from "./ChangesPanel";
+import { TurnDiffCard } from "./TurnDiffCard";
+import { buildChangesDockMeter } from "./ChangesDockMeter";
+import { chainItemDetail, collectTurnFileChanges, toolTarget } from "./toolMeta";
+import { sessionFileDiffs } from "./sessionDiff";
+
+afterEach(cleanup);
+
+it.each(["bash", "eval"])("shows %s landed files on a failed nested call and switches zh/en without losing their identity", toolName => {
+  const tool: ToolView = { toolCallId: "shell-child", parentToolCallId: "parent", toolName, status: "failed", result: {
+    type: "toolResult", toolCallId: "shell-child", isError: true, data: { changes: [
+      { tool: "write", mode: "execute", exitCode: 0, args: { path: "src/new.ts", content: "landed content" }, inner: { resolvedPath: "src/new.ts" } },
+      { tool: "edit", mode: "execute", exitCode: 0, args: { path: "src/gone.ts", op: "delete" }, inner: { path: "src/gone.ts", op: "delete", diff: "", diffOmitted: true } },
+    ] },
+  } };
+  const surface = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}><ToolBody tool={tool} /></I18nProvider>;
+  const view = render(surface("zh"));
+  expect(view.getByLabelText("已落盘的文件变更")).toBeTruthy();
+  expect(view.container.textContent).toContain("删除");
+  const file = view.container.querySelector('[data-tool-call-id="shell-child"]');
+  expect(file?.getAttribute("data-parent-tool-call-id")).toBe("parent");
+  view.rerender(surface("en"));
+  expect(view.getByLabelText("Applied file changes")).toBeTruthy();
+  expect(view.container.textContent).toContain("Deleted");
+  expect(view.container.textContent).toContain("landed content");
+  expect(view.container.querySelector('[data-tool-call-id="shell-child"]')).toBe(file);
+  view.rerender(surface("zh"));
+  expect(view.getByLabelText("已落盘的文件变更")).toBeTruthy();
+  view.unmount();
+
+  const segments = [{ type: "batch" as const, key: "files", tools: [tool] }];
+  const files = collectTurnFileChanges(segments);
+  const diffs = sessionFileDiffs(segments);
+  const review = render(<I18nProvider forcedLanguage="en"><ChangesPanel turns={[]} turnId="last" onTurnChange={() => {}} files={files.map(change => ({ file: change.path, add: change.add, del: change.del, ...diffs.get(change.path)! }))} expanded={new Set(files.map(change => change.path))} onToggle={() => {}} split={false} onSplit={() => {}} /><TurnDiffCard files={files} defaultOpen /></I18nProvider>);
+  expect(review.container.textContent).toContain("The file was deleted");
+  expect(review.container.textContent).toContain("Partial");
+  expect(review.container.querySelector('[data-tool-call-id="shell-child"]')?.getAttribute("data-parent-tool-call-id")).toBe("parent");
+  const meter = buildChangesDockMeter({ files, preview: false, marks: true, zh: false });
+  expect(meter.label).toContain("Partial");
+  expect(meter.detail).toContain("src/gone.ts · Deleted");
+  review.unmount();
+});
+
+it.each([
+  'Tool "eval" is blocked by tool policy.\nReason: Use a direct shell invocation.\n(Suggested tool: `bash`)',
+  'Tool "eval" is blocked by tool policy.\nReason: Use a direct shell invocation.\nUse the `bash` tool instead.',
+])("distinguishes tool-policy redirects from a user refusal and follows zh/en hot switching", output => {
+  const tool: ToolView = { toolCallId: "redirect", toolName: "eval", status: "failed", result: {
+    type: "toolResult", toolCallId: "redirect", toolName: "eval", isError: true, output,
+  } };
+  const view = render(<I18nProvider forcedLanguage="zh"><ToolBody tool={tool} /></I18nProvider>);
+  expect(view.getByRole("status", { name: "规则建议改用" }).textContent).toContain("bash");
+  expect(view.container.textContent).toContain("Use a direct shell invocation.");
+  expect(view.container.querySelector(".tc-user-refusal")).toBeNull();
+  view.rerender(<I18nProvider forcedLanguage="en"><ToolBody tool={tool} /></I18nProvider>);
+  expect(view.getByRole("status", { name: "Redirected by tool rule" }).textContent).toContain("bash");
+  view.rerender(<I18nProvider forcedLanguage="zh"><ToolBody tool={tool} /></I18nProvider>);
+  expect(view.getByRole("status", { name: "规则建议改用" })).toBeTruthy();
+});
+
+it("keeps user refusal styling distinct and sends internal citations to the Runtime resource viewer", () => {
+  const refused: ToolView = { toolCallId: "refused", toolName: "bash", status: "failed", output: "Denied by user" };
+  const view = render(<I18nProvider forcedLanguage="zh"><ToolBody tool={refused} /></I18nProvider>);
+  expect(view.container.querySelector(".tc-user-refusal")?.textContent).toBe("已由用户拒绝");
+  expect(view.container.querySelector(".tc-policy-notice")).toBeNull();
+  view.unmount();
+
+  const open = vi.fn(), openUrl = vi.fn();
+  (globalThis as unknown as { ompStudioChrome?: { openUrl: typeof openUrl } }).ompStudioChrome = { openUrl };
+  const cited: ToolView = { toolCallId: "internal-cite", toolName: "web_search", status: "succeeded", result: {
+    type: "toolResult", toolCallId: "internal-cite", toolName: "web_search", isError: false,
+    data: { response: { sources: [{ title: "Commit", url: "git://commit/abcdef123456" }] } },
+  } };
+  const citation = render(<I18nProvider forcedLanguage="en"><SpillViewer.Provider value={open}><ToolBody tool={cited} /></SpillViewer.Provider></I18nProvider>);
+  fireEvent.click(citation.getByRole("button", { name: "Commit" }));
+  expect(open).toHaveBeenCalledWith("git://commit/abcdef123456");
+  expect(openUrl).not.toHaveBeenCalled();
+  delete (globalThis as unknown as { ompStudioChrome?: unknown }).ompStudioChrome;
+});
+
+describe("ToolBody: natural-language Markdown", () => {
+  const markdown = "## Findings\n\n**Ready** with `foo_bar`.\n\n- Inspect\n- Verify\n\n```ts\nconst ok = true;\n```\n\n| Step | Result |\n| --- | --- |\n| Test | Pass |";
+  const answerTool = (toolName: string, field = "answer", text = markdown): ToolView => ({
+    toolCallId: "prose", toolName, status: "succeeded",
+    result: { type: "toolResult", toolCallId: "prose", isError: false, data: { [field]: text } },
+  });
+
+  it.each([
+    ["web_search", "answer"], ["web", "answer"], ["inspect_image", "answer"],
+    ["reflect", "answer"], ["goal", "objective"], ["goal", "report"],
+  ])("renders %s %s as structured Markdown inside tc-answer", (name, field) => {
+    const { container } = render(<ToolBody tool={answerTool(name, field)} />);
+    const answer = container.querySelector(".tc-answer")!;
+    expect(answer.querySelector("h2")?.textContent).toBe("Findings");
+    expect(answer.querySelector("strong")?.textContent).toBe("Ready");
+    expect(answer.querySelector("code.chip-code")?.textContent).toBe("foo_bar");
+    expect(answer.querySelectorAll("li")).toHaveLength(2);
+    expect(answer.querySelector("pre code")?.textContent).toContain("const ok = true;");
+    expect(answer.querySelector("table")?.textContent).toContain("Pass");
+    expect(answer.textContent).not.toMatch(/\*\*|`/);
+  });
+
+  it.each(["output", "preview", "tool.output"])("renders omp:// documentation from %s with its path", (source) => {
+    const tool: ToolView = {
+      toolCallId: "doc", toolName: "read", status: "succeeded", arguments: { path: "omp://tools" },
+      ...(source === "tool.output" ? { output: markdown } : {}),
+      result: { type: "toolResult", toolCallId: "doc", isError: false,
+        data: source === "output" ? { output: markdown, preview: "stale preview" } : source === "preview" ? { preview: markdown.split("\n") } : {} },
+    };
+    const { container } = render(<ToolBody tool={tool} />);
+    expect(container.querySelector(".tc-kv")?.textContent).toContain("omp://tools");
+    expect(container.querySelector(".tc-markdown h2")?.textContent).toBe("Findings");
+    expect(container.querySelector(".tc-markdown table")?.textContent).toContain("Pass");
+    expect(container.querySelector(".tc-code")).toBeNull();
+  });
+
+  it("keeps live Markdown past the row cap and applies the cap only when finished", () => {
+    const text = "line\n".repeat(TOOL_ROWS_MAX) + "\n## Latest\n\n```ts\nconst newest = 1;";
+    const tool = { ...answerTool("web_search", "answer", text), status: "running" as const };
+    const view = render(<ToolBody tool={tool} />);
+    expect(view.container.querySelector(".tc-answer")?.getAttribute("data-live")).toBe("tail");
+    expect(view.container.querySelector(".is-streaming")).not.toBeNull();
+    expect(view.container.querySelector("h2")?.textContent).toBe("Latest");
+    expect(view.container.querySelector("pre code")?.textContent).toBe("const newest = 1;");
+    expect(view.container.querySelector(".tc-note")).toBeNull();
+    view.rerender(<ToolBody tool={{ ...tool, status: "succeeded" }} />);
+    expect(view.container.querySelector(".is-streaming")).toBeNull();
+    expect(view.container.querySelector("h2")).toBeNull();
+    expect(view.container.querySelector(".tc-note")?.textContent).toContain("5");
+  });
+
+  it.each([false, true])("switches omission copy zh → en → zh without changing model text (preview=%s)", (preview) => {
+    const tool = answerTool("reflect", "answer", `**模型原文**\n${"line\n".repeat(TOOL_ROWS_MAX)}`);
+    const body = (language: "zh" | "en") => <PreviewSurface preview={preview}><I18nProvider forcedLanguage={language}><ToolBody tool={tool} /></I18nProvider></PreviewSurface>;
+    const view = render(body("zh"));
+    const answer = view.container.querySelector(".tc-answer");
+    for (const language of ["zh", "en", "zh"] as const) {
+      view.rerender(body(language));
+      expect(view.container.querySelector(".tc-answer")).toBe(answer);
+      expect(view.container.querySelector("strong")?.textContent).toBe("模型原文");
+      expect(view.container.querySelector(".tc-note")?.textContent).toBe(language === "zh" ? "另有 2 行未展示" : "2 more lines omitted");
+    }
+  });
+});
 
 it("shows native Eval restart status and structured fallback attempts", async () => {
   const output = '{"attempts":[{"model":"primary","outcome":"failed"},{"model":"fallback","outcome":"succeeded"}]}';
@@ -168,10 +316,19 @@ describe("ToolBody: 按行渲染的 DOM 上限", () => {
     };
   }
 
-  it("Read 预览超过上限时只铺 TOOL_ROWS_MAX 行，并说明省略了多少", () => {
-    const { container } = render(<ToolBody tool={readTool(TOOL_ROWS_MAX + 500)} />);
-    expect(container.querySelectorAll(".tc-code .cl").length).toBe(TOOL_ROWS_MAX);
-    expect(container.querySelector(".tc-code .tc-note")?.textContent).toContain("500");
+  it("caps Read output and hot-switches the omitted-line message without replacing the rows", () => {
+    const tool = readTool(TOOL_ROWS_MAX + 500);
+    const surface = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}><ToolBody tool={tool} /></I18nProvider>;
+    const view = render(surface("zh"));
+    const firstLine = view.container.querySelector(".tc-code .cl");
+    expect(view.container.querySelectorAll(".tc-code .cl").length).toBe(TOOL_ROWS_MAX);
+    expect(view.container.querySelector(".tc-code .tc-note")?.textContent).toBe("另有 500 行未展示");
+    view.rerender(surface("en"));
+    expect(view.container.querySelector(".tc-code .tc-note")?.textContent).toBe("500 more lines omitted");
+    expect(view.container.querySelector(".tc-code .cl")).toBe(firstLine);
+    view.rerender(surface("zh"));
+    expect(view.container.querySelector(".tc-code .tc-note")?.textContent).toBe("另有 500 行未展示");
+    expect(view.container.querySelector(".tc-code .cl")).toBe(firstLine);
   });
 
   it("超过一块的行列表包进 cv 块，块数按 CHUNK_LINES 走", () => {
@@ -350,4 +507,53 @@ describe("ToolBody: 代码视图语法高亮", () => {
     expect(writeView.container.querySelector(".tc-note")?.textContent).toMatch(/已设为可执行|Marked executable/);
     writeView.unmount();
   });
+});
+
+it("keeps the public program chain in the title and expands each actual command after the raw trace was removed", () => {
+  const programs = ["git", "git", "node", "git", "node", "git", "node"];
+  const programChain = programs.map((program, index) => ({
+    program, index, command: program + (index === 6 ? " fail.js" : " --version"),
+    status: index === 6 ? "failed" : "completed", exitCode: index === 6 ? 3 : 0, durationMs: 500,
+  }));
+  const tool: ToolView = {
+    toolCallId: "b", toolName: "bash", status: "failed", arguments: { command: "full script" },
+    result: { type: "toolResult", toolCallId: "b", isError: true, output: "git version 2.53", data: { hasExecutionTrace: true, programChain, activeStep: programChain[6]! } },
+  };
+  expect(toolTarget(tool)).toBe("git ×2 · node · git · node · git · +1");
+  expect(chainItemDetail(tool)).toBe(toolTarget(tool));
+  const view = render(<I18nProvider forcedLanguage="en"><ToolBody tool={tool} /></I18nProvider>);
+  fireEvent.click(view.getByRole("button", { name: /git ×2/ }));
+  expect(view.getAllByRole("listitem")).toHaveLength(7);
+  expect(view.getAllByText("500ms")).toHaveLength(7);
+  expect(view.container.querySelector(".codeblock")?.textContent).toContain("git version 2.53");
+  expect(view.getByText("node fail.js").closest("li")?.textContent).toContain("3");
+  expect(view.container.querySelector(".c-cmd")?.textContent).toContain("full script");
+});
+
+it("renders native Ask results and notes by control name across language changes without rendering form HTML", () => {
+  const tool: ToolView = {
+    toolCallId: "a", toolName: "ask", status: "succeeded", arguments: { html: "<form>not history</form>" },
+    result: { type: "toolResult", toolCallId: "a", isError: false, data: {
+      answers: [
+        { name: "decision", question: "Decision", answer: "保留" },
+        { name: "optional", question: "Unused", answer: "" },
+        { name: "export", question: "Export", answer: "Raw, Graph" },
+        { name: "free", question: "Feedback", answer: "one\ntwo" },
+      ],
+      notes: [{ name: "export", question: "Export", option: "Graph", text: "include legend" }],
+    } },
+  };
+  expect(toolTarget(tool)).toContain("保留");
+  const surface = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}><ToolBody tool={tool} /></I18nProvider>;
+  const view = render(surface("zh"));
+  for (const language of ["zh", "en", "zh"] as const) {
+    view.rerender(surface(language));
+    expect(view.container.textContent).not.toMatch(/无回答|No answer|not history|Unused/);
+    expect(view.getAllByText("保留")).toHaveLength(1);
+    const row = view.getByText("Export").closest("section")!;
+    expect(row.textContent).toContain("Raw, Graph");
+    expect(row.textContent).toContain(language === "zh" ? "备注" : "Note");
+    expect(row.textContent).toContain("include legend");
+    expect(view.container.textContent).toContain("one\ntwo");
+  }
 });

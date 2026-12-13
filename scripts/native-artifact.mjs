@@ -1,21 +1,14 @@
 // Cache the patched Rust addon independently of the TypeScript Runtime bundle.
-// The upstream Bazel targets own toolchains, ISA variants and release codegen.
+// The upstream Bazel targets own toolchains and release codegen.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBun, ompSourceDirectory, repositoryRoot, run, toolingEnvironment } from "./omp-tooling.mjs";
+import { RUNTIME_PLATFORMS } from "./target-platform.mjs";
 
-const targets = {
-  "win32-x64": ["win32-x64"],
-  "win32-arm64": ["win32-arm64"],
-  "linux-x64": ["linux-x64"],
-  "linux-arm64": ["linux-arm64"],
-  "darwin-x64": ["darwin-x64"],
-  "darwin-arm64": ["darwin-arm64"],
-};
-const nativeInputs = [
+export const NATIVE_SOURCE_INPUTS = [
   "crates", "bazel", ".cargo", "Cargo.toml", "Cargo.lock", "BUILD.bazel",
   "MODULE.bazel", "MODULE.bazel.lock", ".bazelrc", ".bazelignore", ".bazelversion",
   "rust-toolchain.toml", "rustfmt.toml", "scripts/bazel-natives.ts",
@@ -24,8 +17,8 @@ const nativeInputs = [
 ];
 
 export function nativeTargets(platform) {
-  if (!targets[platform]) throw new Error(`Unsupported native artifact platform: ${platform}`);
-  return targets[platform];
+  if (!RUNTIME_PLATFORMS.includes(platform)) throw new Error(`Unsupported native artifact platform: ${platform}`);
+  return [platform];
 }
 
 // Hash the applied tree, including new seam files, rather than the entire OMP
@@ -35,7 +28,7 @@ export function nativeSourceFingerprint(source = ompSourceDirectory) {
   const git = (args, input) => execFileSync("git", args, {
     cwd: source, input, encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024,
   });
-  const files = [...new Set(git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...nativeInputs])
+  const files = [...new Set(git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...NATIVE_SOURCE_INPUTS])
     .split("\0").filter(Boolean))].sort();
   const present = files.filter(file => existsSync(join(source, file)));
   const blobs = present.length ? git(["hash-object", "--stdin-paths"], present.map(file => JSON.stringify(file)).join("\n") + "\n").trim().split("\n") : [];
@@ -57,6 +50,8 @@ export function buildNativeArtifact(platform, directory) {
   const env = process.env;
   // One addon per target; 19.4.9 ships a single ISA variant per platform, so
   // each invocation only has to bound one linker's memory.
+  // Keep the raw, version-independent Bazel output in the layout expected by
+  // bazel-natives.ts --source. The target runner stamps and probes the copy.
   for (const target of nativeTargets(platform)) {
     run("bazelisk", [...(env.OMP_BAZEL_RC ? [`--bazelrc=${env.OMP_BAZEL_RC}`] : []), "build", `//:natives-${target}`], { cwd: ompSourceDirectory, env });
     const folder = `natives-${target}`;
@@ -84,10 +79,12 @@ export function installNativeArtifact(platform, directory) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [mode, platform, directory] = process.argv.slice(2);
+  const usage = "Usage: node scripts/native-artifact.mjs key <platform> | build <platform> <directory>";
+  if (mode === "build" && (!platform || !directory)) throw new Error(usage);
   if (mode === "key") {
     const key = nativeArtifactKey(platform);
     console.log(key);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `key=${key}\n`);
   } else if (mode === "build") buildNativeArtifact(platform, resolve(directory));
-  else throw new Error("Usage: node scripts/native-artifact.mjs key <platform> | build <platform> <directory>");
+  else throw new Error(usage);
 }

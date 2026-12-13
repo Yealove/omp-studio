@@ -1,4 +1,18 @@
+import { logger } from "@oh-my-pi/pi-utils";
+import { Tokenizer } from "@oh-my-pi/pi-agent-core/tokenizer";
+import type { Model } from "@oh-my-pi/pi-ai";
+import type { StudioAgentSessionEvent } from "../thread/session-publisher";
+import {
+	buildGenerationSpeedTelemetry,
+	GENERATION_SPEED_ENTRY,
+	StudioGenerationSpeedCollector,
+} from "./generation-speed";
+import * as AIError from "@oh-my-pi/pi-ai/error";
+import { requestStall, watchRequestStall } from "./services/request-diagnostics-service";
+import { watchShellOutput } from "./services/job-output";
 import { readStudioPtyInputWaits } from "./services/job-inspect";
+import { readSessionCapabilities } from "./services/composer-mentions-service";
+import { MENTIONABLE_PRELUDES } from "../eval/mentionable-preludes";
 import { sessionWaitingForApproval } from "./services/pending-approvals";
 import { onAgentMeshRosterChanged } from "../irc/mesh";
 import { onDownloadActivity } from "../downloads/activity";
@@ -6,8 +20,6 @@ import { StudioHandoffService } from "./services/handoff-service";
 import { pauseWorkStatus } from "../slash-commands/builtin-control";
 import { cfgToolsApprovalMode } from "../tools/settings";
 import { cfgHindsightApiToken } from "../hindsight/settings";
-import { logger } from "@oh-my-pi/pi-utils";
-import * as AIError from "@oh-my-pi/pi-ai/error";
 import {
 	currentRuntimeIdentity,
 	type RuntimeIdentity,
@@ -94,6 +106,7 @@ function truncatePlanBody(body: string): string {
 
 export class StudioStateProjector {
 	#unsubscribeEvaluations: (() => void) | undefined;
+	#unsubscribeTan: (() => void) | undefined;
 	readonly #runtime: StudioHostRuntime;
 	readonly #pauseService: StudioPauseService;
 	readonly #loopService: StudioLoopService;
@@ -114,7 +127,10 @@ export class StudioStateProjector {
 	readonly #unsubscribeAgents: () => void;
 	#unsubscribeJobs: () => void = () => {};
 	#unsubscribeMemoryCredential: () => void = () => {};
+	#unsubscribeCapabilities: () => void = () => {};
 	#unsubscribeSessionTitle: () => void = () => {};
+	#unsubscribeRequests: () => void = () => {};
+	#unsubscribeScheduledPrompts: () => void = () => {};
 	readonly #unsubscribeSessionChange: () => void;
 	readonly #unsubscribeConversation: () => void;
 	readonly #unsubscribeWorker: () => void;
@@ -140,6 +156,11 @@ export class StudioStateProjector {
 	#telemetryQueued = false;
 	#lastRateAt = 0;
 	#telemetrySnapshot: StudioSessionTelemetry;
+	#generationSpeed: StudioGenerationSpeedCollector | undefined;
+	#speedSession: StudioHostRuntime["session"] | undefined;
+	#speedSessionId: string | undefined;
+	#speedBranch: readonly SessionEntry[] | undefined;
+	#speedTokenizer: { model: Model | undefined; tokenizer: Tokenizer } | undefined;
 	#retry: StudioRetryState | undefined;
 	#retrySessionId: string | undefined;
 	#awaitingAsyncWork = false;
@@ -169,12 +190,7 @@ export class StudioStateProjector {
 			this.commitStateChange();
 		});
 		this.#unsubscribeHints = onDownloadActivity(activity => {
-			const kind =
-				activity.label === "Optimizing skills"
-					? "skills"
-					: activity.label.startsWith("Optimizing MCP: ")
-						? "mcp"
-						: undefined;
+			const kind = activity.category;
 			if (!kind) return;
 			if (activity.state === "running") {
 				if (this.#hintJobs.has(activity.id)) return;
@@ -184,6 +200,7 @@ export class StudioStateProjector {
 		});
 		this.#unsubscribeModel =
 			runtime.session.subscribe?.(event => {
+				this.#collectGenerationSpeed(event);
 				if (event.type === "auto_retry_start") {
 					this.#retrySessionId = runtime.sessionManager.getSessionId();
 					this.#retry = {
@@ -232,9 +249,11 @@ export class StudioStateProjector {
 			};
 			// Widgets refresh in the background while shown; their registry pushes
 			// those repaints separately from job state changes.
+			const unsubscribeOutput = manager && watchShellOutput(manager, onJobsChanged);
 			const unsubscribeJobs = manager?.onJobsChanged(onJobsChanged) ?? (() => {});
 			const unsubscribeWidgets = manager?.widgets?.subscribe(onJobsChanged) ?? (() => {});
 			unsubscribeJobManager = () => {
+				unsubscribeOutput?.();
 				unsubscribeJobs();
 				unsubscribeWidgets();
 			};
@@ -249,6 +268,21 @@ export class StudioStateProjector {
 				: () => {};
 		};
 		bindMemoryCredential();
+		const bindCapabilities = (): void => {
+			this.#unsubscribeCapabilities();
+			const tools = runtime.session.studioToolSession;
+			const commit = () => this.#scheduleStateCommit();
+			const listeners = tools
+				? [
+						...MENTIONABLE_PRELUDES.map(prelude => prelude.setting.listen(tools.settings, commit)),
+						tools.mcpManager?.addToolsChangedListener(commit),
+					]
+				: [];
+			this.#unsubscribeCapabilities = () => {
+				for (const unsubscribe of listeners) unsubscribe?.();
+			};
+		};
+		bindCapabilities();
 		this.#unsubscribeJobs = () => unsubscribeJobManager();
 		let boundTitleManager: SessionTitlePort | undefined;
 		const bindSessionTitle = (): void => {
@@ -270,17 +304,41 @@ export class StudioStateProjector {
 					: () => {};
 		};
 		bindSessionTitle();
+		const bindScheduledPrompts = (): void => {
+			this.#unsubscribeScheduledPrompts();
+			this.#unsubscribeScheduledPrompts =
+				runtime.session.scheduledPrompts?.subscribe(() => this.commitStateChange()) ?? (() => {});
+		};
+		bindScheduledPrompts();
+		const bindRequests = () => {
+			this.#unsubscribeRequests();
+			const residency = runtime.workerResidency?.() ?? "active";
+			this.#unsubscribeRequests =
+				residency === "active" || residency === "sleeping"
+					? watchRequestStall(runtime.session.requests, () => this.#scheduleStateCommit())
+					: () => {};
+		};
+		bindRequests();
 		this.#unsubscribeSessionChange =
 			typeof runtime.session.registerSessionChangeCallback === "function"
 				? runtime.session.registerSessionChangeCallback(() => {
+						this.#generationSpeed = undefined;
+						this.#lastRateAt = 0;
+						this.refreshTelemetry();
 						bindJobManager();
 						bindMemoryCredential();
+						bindCapabilities();
 						bindSessionTitle();
+						bindScheduledPrompts();
+						bindRequests();
 						this.commitStateChange();
 					})
 				: () => {};
 		this.#unsubscribeEvaluations = runtime.services.workbench?.evaluations?.subscribe((id, revision) =>
 			this.#emitEvent({ kind: "evaluation.changed", id, revision }),
+		);
+		this.#unsubscribeTan = runtime.services.tan?.onChange?.((sessionId, tan) =>
+			this.#emitEvent({ kind: "tan.changed", sessionId, tan }),
 		);
 		this.#unsubscribeConversation =
 			runtime.services.conversation?.onEvent(event => this.#emitConversation(event)) ?? (() => {});
@@ -288,7 +346,10 @@ export class StudioStateProjector {
 			runtime.onWorkerStateChange?.(() => {
 				bindJobManager();
 				bindMemoryCredential();
+				bindCapabilities();
 				bindSessionTitle();
+				bindScheduledPrompts();
+				bindRequests();
 				this.commitStateChange();
 			}) ?? (() => {});
 	}
@@ -319,6 +380,7 @@ export class StudioStateProjector {
 		) {
 			return cloneSnapshot({
 				...this.#committedSnapshot,
+				requestStall: undefined,
 				workerResidency,
 				workerGeneration,
 				stateVersion: this.stateVersion,
@@ -326,6 +388,7 @@ export class StudioStateProjector {
 		}
 		const sessionManager = this.#runtime.sessionManager as SessionTitlePort | undefined;
 		const sessionTitle = sessionManager?.getSessionName?.();
+		const header = this.#runtime.sessionManager?.getHeader?.();
 		const modes = this.#modeService.state();
 		const plan = modes.plan;
 		const goal = modes.goal;
@@ -347,21 +410,29 @@ export class StudioStateProjector {
 		const jobAgents = jobs.length === 0 ? [] : this.#runtime.services.jobs.agentLinks(jobs, rootAgentId);
 		const awaitingAsyncWork = this.#awaitingAsyncWork && this.#runtime.session.isRunActive;
 		const runtimeIdentity = this.#runtimeIdentity();
-		const lastTurnOutcome = this.#runtime.session.isStreaming ? undefined : this.#lastTurnOutcome();
+		const retryActive =
+			this.#retry !== undefined && this.#retrySessionId === this.#runtime.sessionManager.getSessionId();
+		const lastTurn = this.#runtime.session.isStreaming ? undefined : this.#lastTurnTail();
+		const lastTurnOutcome = lastTurn?.outcome;
+		const lastTurnError = retryActive ? undefined : lastTurn?.error;
+		const scheduled = this.#runtime.session.scheduledPrompts?.prompts ?? [];
 		const snapshot: StudioOperatorStateSnapshot = {
 			runtimeId: this.#runtime.runtimeId,
 			runtimeEpoch: this.#runtime.runtimeEpoch,
 			stateVersion: this.stateVersion,
 			sessionId: this.#runtime.sessionId,
-			...(this.#runtime.resumedFromSessionId ? { resumedFromSessionId: this.#runtime.resumedFromSessionId } : {}),
-			...(this.#runtime.sessionManager?.getHeader?.()?.continuationOf
-				? { continuationOf: this.#runtime.sessionManager.getHeader()!.continuationOf }
+			...(header?.studioSessionKind === "chat"
+				? { sessionKind: "chat", chatSystemPrompt: header.studioChatSystemPrompt ?? { mode: "default" } }
 				: {}),
+			...(this.#runtime.resumedFromSessionId ? { resumedFromSessionId: this.#runtime.resumedFromSessionId } : {}),
+			...(header?.continuationOf ? { continuationOf: header.continuationOf } : {}),
 			workerResidency,
 			workerGeneration,
 			...(sessionTitle === undefined ? {} : { sessionTitle }),
 			...(sessionManager?.titleSource === undefined ? {} : { sessionTitleSource: sessionManager.titleSource }),
 			isStreaming: this.#runtime.session.isStreaming,
+			requestStall: requestStall(this.#runtime.session.requests?.live, rootAgentId),
+			sessionCapabilities: readSessionCapabilities(this.#runtime.session),
 			isCompacting: this.#runtime.session.isCompacting,
 			...(this.#hintJobs.size
 				? {
@@ -391,6 +462,8 @@ export class StudioStateProjector {
 			...(taskModel === undefined ? {} : { taskModel }),
 			live,
 			pendingMessages: this.#runtime.session.queuedMessageCount,
+			scheduledPromptsCount: scheduled.length,
+			...(scheduled[0] ? { nextScheduledAt: scheduled[0].dueAt } : {}),
 			waitingForApproval: sessionWaitingForApproval(this.#runtime.sessionManager),
 			ptyInputWaits: readStudioPtyInputWaits(this.#runtime.session),
 			activeCommandIds: [],
@@ -404,7 +477,10 @@ export class StudioStateProjector {
 			// streaming state change would walk the whole session per token flush.
 			...(this.#runtime.session.isStreaming
 				? {}
-				: { ...(lastTurnOutcome === undefined ? {} : { lastTurnOutcome }) }),
+				: {
+						...(lastTurnOutcome === undefined ? {} : { lastTurnOutcome }),
+						...(lastTurnError === undefined ? {} : { lastTurnError }),
+					}),
 			...(runtimeIdentity === undefined ? {} : { runtimeIdentity }),
 			telemetry: this.#telemetrySnapshot,
 			...(this.#retry === undefined || this.#retrySessionId !== this.#runtime.sessionManager.getSessionId()
@@ -521,7 +597,7 @@ export class StudioStateProjector {
 	 * appended, and a restored conversation must still offer the operator a way
 	 * to go on.
 	 */
-	#lastTurnOutcome(): "completed" | "interrupted" | undefined {
+	#lastTurnTail(): { outcome: "completed" | "interrupted"; error: boolean } | undefined {
 		const sessionManager = this.#runtime.sessionManager as
 			| { getBranch?: () => SessionEntry[]; getEntries?: () => SessionEntry[] }
 			| undefined;
@@ -531,9 +607,15 @@ export class StudioStateProjector {
 			if (entry?.type !== "message") continue;
 			const message = entry.message;
 			if (message.role !== "assistant") return undefined;
-			return message.stopReason === "aborted" || message.stopReason === "error" ? "interrupted" : "completed";
+			if (message.stopReason === "error") return { outcome: "interrupted", error: true };
+			if (message.stopReason === "aborted") return { outcome: "interrupted", error: false };
+			return { outcome: "completed", error: false };
 		}
 		return undefined;
+	}
+
+	#lastTurnOutcome(): "completed" | "interrupted" | undefined {
+		return this.#lastTurnTail()?.outcome;
 	}
 
 	/** Current tail reading, for commands that must decide whether a turn is resumable. */
@@ -586,34 +668,17 @@ export class StudioStateProjector {
 		}
 		this.#emitEvent(event);
 		if (!isMain) return;
-		if (
-			event.kind === "conversation.message.completed" ||
-			event.kind === "conversation.turn.completed" ||
-			event.kind === "conversation.turn.aborted" ||
-			event.kind === "conversation.compaction.completed"
+		if (event.kind === "conversation.compaction.completed") this.#scheduleTelemetry(true);
+		else if (
+			event.kind !== "conversation.message.completed" &&
+			event.kind !== "conversation.turn.completed" &&
+			event.kind !== "conversation.turn.aborted" &&
+			event.kind !== "conversation.message.delta"
 		)
-			this.#scheduleTelemetry(true);
-		// A pure text delta cannot move any telemetry number a user can observe —
-		// usage is accounted at message/turn/compaction terminals — so it must not
-		// schedule a rebuild. Every other kind still does: tool boundaries and
-		// notices can follow a context mutation.
-		else if (event.kind !== "conversation.message.delta") this.#scheduleTelemetry(false);
-		else if (Date.now() - this.#lastRateAt >= 500) {
-			this.#lastRateAt = Date.now();
-			const rate = this.#runtime.session.tokenRate?.rate();
-			if (typeof rate === "number" && Number.isFinite(rate) && rate >= 0) {
-				this.#telemetrySnapshot = {
-					...this.#telemetrySnapshot,
-					capturedAt: new Date().toISOString(),
-					generationTps: rate,
-				};
-				this.#emitEvent({
-					kind: "session.telemetry.changed",
-					sessionId: this.#runtime.sessionId,
-					telemetry: this.#telemetrySnapshot,
-				});
-			}
-		}
+			this.#scheduleTelemetry(false);
+		// Native terminal events account usage and finish the trace before publishing.
+		// Raw session deltas (including tool arguments) drive the lightweight 500ms
+		// speed publication. Never rebuild context or walk history on the text hot path.
 		if (advances && this.#committedSnapshot !== undefined) {
 			// No clone here: `#emitEvent` copies the body into the envelope and
 			// `#notify` copies again per listener, so neither a listener nor the
@@ -622,12 +687,79 @@ export class StudioStateProjector {
 		}
 	}
 
+	#collectGenerationSpeed(event: StudioAgentSessionEvent): void {
+		if (this.#speedSession !== this.#runtime.session || this.#speedSessionId !== this.#runtime.sessionId) {
+			this.#telemetrySnapshot = this.#telemetry();
+		}
+		const speed = this.#speedCollector();
+		if (
+			this.#speedBranch &&
+			(event.type === "agent_end" || (event.type === "message_start" && event.message.role === "user"))
+		) {
+			// Persistence may follow message_end listeners; adopt durable ids before saving the trace.
+			speed.reconcileEntryIds(this.#speedBranch);
+		}
+		const changed = speed.accept(event);
+		if (event.type === "message_update") {
+			const now = Date.now();
+			if (now - this.#lastRateAt < 500) return;
+			this.#lastRateAt = now;
+			const rate = this.#runtime.session.tokenRate?.rate();
+			if (!changed && rate == null) return;
+			this.#telemetrySnapshot = {
+				...this.#telemetrySnapshot,
+				capturedAt: new Date(now).toISOString(),
+				generationSpeed: speed.snapshot(),
+				...(typeof rate === "number" && Number.isFinite(rate) && rate >= 0 ? { generationTps: rate } : {}),
+			};
+			if (this.#committedSnapshot) {
+				this.#committedSnapshot = { ...this.#committedSnapshot, telemetry: this.#telemetrySnapshot };
+				this.#committedKey = undefined;
+			}
+			this.#emitEvent({
+				kind: "session.telemetry.changed",
+				sessionId: this.#runtime.sessionId,
+				telemetry: this.#telemetrySnapshot,
+			});
+		} else if (event.type === "message_end" || event.type === "agent_end") this.#scheduleTelemetry(true);
+		else if (changed) this.#scheduleTelemetry(false);
+	}
+
+	#speedCollector(): StudioGenerationSpeedCollector {
+		const sessionId = this.#runtime.sessionId;
+		const session = this.#runtime.session;
+		const branch = session.sessionManager?.getBranchView?.();
+		if (!this.#generationSpeed || this.#speedSession !== session || this.#speedSessionId !== sessionId) {
+			this.#speedSession = session;
+			this.#speedSessionId = sessionId;
+			this.#speedTokenizer = undefined;
+			const manager = this.#runtime.sessionManager;
+			this.#generationSpeed = new StudioGenerationSpeedCollector(
+				buildGenerationSpeedTelemetry(sessionId, session.messages, branch),
+				text => {
+					const model = session.model;
+					if (!this.#speedTokenizer || this.#speedTokenizer.model !== model) {
+						this.#speedTokenizer = { model, tokenizer: new Tokenizer(model) };
+					}
+					return this.#speedTokenizer.tokenizer.countTokens(text);
+				},
+				trace => manager.appendCustomEntry?.(GENERATION_SPEED_ENTRY, { sessionId, trace }),
+			);
+		} else if (branch !== this.#speedBranch) {
+			// Normal appends grow the same read-only view; navigation/rebuild replaces it.
+			this.#generationSpeed.reconcile(buildGenerationSpeedTelemetry(sessionId, session.messages, branch));
+		}
+		this.#speedBranch = branch;
+		return this.#generationSpeed;
+	}
+
 	#telemetry(): StudioSessionTelemetry {
 		try {
 			return buildStudioSessionTelemetry({
 				sessionId: this.#runtime.sessionId,
 				session: this.#runtime.session,
 				capturedAt: new Date().toISOString(),
+				generationSpeed: this.#speedCollector().snapshot(),
 			});
 		} catch (error) {
 			logger.debug("Studio telemetry unavailable while Worker is not live", { error: String(error) });
@@ -750,6 +882,7 @@ export class StudioStateProjector {
 		this.#stateCommitTimer = undefined;
 		this.#stateCommitQueued = false;
 		this.#unsubscribeEvaluations?.();
+		this.#unsubscribeTan?.();
 		clearInterval(this.#pauseRefresh);
 		if (this.#telemetryTimer !== undefined) clearTimeout(this.#telemetryTimer);
 		this.#telemetryTimer = undefined;
@@ -764,7 +897,10 @@ export class StudioStateProjector {
 		this.#unsubscribeAgents();
 		this.#unsubscribeJobs();
 		this.#unsubscribeMemoryCredential();
+		this.#unsubscribeCapabilities();
 		this.#unsubscribeSessionTitle();
+		this.#unsubscribeScheduledPrompts();
+		this.#unsubscribeRequests();
 		this.#unsubscribeSessionChange();
 		this.#unsubscribeConversation();
 		this.#unsubscribeWorker();

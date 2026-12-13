@@ -31,10 +31,18 @@ import {
   type StudioSnapshotResponse,
   type OperatorCommandManifest,
   type SessionTranscriptRead,
+  type PredictionQuery,
+  type PredictionResult,
 } from "@omp-studio/studio-protocol";
 import { verifyChallengeProof } from "./bridge-auth.js";
 import { StudioHostError } from "./command-arbiter.js";
 import { RuntimeProjection } from "./runtime-projection.js";
+import { hostText } from "./locale.js";
+import type { StudioForkGrantOperation, StudioForkGrantRequest, StudioForkGrantResponse, StudioForkGrantResultMap } from "@omp-studio/studio-protocol";
+
+function forkGrantError(code: "CAPABILITY_UNAVAILABLE" | "OUTCOME_UNKNOWN" | "COMMAND_BLOCKED" = "OUTCOME_UNKNOWN"): StudioHostError {
+  return new StudioHostError(code, hostText("无法移交分叉会话的秘密授权，请重新授权。", "Could not transfer secret authorization to the fork. Authorize the secrets again."));
+}
 
 export type StudioBridgeClientState =
   | "idle"
@@ -135,6 +143,7 @@ export class StudioBridgeClient {
   #snapshotPromise: Promise<StudioSnapshotResponse> | undefined;
   readonly #pendingRequests = new Map<string, PendingRequest>();
   readonly #pendingComputerQueries = new Map<string, PendingComputerQuery>();
+  readonly #pendingForkGrants = new Map<string, PendingComputerQuery>();
   readonly #computerListeners = new Set<(event: StudioComputerEventEnvelope) => void>();
   readonly #projectionListeners = new Set<(snapshot: StudioSnapshotResponse["snapshot"]) => void>();
   readonly #eventListeners = new Set<(event: StudioEventEnvelope) => void>();
@@ -336,13 +345,27 @@ export class StudioBridgeClient {
     }
   }
 
-  async invoke(request: StudioRequest, onReceipt?: (receipt: StudioReceipt) => void, timeoutMs: number | null | undefined = this.options.requestTimeoutMs): Promise<StudioReceipt> {
-    if (this.#state !== "ready") throw new Error(`Cannot invoke Studio Bridge command from ${this.#state}`);
-    if (request.runtimeEpoch !== this.#runtimeEpoch) throw new Error("Studio Bridge request Runtime epoch is stale");
-    if (this.#pendingRequests.has(request.requestId)) throw new Error(`Duplicate request id ${request.requestId}`);
+  async invoke(
+    request: StudioRequest, onReceipt?: (receipt: StudioReceipt) => void,
+    timeoutMs: number | null | undefined = this.options.requestTimeoutMs, beforeWrite?: () => void,
+  ): Promise<StudioReceipt> {
     const socket = this.#socket;
-    if (socket === undefined) throw new Error("Studio Bridge connection is unavailable");
+    if (this.#state !== "ready" || socket === undefined || socket.destroyed || socket.writableEnded) {
+      throw new StudioHostError("CAPABILITY_UNAVAILABLE", hostText("Runtime 尚未就绪，命令未发送。", "The Runtime is not ready. The command was not sent."));
+    }
+    if (request.runtimeEpoch !== this.#runtimeEpoch) {
+      throw new StudioHostError("RUNTIME_EPOCH_STALE", hostText("Runtime 已更换，命令未发送。", "The Runtime changed. The command was not sent."));
+    }
+    if (this.#pendingRequests.has(request.requestId)) throw new Error(`Duplicate request id ${request.requestId}`);
 
+    let wireRequest = request;
+    if (request.operation.kind === "interaction.respond" && request.operation.leaseGeneration !== undefined &&
+      !this.#hello?.capabilityManifest.capabilities.some(capability => capability.id === "remoteUi.leaseGeneration" && capability.grade !== "unavailable")) {
+      const { leaseGeneration: _leaseGeneration, ...operation } = request.operation;
+      wireRequest = { ...request, operation };
+    }
+    const frame = encodeFrame(`request:${request.requestId}`, request.runtimeEpoch, wireRequest);
+    beforeWrite?.();
     return new Promise<StudioReceipt>((resolve, reject) => {
       const timer =
         timeoutMs == null
@@ -358,17 +381,11 @@ export class StudioBridgeClient {
         ...(timer === undefined ? {} : { timer }),
       });
       try {
-        let wireRequest = request;
-        if (request.operation.kind === "interaction.respond" && request.operation.leaseGeneration !== undefined &&
-          !this.#hello?.capabilityManifest.capabilities.some(capability => capability.id === "remoteUi.leaseGeneration" && capability.grade !== "unavailable")) {
-          const { leaseGeneration: _leaseGeneration, ...operation } = request.operation;
-          wireRequest = { ...request, operation };
-        }
-        socket.write(encodeFrame(`request:${request.requestId}`, request.runtimeEpoch, wireRequest));
+        socket.write(frame);
       } catch {
         if (timer !== undefined) clearTimeout(timer);
         this.#pendingRequests.delete(request.requestId);
-        reject(new StudioBridgeRequestError("CONNECTION_FAILED"));
+        reject(new StudioHostError("CAPABILITY_UNAVAILABLE", hostText("Runtime 连接已关闭，命令未发送。", "The Runtime connection closed before the command was sent.")));
       }
     });
   }
@@ -394,7 +411,15 @@ export class StudioBridgeClient {
 
   async readRuntimeView<K extends RuntimeViewOperation["kind"]>(operation: Extract<RuntimeViewOperation, { kind: K }>): Promise<RuntimeViewResultMap[K]> {
     if (this.#state !== "ready" || this.#runtimeEpoch === undefined) throw new StudioHostError("OUTCOME_UNKNOWN", "Runtime view unavailable");
-    const receipt = await this.invoke({ type: "studio.request", requestId: (this.options.createRequestId ?? randomUUID)() as RequestId, runtimeEpoch: this.#runtimeEpoch, operation });
+    const supportsReads = this.#hello?.capabilityManifest.capabilities.some(row => row.id === "runtime.views.workbenchRead" && row.grade !== "unavailable");
+    if (operation.kind === "runtime.views.workbenchRead" && !supportsReads) {
+      throw new StudioHostError("CAPABILITY_UNAVAILABLE", "Runtime workbench queries are unavailable");
+    }
+    // Old snapshot readers only accept a bare cursor, even for a generation check.
+    const view = operation as RuntimeViewOperation;
+    const wire = view.kind === "models.available.read" && view.limit === 0 && !supportsReads
+      ? { kind: view.kind, sessionId: view.sessionId, cursor: view.cursor! } as const : view;
+    const receipt = await this.invoke({ type: "studio.request", requestId: (this.options.createRequestId ?? randomUUID)() as RequestId, runtimeEpoch: this.#runtimeEpoch, operation: wire });
     if (receipt.status !== "completed") {
       // Native cursor invalidation explicitly permits one bounded fresh read.
       // Keep that signal across the Bridge instead of losing it during error mapping.
@@ -441,6 +466,33 @@ export class StudioBridgeClient {
     });
   }
 
+  /** Main-only authorization handoff. Never a command, receipt, event or replay. */
+  async forkGrants<K extends StudioForkGrantOperation["kind"]>(operation: Extract<StudioForkGrantOperation, { kind: K }>): Promise<StudioForkGrantResultMap[K]> {
+    if (!this.#hello?.capabilityManifest.capabilities.some(capability => capability.id === "studio.forkGrants" && capability.grade !== "unavailable")) {
+      throw forkGrantError("CAPABILITY_UNAVAILABLE");
+    }
+    const runtimeEpoch = this.#runtimeEpoch;
+    const socket = this.#socket;
+    if (this.#state !== "ready" || runtimeEpoch === undefined || socket === undefined) throw forkGrantError();
+    const requestId = (this.options.createRequestId ?? randomUUID)() as RequestId;
+    if (this.#pendingForkGrants.has(requestId)) throw forkGrantError();
+    const request: StudioForkGrantRequest<K> = { type: "studio.forkGrants.request", requestId, runtimeEpoch, operation };
+    return new Promise<StudioForkGrantResultMap[K]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pendingForkGrants.delete(requestId);
+        reject(forkGrantError());
+      }, this.options.requestTimeoutMs ?? 30_000);
+      this.#pendingForkGrants.set(requestId, { timer, reject, resolve: result => resolve(result as StudioForkGrantResultMap[K]) });
+      try {
+        socket.write(encodeFrame("fork-grants:" + requestId, runtimeEpoch, request));
+      } catch {
+        clearTimeout(timer);
+        this.#pendingForkGrants.delete(requestId);
+        reject(forkGrantError());
+      }
+    });
+  }
+
   onComputerEvent(listener: (event: StudioComputerEventEnvelope) => void): () => void {
     this.#computerListeners.add(listener);
     return () => this.#computerListeners.delete(listener);
@@ -463,9 +515,19 @@ export class StudioBridgeClient {
   }
 
   async predict(input: PredictionQuery): Promise<PredictionResult> {
-    if(this.#state !== "ready" || this.#runtimeEpoch === undefined) throw new StudioHostError("OUTCOME_UNKNOWN", "Prediction unavailable");
-    const receipt = await this.invoke({type:"studio.request",requestId:(this.options.createRequestId ?? randomUUID)() as RequestId,runtimeEpoch:this.#runtimeEpoch,operation:{kind:"prediction.query",...input}});
-    if(receipt.status !== "completed") throw new StudioHostError("OUTCOME_UNKNOWN", "Prediction unavailable"); return receipt.result as PredictionResult;
+    if (this.#state !== "ready" || this.#runtimeEpoch === undefined) {
+      throw new StudioHostError("OUTCOME_UNKNOWN", "Prediction unavailable");
+    }
+    const receipt = await this.invoke({
+      type: "studio.request",
+      requestId: (this.options.createRequestId ?? randomUUID)() as RequestId,
+      runtimeEpoch: this.#runtimeEpoch,
+      operation: { kind: "prediction.query", ...input },
+    });
+    if (receipt.status !== "completed") {
+      throw new StudioHostError(receipt.error?.code ?? "OUTCOME_UNKNOWN", "Prediction unavailable");
+    }
+    return receipt.result as PredictionResult;
   }
 
   async readTranscript(
@@ -831,7 +893,8 @@ export class StudioBridgeClient {
 
   #report(error: unknown, source: "projection" | "event" | "receipt" | "frame"): void {
     try {
-      this.options.onInternalError?.(error instanceof Error ? error : new Error(String(error)), source);
+      // JSON decoder errors can quote private frame bytes (including fork grants).
+      this.options.onInternalError?.(source === "frame" ? new Error("Studio Bridge frame could not be processed") : error instanceof Error ? error : new Error(String(error)), source);
     } catch {
       // Diagnostics must never influence the transport.
     }
@@ -869,6 +932,23 @@ export class StudioBridgeClient {
     return true;
   }
 
+  #processForkGrantFrame(frame: DecodedFrame): boolean {
+    if (!frame.body || typeof frame.body !== "object") return false;
+    const body = frame.body as Record<string, unknown>;
+    if (body.type !== "studio.forkGrants.result") return false;
+    // Only the envelope is transport-owned. Never report a private error body.
+    if (body.runtimeEpoch !== frame.header.runtimeEpoch || typeof body.requestId !== "string" || typeof body.ok !== "boolean") throw forkGrantError();
+    if (body.runtimeEpoch !== this.#runtimeEpoch) return true;
+    const response = body as unknown as StudioForkGrantResponse;
+    const pending = this.#pendingForkGrants.get(response.requestId);
+    if (!pending) return true;
+    clearTimeout(pending.timer);
+    this.#pendingForkGrants.delete(response.requestId);
+    if (response.ok) pending.resolve(response.result);
+    else pending.reject(forkGrantError("COMMAND_BLOCKED"));
+    return true;
+  }
+
   #processTimeTravelFrame(frame: DecodedFrame): boolean {
     if (frame.body && typeof frame.body === "object" && "type" in frame.body && frame.body.type === "timeTravel.capture.request") {
       const request = frame.body as TimeTravelCaptureRequest;
@@ -902,7 +982,7 @@ export class StudioBridgeClient {
   }
 
   #processControlFrame(frame: DecodedFrame): boolean {
-    if (this.#processComputerFrame(frame) || this.#processTimeTravelFrame(frame)) return true;
+    if (this.#processForkGrantFrame(frame) || this.#processComputerFrame(frame) || this.#processTimeTravelFrame(frame)) return true;
     if (
       frame.body !== null &&
       typeof frame.body === "object" &&
@@ -1009,6 +1089,11 @@ export class StudioBridgeClient {
 
   #rejectPending(code: "CONNECTION_FAILED" | "OUTCOME_UNKNOWN"): void {
     this.#rejectComputerQueries();
+    for (const pending of this.#pendingForkGrants.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(forkGrantError());
+    }
+    this.#pendingForkGrants.clear();
     for (const pending of this.#pendingRequests.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.reject(new StudioBridgeRequestError(code));
@@ -1034,4 +1119,3 @@ export class StudioBridgeClient {
     }
   }
 }
-import { type PredictionQuery, type PredictionResult } from "@omp-studio/studio-protocol";

@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, rename } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { BrowserWindow, Menu, Notification, View, WebContentsView, dialog, nativeImage, session, shell, type DownloadItem, type Session, type WebContents } from "electron";
 import type { BrowserElementReference, BrowserPageInspection, ManagedBrowserCommand, ManagedBrowserDownload, ManagedBrowserEvent, ManagedBrowserInspectionRequest, ManagedBrowserPage, ManagedBrowserPageOpener, ManagedBrowserPresentation, ManagedBrowserState } from "@omp-studio/studio-protocol";
 import { normalizeBrowserAddress } from "./managed-browser-address.js";
 import { faviconDataUrl, loadFavicon, pickFaviconUrl } from "./managed-browser-favicon.js";
 import { BROWSER_PICKER_POLL, BROWSER_PICKER_START, BROWSER_PICKER_STOP, BROWSER_PICKER_WORLD_ID, type BrowserPickerPoll } from "./managed-browser-picker.js";
+import type { RelayDownloadItem } from "./managed-browser-shared.js";
 import { ManagedBrowserStore } from "./managed-browser-store.js";
 import { BrowserPageActivity } from "./managed-browser-activity.js";
 import { ManagedBrowserInspection } from "./managed-browser-inspection.js";
-import { desktopText, isDesktopZh } from "./desktop-language-shared.js";
+import { isDesktopZh } from "./desktop-language-shared.js";
 
 interface LivePage {
   page: ManagedBrowserPage;
@@ -19,6 +20,9 @@ interface LivePage {
   parent: BrowserWindow;
   shield?: WebContentsView;
   presentation?: ManagedBrowserPresentation;
+  jpeg?: string;
+  capturing?: Promise<void>;
+  snapshotTimer?: NodeJS.Timeout;
   picker?: NodeJS.Timeout;
   picking: boolean;
   closed: boolean;
@@ -33,6 +37,10 @@ export interface ManagedBrowserRuntime {
   changed(sessionId: string): void;
   closed(pageId: string): void;
   ownsDebugger?(pageId: string): boolean;
+  downloadStarted?(page: ManagedBrowserPage, item: RelayDownloadItem, programmatic: boolean): {
+    publish(item: RelayDownloadItem): void;
+    chooseName?(): Promise<string | undefined>;
+  };
   dispose(): Promise<void>;
 }
 
@@ -45,6 +53,13 @@ const shrinkFavicon = (bytes: Uint8Array): Uint8Array | undefined => {
   return new Uint8Array((size.width > 32 || size.height > 32 ? image.resize(size.width >= size.height ? { width: 32, quality: "best" } : { height: 32, quality: "best" }) : image).toPNG());
 };
 
+function downloadPath(directory: string, name: string, occupied: (path: string) => boolean): string {
+  let target = join(directory, name);
+  let suffix = 1;
+  while (existsSync(target) || occupied(target)) target = join(directory, `${suffix++}-${name}`);
+  return target;
+}
+
 export class DesktopManagedBrowser {
   readonly store: ManagedBrowserStore;
   readonly ready: Promise<void>;
@@ -52,6 +67,8 @@ export class DesktopManagedBrowser {
   readonly #listeners = new Set<(event: ManagedBrowserEvent) => void>();
   readonly #spaces = new Map<string, { space: Session; download(event: Electron.Event, item: DownloadItem, contents: WebContents): void }>();
   readonly #downloads = new Map<string, DownloadItem>();
+  readonly #downloadRenames = new Set<string>();
+  #nextDownload = 1;
   readonly #downloadDirectories = new Map<string, string>();
   readonly #surfaces = new Map<string, ManagedBrowserPresentation>();
   /** Recently resolved icons per space and icon URL; `""` remembers a URL that yielded none. */
@@ -65,9 +82,18 @@ export class DesktopManagedBrowser {
   #runtime?: ManagedBrowserRuntime;
   #disposed = false;
 
-  constructor(readonly options: { directory: string; downloadsDirectory: string; windowFor(key?: string): BrowserWindow | undefined; language?: () => string }) {
+  constructor(readonly options: {
+    directory: string;
+    downloadsDirectory: string;
+    windowFor(key?: string): BrowserWindow | undefined;
+    language?: () => string;
+    onDownloadComplete?: (download: { readonly id: string; readonly name: string; readonly sessionId?: string }) => void;
+  }) {
     this.store = new ManagedBrowserStore({ directory: options.directory, downloadsDirectory: options.downloadsDirectory, changed: sessionId => this.#changed(sessionId) });
     this.ready = this.store.load().then(() => mkdir(options.downloadsDirectory, { recursive: true })).then(() => undefined);
+  }
+  #text(zh: string, en: string): string {
+    return (this.options.language?.() ?? (isDesktopZh() ? "zh" : "en")) === "zh" ? zh : en;
   }
   setRuntime(runtime: ManagedBrowserRuntime): void { this.#runtime = runtime; }
   subscribe(listener: (event: ManagedBrowserEvent) => void): () => void { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
@@ -133,9 +159,25 @@ export class DesktopManagedBrowser {
       if (existing.some(entry => entry?.allowed === false)) { callback(false); return; }
       if (existing.every(entry => entry?.allowed === true)) { callback(true); return; }
       if (!["media", "notifications", "clipboard-read", "clipboard-readwrite", "geolocation", "fullscreen"].includes(permission)) { callback(false); return; }
-      const zh = (this.options.language?.() ?? (isDesktopZh() ? "zh" : "en")) === "zh";
-      const labels: Record<string, string> = { "media:audio": "麦克风", "media:video": "摄像头", notifications: "通知", "clipboard-read": "读取剪贴板", "clipboard-readwrite": "读取剪贴板", geolocation: "位置信息", fullscreen: "全屏" };
-      const prompt = { type: "question" as const, title: zh ? "网站权限" : "Website permission", message: `${origin}\n${zh ? "请求使用：" + names.map(name => labels[name] ?? name).join("、") : `requests ${names.join(", ")}`}`, buttons: zh ? ["拒绝", "允许"] : ["Deny", "Allow"], defaultId: 0, cancelId: 0, checkboxLabel: zh ? "在此浏览空间记住选择" : "Remember in this browser space", checkboxChecked: false };
+      const labels: Record<string, string> = {
+        "media:audio": this.#text("麦克风", "microphone"),
+        "media:video": this.#text("摄像头", "camera"),
+        notifications: this.#text("通知", "notifications"),
+        "clipboard-read": this.#text("读取剪贴板", "clipboard access"),
+        "clipboard-readwrite": this.#text("读取剪贴板", "clipboard access"),
+        geolocation: this.#text("位置信息", "location"),
+        fullscreen: this.#text("全屏", "fullscreen"),
+      };
+      const prompt = {
+        type: "question" as const,
+        title: this.#text("网站权限", "Website permission"),
+        message: `${origin}\n${this.#text("请求使用：", "requests ")}${names.map(name => labels[name] ?? name).join(this.#text("、", ", "))}`,
+        buttons: [this.#text("拒绝", "Deny"), this.#text("允许", "Allow")],
+        defaultId: 0,
+        cancelId: 0,
+        checkboxLabel: this.#text("在此浏览空间记住选择", "Remember in this browser space"),
+        checkboxChecked: false,
+      };
       void dialog.showMessageBox(live.parent === this.#parking ? this.options.windowFor() ?? live.parent : live.parent, prompt).then(result => {
         const allowed = result.response === 1;
         if (result.checkboxChecked) for (const name of names) this.store.permission({ spaceId, origin, permission: name, allowed });
@@ -189,15 +231,16 @@ export class DesktopManagedBrowser {
   #watchWindow(window: BrowserWindow): void {
     if (this.#windowStops.has(window)) return;
     const update = () => { for (const live of this.#pages.values()) if (live.parent === window) this.#updateVisibility(live); };
+    const blur = () => { for (const live of this.#pages.values()) if (live.parent === window) this.#scheduleSnapshot(live); };
     const close = () => { update(); stop(); this.#windowStops.delete(window); };
     const stop = () => {
       window.removeListener("show", update); window.removeListener("hide", update);
       window.removeListener("minimize", update); window.removeListener("restore", update);
-      window.removeListener("closed", close);
+      window.removeListener("blur", blur); window.removeListener("closed", close);
     };
     window.on("show", update); window.on("hide", update);
     window.on("minimize", update); window.on("restore", update);
-    window.once("closed", close);
+    window.on("blur", blur); window.once("closed", close);
     this.#windowStops.set(window, stop);
   }
   #newPage(page: ManagedBrowserPage, options?: Electron.WebContentsViewConstructorOptions): LivePage {
@@ -244,12 +287,19 @@ export class DesktopManagedBrowser {
       this.store.update(page.id, { url: contents.getURL() || page.url, title: contents.getTitle() || page.url, canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), devtools: contents.isDevToolsOpened() });
     };
     contents.on("did-start-loading", () => { activity.update({ loading: true }); if (!live.closed) this.store.update(page.id, { status: "loading", error: undefined }); });
-    contents.on("did-stop-loading", () => { activity.update({ loading: false }); if (!live.closed && page.status === "loading") this.store.update(page.id, { status: "ready" }); update(); });
+    contents.on("did-stop-loading", () => { if (live.presentation) void this.#refreshSnapshot(live); activity.update({ loading: false }); if (!live.closed && page.status === "loading") this.store.update(page.id, { status: "ready" }); update(); });
+    contents.on("input-event", () => this.#scheduleSnapshot(live));
     contents.on("media-started-playing", () => activity.update({ media: true }));
     contents.on("media-paused", () => activity.update({ media: false }));
     contents.on("audio-state-changed", event => activity.update({ audible: event.audible }));
     contents.once("destroyed", () => activity.dispose());
-    const navigated = () => { if (!live.closed) { this.#stopPicking(live); this.store.update(page.id, { documentId: randomUUID() }); } update(); };
+    const navigated = () => {
+      this.#cancelSnapshot(live);
+      delete live.jpeg;
+      delete live.capturing;
+      if (!live.closed) { this.#stopPicking(live); this.store.update(page.id, { documentId: randomUUID() }); }
+      update();
+    };
     contents.on("did-navigate", navigated); contents.on("did-navigate-in-page", navigated); contents.on("page-title-updated", update);
     let origin = originOf(page.url);
     contents.on("did-navigate", (_event, url) => {
@@ -301,10 +351,9 @@ export class DesktopManagedBrowser {
     });
     contents.on("context-menu", (_event, details) => {
       if (this.store.state(page.sessionId).control !== "human") return;
-      const zh = (this.options.language?.() ?? (isDesktopZh() ? "zh" : "en")) === "zh";
       const items: Electron.MenuItemConstructorOptions[] = [{ role: "copy", enabled: !!details.selectionText }, { role: "paste", enabled: details.isEditable }, { role: "selectAll" }];
-      if (details.linkURL) items.push({ type: "separator" }, { label: zh ? "在新标签打开" : "Open in new tab", click: () => { void this.create(page.sessionId, details.linkURL, "human", page.spaceId, { pageId: page.id }).catch(error => this.#error(page.sessionId, error)); } }, { label: zh ? "系统浏览器" : "System browser", click: () => { if (/^https?:/iu.test(details.linkURL)) void shell.openExternal(details.linkURL); } });
-      items.push({ type: "separator" }, { label: zh ? "检查元素" : "Inspect", click: () => { void this.execute({ sessionId: page.sessionId, action: "devtools", pageId: page.id }).then(() => contents.inspectElement(details.x, details.y)).catch(error => this.#error(page.sessionId, error)); } });
+      if (details.linkURL) items.push({ type: "separator" }, { label: this.#text("在新标签打开", "Open in new tab"), click: () => { void this.create(page.sessionId, details.linkURL, "human", page.spaceId, { pageId: page.id }).catch(error => this.#error(page.sessionId, error)); } }, { label: this.#text("系统浏览器", "System browser"), click: () => { if (/^https?:/iu.test(details.linkURL)) void shell.openExternal(details.linkURL); } });
+      items.push({ type: "separator" }, { label: this.#text("检查元素", "Inspect"), click: () => { void this.execute({ sessionId: page.sessionId, action: "devtools", pageId: page.id }).then(() => contents.inspectElement(details.x, details.y)).catch(error => this.#error(page.sessionId, error)); } });
       Menu.buildFromTemplate(items).popup({ window: live.parent });
     });
     this.#inputState(live);
@@ -339,6 +388,48 @@ export class DesktopManagedBrowser {
     live.shield.setVisible(true);
     if (live.view.webContents.isFocused() && !live.parent.isDestroyed()) live.parent.webContents.focus();
   }
+  /** Drag previews must never acquire the debugger or wake a dormant tab. */
+  async snapshot({ sessionId, pageId }: { sessionId: string; pageId: string }): Promise<string | null> {
+    this.#owner(sessionId, pageId);
+    const live = this.#pages.get(pageId);
+    if (!live || live.closed) return null;
+    if (!live.jpeg || live.snapshotTimer) await this.#refreshSnapshot(live);
+    return live.jpeg ?? null;
+  }
+
+  #cancelSnapshot(live: LivePage) {
+    clearTimeout(live.snapshotTimer);
+    delete live.snapshotTimer;
+  }
+
+  #scheduleSnapshot(live: LivePage) {
+    if (!live.presentation?.visible || live.closed) return;
+    if (live.snapshotTimer) { live.snapshotTimer.refresh(); return; }
+    live.snapshotTimer = setTimeout(() => {
+      delete live.snapshotTimer;
+      if (live.presentation?.visible && !live.parent.isDestroyed() && live.parent.isVisible() && !live.parent.isMinimized()) {
+        void this.#refreshSnapshot(live);
+      }
+    }, 350).unref();
+  }
+
+  #refreshSnapshot(live: LivePage) {
+    this.#cancelSnapshot(live);
+    if (live.closed || live.view.webContents.isDestroyed()) return;
+    if (live.capturing) return live.capturing;
+    const { width, height } = live.view.getBounds();
+    if (!width || !height) return;
+    const task = live.view.webContents.capturePage().then(image => {
+      if (live.closed || live.capturing !== task || image.isEmpty()) return;
+      const frame = image.resize({ width, height, quality: "good" });
+      live.jpeg = "data:image/jpeg;base64," + frame.toJPEG(72).toString("base64");
+    }).catch(() => { /* A navigating page may not have a composited frame yet. */ }).finally(() => {
+      if (live.capturing === task) delete live.capturing;
+    });
+    live.capturing = task;
+    return task;
+  }
+
   async present(presentation: ManagedBrowserPresentation): Promise<void> {
     await this.ready;
     const previous = this.#surfaces.get(presentation.surfaceId);
@@ -369,6 +460,7 @@ export class DesktopManagedBrowser {
   #park(pageId: string, surfaceId?: string): void {
     const live = this.#pages.get(pageId);
     if (!live || (surfaceId && live.presentation?.surfaceId !== surfaceId)) return;
+    if (live.presentation?.visible) void this.#refreshSnapshot(live);
     delete live.presentation;
     this.#destroyShield(live);
     this.#stopPicking(live);
@@ -383,12 +475,14 @@ export class DesktopManagedBrowser {
     this.#owner(sessionId, pageId);
     this.store.close(sessionId, pageId);
     this.#releasedPages.delete(pageId);
-    this.#downloadDirectories.delete(pageId);
     await this.#destroyPage(pageId);
   }
   async #destroyPage(pageId: string): Promise<void> {
+    this.#downloadDirectories.delete(pageId);
     const live = this.#pages.get(pageId);
     if (!live) return;
+    this.#cancelSnapshot(live);
+    delete live.jpeg; delete live.capturing;
     live.closed = true; live.activity.dispose(); live.inspection?.dispose(); live.favicon?.abort(); this.#stopPicking(live); this.#pages.delete(pageId);
     this.#runtime?.closed(pageId);
     if (!live.parent.isDestroyed()) live.parent.contentView.removeChildView(live.clip);
@@ -421,7 +515,9 @@ export class DesktopManagedBrowser {
           const contents = this.contents(page.id);
           if (contents && !contents.isDestroyed() && contents.debugger.isAttached()) await this.agentCommand(page.id, "Emulation.setFocusEmulationEnabled", { enabled: control === "agent" });
         }
-        if (control === "human") for (const page of this.pages(sessionId)) this.#downloadDirectories.delete(page.id);
+        if (control === "human") {
+          for (const page of this.pages(sessionId)) this.#downloadDirectories.delete(page.id);
+        }
         this.store.control(sessionId, control);
       } catch (error) { this.#error(sessionId, error); throw error; }
     };
@@ -571,11 +667,14 @@ export class DesktopManagedBrowser {
     if (request.view === "downloads") return { view: "downloads", rows: this.store.state(page.sessionId).downloads.filter(row => row.pageId === page.id).slice(-200).map(row => ({ name: row.name, url: row.url, path: row.path, bytes: row.receivedBytes, state: row.state })) };
     return live.inspection.read(request.view, true, owner);
   }
-  async downloadOperation(pageId: string, action: "enable" | "list", directory?: string): Promise<unknown> {
-    const page = this.store.page(pageId);
-    if (!page) throw new Error("Browser page no longer exists.");
-    if (action === "enable") { if (directory) { await mkdir(directory, { recursive: true }); this.#downloadDirectories.set(pageId, directory); } return {}; }
-    return this.store.state(page.sessionId).downloads.filter(download => download.pageId === pageId).map(download => ({ id: download.id, path: download.path, suggestedFilename: download.name, url: download.url, bytes: download.receivedBytes, state: download.state }));
+  async setDownloadDirectory(pageId: string, directory: string): Promise<void> {
+    const sessionId = this.store.page(pageId)?.sessionId;
+    if (!sessionId) throw new Error(this.#text("浏览器页面已关闭。", "Browser page no longer exists."));
+    if (!isAbsolute(directory) || directory.includes("\0")) {
+      throw new Error(this.#text("下载目录必须是绝对路径。", "The download directory must be an absolute path."));
+    }
+    await mkdir(directory, { recursive: true });
+    if (this.store.page(pageId) && this.store.initialControl(sessionId) === "agent") this.#downloadDirectories.set(pageId, directory);
   }
   async agentCommand(pageId: string, method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const live = this.#pages.get(pageId);
@@ -594,28 +693,48 @@ export class DesktopManagedBrowser {
     const page = [...this.#pages.values()].find(live => live.view.webContents === contents)?.page;
     if (!page) { item.cancel(); return; }
     const settings = this.store.state(page.sessionId).settings;
-    const targetDirectory = this.#downloadDirectories.get(page.id) ?? settings.downloadDirectory;
-    const download: ManagedBrowserDownload = { id: randomUUID(), pageId: page.id, name: basename(item.getFilename()), url: item.getURL(), path: "", receivedBytes: 0, totalBytes: item.getTotalBytes(), state: "progressing" };
+    const override = this.#downloadDirectories.get(page.id);
+    const directory = override ?? settings.downloadDirectory;
+    const askLocation = settings.askDownloadLocation && !override;
+    const chain = item.getURLChain();
+    const suggestedFilename = basename(item.getFilename());
+    const download: ManagedBrowserDownload = {
+      id: randomUUID(), pageId: page.id, name: suggestedFilename, url: chain[0] ?? item.getURL(),
+      path: "", receivedBytes: 0, totalBytes: item.getTotalBytes(), state: "progressing",
+    };
+    const relay: RelayDownloadItem = {
+      id: this.#nextDownload++, url: download.url, finalUrl: chain.at(-1) ?? item.getURL(),
+      referrer: "", filename: "", suggestedFilename, mime: item.getMimeType(),
+      totalBytes: download.totalBytes || -1, fileSize: -1, bytesReceived: 0,
+      state: "in_progress", danger: "", startTime: new Date(item.getStartTime() * 1000).toISOString(),
+    };
     this.#downloads.set(download.id, item);
-    if (settings.askDownloadLocation && !this.#downloadDirectories.has(page.id)) item.setSaveDialogOptions({ defaultPath: join(targetDirectory, download.name) });
-    else {
-      let target = join(targetDirectory, download.name), suffix = 1;
-      while (existsSync(target) || [...this.#downloads.values()].some(download => download !== item && download.getSavePath() === target)) target = join(targetDirectory, `${suffix++}-${download.name}`);
-      item.setSavePath(target);
+    const occupied = (path: string) => this.#downloadRenames.has(path) || [...this.#downloads.values()].some(other => other !== item && other.getSavePath() === path);
+    if (askLocation) {
+      item.setSaveDialogOptions({ defaultPath: join(directory, download.name) });
+    } else {
+      item.setSavePath(downloadPath(directory, download.name, occupied));
     }
     const release = this.holdActivity(page.id);
     let progressTimer: NodeJS.Timeout | undefined;
     let lastPublishedAt = 0;
-    const publish = () => {
-      if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
-      lastPublishedAt = Date.now();
+    const readProgress = () => {
       download.path = item.getSavePath();
       download.receivedBytes = item.getReceivedBytes();
       download.totalBytes = item.getTotalBytes();
+      relay.filename = download.path;
+      relay.bytesReceived = download.receivedBytes;
+      relay.totalBytes = download.totalBytes || -1;
+    };
+    const publish = () => {
+      if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
+      lastPublishedAt = Date.now();
       this.store.download(page.sessionId, download);
+      tracking?.publish(relay);
     };
     item.on("updated", (_event, state) => {
       download.state = state === "interrupted" ? "interrupted" : "progressing";
+      readProgress();
       const elapsed = Date.now() - lastPublishedAt;
       if (elapsed >= 100) {
         publish();
@@ -624,16 +743,52 @@ export class DesktopManagedBrowser {
         progressTimer.unref?.();
       }
     });
-    item.once("done", (_event, state) => {
-      release();
-      download.state = state; publish(); this.#downloads.delete(download.id);
-      if (state === "completed" && Notification.isSupported()) {
-        const zh = (this.options.language?.() ?? (isDesktopZh() ? "zh" : "en")) === "zh";
-        const notification = new Notification({ title: zh ? "下载完成" : desktopText("下载完成", "Download complete"), body: download.name });
-        this.#notifications.set(download.id, notification); notification.once("close", () => this.#notifications.delete(download.id)); notification.show();
+    readProgress();
+    const tracking = this.#runtime?.downloadStarted?.(page, relay, item.getInitiatorOrigin() === "");
+    item.once("done", async (_event, state) => {
+      // DownloadItem is released after this callback returns. Capture native fields before waiting for a name.
+      readProgress();
+      const end = item.getEndTime();
+      if (progressTimer) clearTimeout(progressTimer);
+      this.#downloads.delete(download.id);
+      try {
+        if (state === "completed" && tracking?.chooseName && !askLocation && download.path) {
+          const name = await tracking.chooseName();
+          if (name !== undefined && name !== basename(download.path) && this.store.state(page.sessionId).control === "agent") {
+            const target = downloadPath(dirname(download.path), name, occupied);
+            this.#downloadRenames.add(target);
+            try {
+              await rename(download.path, target);
+              download.path = target;
+            } catch (error) {
+              console.warn("[managed-browser] Could not rename completed download", error);
+            } finally {
+              this.#downloadRenames.delete(target);
+            }
+          }
+        }
+        download.state = state;
+        if (download.path) download.name = basename(download.path);
+        relay.filename = download.path;
+        relay.state = state === "completed" ? "complete" : "interrupted";
+        if (state === "completed") relay.fileSize = download.receivedBytes;
+        if (state === "cancelled") relay.error = "USER_CANCELED";
+        relay.endTime = new Date(end > 0 ? end * 1000 : Date.now()).toISOString();
+        publish();
+      } finally {
+        release();
+      }
+      if (state === "completed") {
+        if (this.options.onDownloadComplete) {
+          this.options.onDownloadComplete({ id: download.id, name: download.name, sessionId: page.sessionId });
+        } else if (Notification.isSupported()) {
+          const notification = new Notification({ title: this.#text("下载完成", "Download complete"), body: download.name });
+          this.#notifications.set(download.id, notification); notification.once("close", () => this.#notifications.delete(download.id)); notification.show();
+        }
       }
     });
-    publish();
+    lastPublishedAt = Date.now();
+    this.store.download(page.sessionId, download);
   }
   async dispose(): Promise<void> {
     this.#disposed = true;

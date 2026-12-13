@@ -38,14 +38,14 @@ import { chmod, lstat, mkdir, open, readFile, rm, unlink, writeFile, type FileHa
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import type { ArchId, WorkspaceId } from "@omp-studio/client-contract";
+import { CHAT_WORKSPACE_ID, type ArchId, type WorkspaceId } from "@omp-studio/client-contract";
 import type { RuntimePreference } from "@omp-studio/studio-protocol";
 import { createOmpWorkspaceService } from "@omp-studio/host-client-api/workspaces";
 import type { Win32PlatformServices, Win32AuthorityLockServices, Win32EndpointProviders } from "@omp-studio/platform-win32";
 import { Win32PlatformPort, Win32AuthorityLock, Win32PrivateEndpoint } from "@omp-studio/platform-win32";
 import type { DarwinPlatformServices, DarwinEndpointProviders } from "@omp-studio/platform-darwin";
 import { DarwinPlatformPort, DarwinPrivateEndpoint } from "@omp-studio/platform-darwin";
-import { CanvasProjectStore, WorkspaceRegistry, createProcessProbe, ensurePrivateSocketDirectory, resolveCurrentWindowsUserSid, type RuntimeResolverEnvironment } from "@omp-studio/studio-host";
+import { CanvasProjectStore, WorkspaceRegistry, StudioHostError, createProcessProbe, ensurePrivateSocketDirectory, resolveCurrentWindowsUserSid, scanSessionCatalog, type RuntimeResolverEnvironment } from "@omp-studio/studio-host";
 import { artifactLibraryForProfile } from "./artifact-library.js";
 import { runtimeMediaFilesForLibrary } from "./runtime-media-files.js";
 import { startCanvasMedia } from "./canvas-media.js";
@@ -62,8 +62,9 @@ import { desktopText } from "./desktop-language-shared.js";
 import { startHostPerformance } from "./desktop-performance.js";
 import { createDesktopGitService } from "./git-service.js";
 import { createDesktopGithubService } from "./github-service.js";
+import { DesktopGitLabService } from "./gitlab-service.js";
 import { GitWriteQueue, HostProcessRunner } from "./git-process.js";
-import { createDesktopRuntimeSessionPort, type DesktopRuntimeSessionPortOptions } from "./runtime-session.js";
+import { createDesktopRuntimeSessionPort, isUsableWorkspaceDirectory, type DesktopRuntimeSessionPortOptions } from "./runtime-session.js";
 import type { MemoryCredentialProvider } from "./memory-credentials.js";
 import { createWorkspaceFileService } from "./workspace-files.js";
 import { createSystemFileService } from "./system-files.js";
@@ -503,6 +504,7 @@ export interface ProductionDesktopHostFactory extends DesktopHostFactory {
   /** Current active workspace cwd, used by the local PTY manager. */
   activeWorkspaceCwd(): string | undefined;
   isBusy(): boolean;
+  scheduledPromptsCount(): number;
   updateRestartBlocker(): string | undefined;
   rollbackRuntime(): Promise<void>;
   pruneRuntimes(): Promise<void>;
@@ -553,10 +555,25 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     loginEnvironmentLogged = true;
     hostLog.write(status === "resolved" ? "info" : "warn", "desktop.login_env", status);
   };
+  const stateRoot = desktopPaths().stateRoot;
+  const chatRoot = join(stateRoot, "chat");
+  const chatCwd = join(chatRoot, "work");
+  const chatWorkspace = {
+    get cwd() { return registry.get(CHAT_WORKSPACE_ID)?.canonicalPath ?? chatCwd; },
+    async ensure() {
+      await ensureRegistry();
+      await mkdir(chatRoot, { recursive: true, mode: 0o700 });
+      if (!(await isUsableWorkspaceDirectory(chatRoot))) {
+        throw new StudioHostError("INVALID_ARGUMENT", desktopText("纯对话工作区不可用", "The Chat workspace is unavailable"));
+      }
+      await mkdir(chatCwd, { recursive: true, mode: 0o700 });
+      return (await registry.upsertByPath(chatCwd, undefined, "Chat", false, "chat")).canonicalPath;
+    },
+  };
   // Runtime 进程由 Host 生命周期管理；Worker 的停驻/唤醒由 OMP Runtime
   // 内部 AgentLifecycleManager 负责。桌面层不因空闲或容量淘汰 Runtime，
   // 避免后台切换时把 Worker 内存维护表现成 Bridge 断开。
-  const runtimeSession = createDesktopRuntimeSessionPort({ log: hostLog, ...(options.onPtyInputWait ? { onPtyInputWait: options.onPtyInputWait } : {}), ...(options?.managedBrowser ? { managedBrowser: true } : {}), ...(options?.memoryCredentials ? { memoryCredentials: options.memoryCredentials } : {}) });
+  const runtimeSession = createDesktopRuntimeSessionPort({ log: hostLog, workspaces: registry, chatWorkspace, ...(options.onPtyInputWait ? { onPtyInputWait: options.onPtyInputWait } : {}), ...(options?.managedBrowser ? { managedBrowser: true } : {}), ...(options?.memoryCredentials ? { memoryCredentials: options.memoryCredentials } : {}) });
   const gitProcessRunner = new HostProcessRunner();
   const gitWriteQueue = new GitWriteQueue();
   const git = createDesktopGitService({
@@ -572,7 +589,6 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     if (!activeComposition?.deleteWorkspaceSessions) throw new Error(desktopText("此 Host 无法删除项目会话", "Session cleanup is unavailable on this Host"));
     return activeComposition.deleteWorkspaceSessions(cwd, retainForWorkspace);
   };
-  const stateRoot = desktopPaths().stateRoot;
   const canvasWorkspace = async (workspaceId: string) => {
     await ensureRegistry();
     const workspace = registry.get(workspaceId);
@@ -621,9 +637,15 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
   });
   const workspaceCwd: { current: string | undefined } = { current: undefined };
   // Accepted Runtime workspace bindings also move Main's local chrome cwd.
-  const innerWorkspaces = createOmpWorkspaceService({
+  const workspaces = createOmpWorkspaceService({
     registry,
+    chatWorkspaceId: CHAT_WORKSPACE_ID,
     pickDirectory,
+    isRuntimeBound: workspaceId => {
+      if (activeComposition?.status !== "ready") return false;
+      const { activeSessionId, residents } = runtimeSession.listResidents!();
+      return residents.some(row => row.sessionId === activeSessionId && row.workspaceId === workspaceId);
+    },
     onActivated: async (stored) => {
       workspaceCwd.current = stored.canonicalPath;
       await activeComposition?.rebindWorkspace({
@@ -640,32 +662,19 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     // does not require the Runtime to be ready (resident sessions, if any, are
     // evacuated by the sweep itself).
     deleteWorkspaceSessions: deleteSessions,
-  });
-  const workspaces = {
-    list: () => innerWorkspaces.list(),
-    pick: (input?: { readonly name?: string }) => innerWorkspaces.pick(input),
-    openPath: (input: { readonly path: string }) => innerWorkspaces.openPath!(input),
-    forgetUnavailable: () => innerWorkspaces.forgetUnavailable!(),
-    remove: innerWorkspaces.remove!,
-    rename: (input: { readonly workspaceId: WorkspaceId; readonly name: string }) => innerWorkspaces.rename!(input),
-    async open(input: { readonly workspaceId: WorkspaceId }) {
-      const alreadyActive = registry.activeWorkspaceId === input.workspaceId;
-      const runtimeBound = activeComposition?.status === "ready";
-      const model = await innerWorkspaces.open(input);
-      if (alreadyActive && !runtimeBound) {
-        const stored = registry.get(input.workspaceId);
-        if (stored !== undefined) {
-          workspaceCwd.current = stored.canonicalPath;
-          await activeComposition?.rebindWorkspace({
-            workspaceId: stored.workspaceId,
-            cwd: stored.canonicalPath,
-          }, { launchIfMissing: false });
-        }
-      }
-      return model;
+    async moveWorkspace(id, destination) {
+      if (!activeComposition?.moveWorkspace) throw new Error(desktopText("此 Host 不支持移动项目文件夹", "This Host cannot move project folders"));
+      await activeComposition.moveWorkspace(registry, id, destination);
     },
-  };
+  });
   const facade: DesktopFacadeSeams = {
+    chatWorkspace,
+    async resolveForkWorkspace(workspaceId) {
+      await ensureRegistry();
+      const project = registry.get(workspaceId);
+      if (!project || project.managed || !(await isUsableWorkspaceDirectory(project.canonicalPath))) return undefined;
+      return project.canonicalPath;
+    },
     canvas: {
       list: async () => ({ projects: await canvas.list() }),
       read: ({ projectId }) => canvas.read(projectId),
@@ -686,16 +695,34 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
       save: ({ projectId, document, baseRevision }) => canvas.save(projectId, document, baseRevision),
       delete: async ({ projectId, deleteArtifacts }) => { await canvas.delete(projectId, deleteArtifacts); return { projectId, deleted: true }; },
     },
-    resolveImportWorkspace: async (workspaceId) => { await ensureRegistry(); return registry.get(workspaceId)?.canonicalPath; },
+    resolveImportWorkspace: async (workspaceId) => {
+      await ensureRegistry();
+      const stored = registry.get(workspaceId);
+      return stored?.managed === "chat" ? undefined : stored?.canonicalPath;
+    },
     registerImportedWorkspace: async (cwd) => { await ensureRegistry(); return (await registry.upsertByPath(cwd, new Date().toISOString(), undefined, false)).workspaceId; },
     hostLog,
+    managedSkillSources: async sessionIds => {
+      await ensureRegistry();
+      const workspaces = registry.list().filter(entry => !entry.managed);
+      const { sessions } = await scanSessionCatalog({ includeCliSessions: true, locate: { workspaces, sessionIds } });
+      return {
+        workspaces: workspaces.map(entry => ({ workspaceId: entry.workspaceId, root: entry.canonicalPath })),
+        sessions: sessions.map(entry => ({
+          workspaceId: entry.workspaceId!,
+          sessionId: entry.sessionId,
+          ...(entry.title ? { label: entry.title } : {}),
+        })),
+      };
+    },
     catalog: createWorkspaceSessionCatalog(
       () => workspaceCwd.current,
       async (workspaceId) => {
         await ensureRegistry();
+        if (workspaceId === CHAT_WORKSPACE_ID) return chatWorkspace.cwd;
         return registry.get(workspaceId)?.canonicalPath;
       },
-      async () => { await ensureRegistry(); return registry.list().filter(entry => !entry.managed); },
+      async () => { await ensureRegistry(); return registry.list().filter(entry => entry.managed !== "canvas"); },
     ),
     ...(options?.openUrl === undefined ? {} : { openUrl: options.openUrl }),
     ...(options?.revealDirectory === undefined ? {} : { revealDirectory: options.revealDirectory }),
@@ -704,6 +731,7 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     systemFiles: createSystemFileService({ registry, ...options.systemFiles }),
     git,
     github,
+    gitlab: new DesktopGitLabService(registry, git, gitProcessRunner),
     disposeHostOperations: () => {
       stopPerformance?.(); stopPerformance = undefined;
       gitProcessRunner.cancelAll();
@@ -779,7 +807,7 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     async resolveWorkspaceCwd(workspaceId: string): Promise<string> {
       await ensureRegistry();
       const stored = registry.get(workspaceId);
-      if (stored === undefined) {
+      if (stored === undefined || stored.managed === "chat") {
         throw new Error(`desktop workspace shell: unknown workspace id ${workspaceId}`);
       }
       return stored.canonicalPath;
@@ -789,6 +817,9 @@ export function createProductionHostFactory(options: ProductionHostOptions = {})
     },
     isBusy(): boolean {
       return activeComposition?.isBusy() ?? false;
+    },
+    scheduledPromptsCount(): number {
+      return activeComposition?.scheduledPromptsCount?.() ?? 0;
     },
     updateRestartBlocker(): string | undefined {
       return activeComposition?.updateRestartBlocker?.();

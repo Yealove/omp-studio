@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import type {
@@ -17,7 +20,7 @@ import type { OperatorStateSnapshot, RuntimeEpoch, RuntimeId, SessionId, StateVe
 import { StudioHostClientFacade, createDefaultHostDiagnosticsFactory, type StudioHostClientFacadeOptions } from "../src/index.js";
 import { SharedProjectReads } from "../src/shared-reads.js";
 import type { HostSemanticCommandService } from "../src/services.js";
-import type { HostBackend } from "@omp-studio/studio-host";
+import { createWorkspaceMoveService, WorkspaceRegistry, type HostBackend } from "@omp-studio/studio-host";
 
 const snapshot: OperatorStateSnapshot = {
   runtimeId: "runtime-1" as RuntimeId,
@@ -128,6 +131,10 @@ test("Host local commands replay pending acceptance and terminal receipts withou
   const reads = new SharedProjectReads();
   const facade = makeFacade({
     ...service(),
+    create: input => run("session.create", input, snapshot),
+    resume: input => run("session.resume", input, snapshot),
+    drop: input => run("session.drop", input, snapshot),
+    respond: input => run("interaction.respond", input, snapshot),
     archive: input => run("session.archive", input, write),
     unarchive: input => run("session.unarchive", input, write),
     delete: input => run("session.delete", input, write),
@@ -146,12 +153,17 @@ test("Host local commands replay pending acceptance and terminal receipts withou
     mcp: { refresh: input => run("mcp.refresh", input, write) } as NonNullable<StudioHostClientFacadeOptions["mcp"]>,
     agentDefinitions: { delete: input => run("agents.definition.delete", input, write) } as NonNullable<StudioHostClientFacadeOptions["agentDefinitions"]>,
     models: { setRole: input => run("models.roles.set", input, write) } as NonNullable<StudioHostClientFacadeOptions["models"]>,
-    workspaces: { open: (input: { readonly workspaceId: WorkspaceId }) => run("workspace.open", input, projects), pick: async () => projects, list: () => ({ workspaces: [] }) } as NonNullable<StudioHostClientFacadeOptions["workspaces"]>,
+    workspaces: { open: (input: { readonly workspaceId: WorkspaceId }) => run("workspace.open", input, projects),
+      move: input => run("workspace.move", input, projects), pick: async () => projects, list: () => ({ workspaces: [] }) } as NonNullable<StudioHostClientFacadeOptions["workspaces"]>,
     workspaceFiles: { createFile: input => run("workspace.file.create", input, file) } as NonNullable<StudioHostClientFacadeOptions["workspaceFiles"]>,
     systemFiles: { rename: input => run("fs.rename", input, renamed) } as NonNullable<StudioHostClientFacadeOptions["systemFiles"]>,
   });
   facade.subscribe({ scope: "all" }, event => events.push(event));
   const scenarios: Array<{ commandName: ClientCommandRequest["commandName"]; input: ClientCommandRequest["input"]; result: unknown }> = [
+    { commandName: "session.create", input: { model: "provider/model" }, result: snapshot },
+    { commandName: "session.resume", input: { threadId: "thread-a" as ThreadId, model: "provider/model" }, result: snapshot },
+    { commandName: "session.drop", input: { threadId: "thread-a" as ThreadId }, result: snapshot },
+    { commandName: "interaction.respond", input: { interactionId: "interaction-a" as import("@omp-studio/client-contract").InteractionId, leaseGeneration: 1, decision: "submit", value: "operator answer" }, result: snapshot },
     { commandName: "usage.openDashboard", input: {}, result: write },
     { commandName: "plugins.setEnabled", input: { name: "plugin", enabled: false }, result: write },
     { commandName: "skills.setEnabled", input: { name: "skill", enabled: false }, result: write },
@@ -159,6 +171,7 @@ test("Host local commands replay pending acceptance and terminal receipts withou
     { commandName: "agents.definition.delete", input: { name: "agent", scope: "user" }, result: write },
     { commandName: "models.roles.set", input: { roleId: "default", selector: "provider/model" }, result: write },
     { commandName: "workspace.open", input: { workspaceId }, result: projects },
+    { commandName: "workspace.move", input: { workspaceId, destination: "D:/projects/moved" }, result: projects },
     { commandName: "workspace.file.create", input: { workspaceId, path: "notes.txt" }, result: file },
     { commandName: "fs.rename", input: { path: "D:/workspace/notes.txt", name: "renamed.txt" }, result: renamed },
     { commandName: "session.archive", input: { threadId: "thread-a" as ThreadId }, result: write },
@@ -177,17 +190,22 @@ test("Host local commands replay pending acceptance and terminal receipts withou
       assert.deepEqual(await facade.command({ ...request, requestId: pendingId }), { ...accepted, requestId: pendingId });
       assert.deepEqual(events.map(event => event.kind), ["command.accepted"]);
       assert.equal(calls.length, index + 1);
+      const inputFields = scenario.input as Record<string, unknown>;
+      let expectedInput: unknown = scenario.input;
+      if (scenario.commandName === "runtime.settings.set") {
+        expectedInput = { operation: { ...inputFields, kind: scenario.commandName }, requestId: request.requestId };
+      } else if (scenario.commandName === "session.drop") {
+        expectedInput = { ...inputFields, requestId: request.requestId };
+      }
       assert.deepEqual(calls.at(-1), {
         name: scenario.commandName,
-        input: scenario.commandName === "runtime.settings.set"
-          ? { operation: { ...scenario.input, kind: scenario.commandName }, requestId: request.requestId }
-          : scenario.input,
+        input: expectedInput,
       });
       finish();
       const { receipt } = await waitForReceipt(events, request.requestId);
       assert.equal(receipt.status, "completed");
       assert.deepEqual(receipt.result, scenario.result);
-      assert.deepEqual(events.map(event => event.kind), ["command.accepted", "command.receipt"]);
+      assert.deepEqual(events.map(event => event.kind).filter(kind => kind !== "state.changed"), ["command.accepted", "command.receipt"]);
       assert.equal(await reads.read("replay-probe", async () => "cached"), "cached");
       const replayId = `local-${index}-terminal` as CommandRequestId;
       assert.deepEqual(await facade.command({ ...request, requestId: replayId }), { ...accepted, requestId: replayId });
@@ -278,6 +296,63 @@ test("session.delete rejects an empty threadId", async () => {
         typeof error === "object" && error !== null && (error as { code?: string }).code === "INVALID_ARGUMENT",
     );
   } finally {
+    await facade.close();
+  }
+});
+
+test("workspace move receipts retain actionable error codes and follow the current language", async t => {
+  const previous = process.env.OMP_STUDIO_LOCALE;
+  const root = await mkdtemp(join(tmpdir(), "studio-workspace-move-receipts-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "before");
+  const destination = join(root, "occupied");
+  const parked = join(root, "parked");
+  await mkdir(source);
+  await mkdir(destination);
+  const registry = new WorkspaceRegistry(join(root, "profile", "workspaces.json"));
+  const project = await registry.upsertByPath(source);
+  const move = createWorkspaceMoveService({ registry, coordinate: async () => assert.fail("rejected move must not stop residents") });
+  const facade = makeFacade(service(), {
+    workspaces: {
+      list: () => ({ workspaces: [] }),
+      open: async () => assert.fail("move receipt must not open a workspace"),
+      pick: async () => assert.fail("move receipt must not pick a workspace"),
+      move: async (input: { workspaceId: WorkspaceId; destination: string }) => {
+        await move(input.workspaceId, input.destination);
+        return { workspaces: [] };
+      },
+    },
+  });
+  const events: ClientEvent[] = [];
+  facade.subscribe({ scope: "all" }, event => events.push(event));
+  try {
+    for (const [index, locale] of ["zh", "en", "zh"].entries()) {
+      process.env.OMP_STUDIO_LOCALE = locale;
+      for (const missing of [false, true]) {
+        if (missing) await rename(source, parked);
+        const requestId = `move-error-${index}-${missing}` as CommandRequestId;
+        await facade.command({
+          commandName: "workspace.move",
+          input: { workspaceId: project.workspaceId as WorkspaceId, destination },
+          requestId,
+          idempotencyKey: requestId as unknown as IdempotencyKey,
+        });
+        const { receipt } = await waitForReceipt(events, requestId);
+        assert.equal(receipt.status, "failed");
+        if (receipt.status === "failed") {
+          assert.deepEqual(receipt.error, {
+            code: missing ? "CAPABILITY_UNAVAILABLE" : "INVALID_ARGUMENT",
+            message: missing
+              ? locale === "zh" ? "项目文件夹不可用" : "The project folder is unavailable"
+              : locale === "zh" ? "目标位置已存在" : "The destination already exists",
+          });
+        }
+        if (missing) await rename(parked, source);
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OMP_STUDIO_LOCALE;
+    else process.env.OMP_STUDIO_LOCALE = previous;
     await facade.close();
   }
 });

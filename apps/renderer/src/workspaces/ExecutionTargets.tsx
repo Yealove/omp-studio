@@ -4,7 +4,7 @@ import { usePreviewMode } from "../preview/PreviewContext";
 import { useI18n } from "../i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { StudioClientImpl } from "@omp-studio/client";
-import type { StudioClient } from "@omp-studio/client-contract";
+import type { StudioClient, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import type { ContainerInventory, RemoteApi, RemoteTargetKind, WslInventory, RemoteInventory, RemoteConnectionProfile, RemoteCredentials } from "../../../desktop/src/remote/shared";
 import { SshPasswordDialog } from "./SshPasswordDialog";
 import { SshPreparationDialog } from "./SshPreparationDialog";
@@ -24,17 +24,28 @@ interface ExecutionTargetContextValue {
   inventoryError: string;
   syncRevision: number;
   syncError: string;
+  /** Per-target workspace catalogs (null = local, string = remote profileId). */
+  targetCatalogs: ReadonlyMap<string | null, WorkspaceListReadModel>;
+  reportCatalog(targetId: string | null, model: WorkspaceListReadModel): void;
+  forgetRemoteWorkspace(targetId: string, workspaceId: string): Promise<void>;
   refresh(): Promise<void>;
   connect(id: string): Promise<void>;
   cancelConnection(id: string): Promise<void>;
-  select(id: string | null): Promise<void>;
+  select(id: string | null, workspaceId?: WorkspaceId): Promise<void>;
   openDirectory(): void;
   directoryRequest: number;
   memory: Map<string, unknown>;
 }
-const Context = createContext<ExecutionTargetContextValue>({ id: null, kind: "local", wsl: undefined, refreshWsl() {}, containers: undefined, refreshContainers() {}, name: "This computer", inventory: { profiles: [], statuses: [] }, api: undefined, inventoryError: "", syncRevision: 0, syncError: "", refresh: async () => {}, connect: async () => {}, cancelConnection: async () => {}, select: async () => {}, openDirectory: () => {}, directoryRequest: 0, memory: new Map() });
+const EMPTY_CATALOGS: ReadonlyMap<string | null, WorkspaceListReadModel> = new Map();
+const Context = createContext<ExecutionTargetContextValue>({ id: null, kind: "local", wsl: undefined, refreshWsl() {}, containers: undefined, refreshContainers() {}, name: "This computer", inventory: { profiles: [], statuses: [] }, api: undefined, inventoryError: "", syncRevision: 0, syncError: "", targetCatalogs: EMPTY_CATALOGS, reportCatalog() {}, forgetRemoteWorkspace: async () => {}, refresh: async () => {}, connect: async () => {}, cancelConnection: async () => {}, select: async () => {}, openDirectory: () => {}, directoryRequest: 0, memory: new Map() });
 export function useExecutionTarget() { return useContext(Context); }
+export async function registerRemoteWorkspaceDirectory(target: Pick<ExecutionTargetContextValue, "api" | "reportCatalog" | "select">, targetId: string, path: string) {
+  const model = await target.api!.register(targetId, path);
+  target.reportCatalog(targetId, model);
+  await target.select(targetId, model.activeWorkspaceId);
+}
 interface TargetRegistry {
+  existingClient(id: string | null): StudioClient | undefined;
   client(id: string | null): StudioClient;
   readyClient(id: string | null): Promise<StudioClient>;
   scope(id: string | null, memoryKey: string): ExecutionTargetContextValue;
@@ -49,36 +60,29 @@ export function useExecutionTargets() {
 export function useOptionalExecutionTargets() {
   return useContext(Registry);
 }
-export function ExecutionTargetScope({ id, memoryKey, onSelect, children }: { id: string | null; memoryKey: string; onSelect?: (id: string | null) => Promise<void>; children: ReactNode }) {
+export function ExecutionTargetScope({ id, memoryKey, onSelect, children }: { id: string | null; memoryKey: string; onSelect?: ExecutionTargetContextValue["select"]; children: ReactNode }) {
   const registry = useExecutionTargets();
   const value = registry.scope(id, memoryKey);
-  return <Context.Provider value={onSelect ? { ...value, select: onSelect } : value}>{children}</Context.Provider>;
+  const [directoryRequest, setDirectoryRequest] = useState(0);
+  return <Context.Provider value={{ ...value, select: onSelect ?? value.select, directoryRequest, openDirectory: () => setDirectoryRequest(request => request + 1) }}>{children}</Context.Provider>;
 }
 export function useTargetMemory<T>(key: string, initial: () => T) {
   const { memory } = useExecutionTarget();
-  const [slot, setSlot] = useState<{ memory: Map<string, unknown>; key: string; value: T }>(() => ({
-    memory,
-    key,
-    value: memory.has(key) ? (memory.get(key) as T) : initial(),
-  }));
-  const aligned = slot.memory === memory && slot.key === key;
-  const resolved = aligned ? slot.value : memory.has(key) ? (memory.get(key) as T) : initial();
-  const current = useRef(resolved);
-  current.current = resolved;
-  useEffect(() => {
-    if (!aligned) setSlot({ memory, key, value: current.current });
-  }, [aligned, memory, key]);
+  const seed = useMemo(() => memory.has(key) ? memory.get(key) as T : initial(), [memory, key]);
+  const [, refresh] = useState(0);
   const update = useCallback<Dispatch<SetStateAction<T>>>(action => {
-    const next = typeof action === "function" ? (action as (previous: T) => T)(current.current) : action;
-    current.current = next;
+    // A late callback still owns the document that created it, even after the
+    // same view has switched to another document and back.
+    const previous = memory.has(key) ? memory.get(key) as T : seed;
+    const next = typeof action === "function" ? (action as (previous: T) => T)(previous) : action;
     memory.set(key, next);
-    setSlot({ memory, key, value: next });
-  }, [memory, key]);
-  return [resolved, update] as const;
+    if (!Object.is(next, previous)) refresh(revision => revision + 1);
+  }, [memory, key, seed]);
+  return [memory.has(key) ? memory.get(key) as T : seed, update] as const;
 }
 
 export function ExecutionTargets({ client, children }: { client: StudioClient; children(client: StudioClient, key: string): ReactNode }) {
-  const { resolvedLanguage } = useI18n();
+  const { resolvedLanguage, t } = useI18n();
   const zh = resolvedLanguage === "zh";
   const zhRef = useRef(zh);
   zhRef.current = zh;
@@ -129,6 +133,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   };
   const [inventoryError, setInventoryError] = useState("");
   const [directoryRequest, setDirectoryRequest] = useState(0);
+  const [targetCatalogs, setTargetCatalogs] = useState<ReadonlyMap<string | null, WorkspaceListReadModel>>(() => new Map());
   const [passwordProfile, setPasswordProfile] = useState<RemoteConnectionProfile>();
   const passwordRequest = useRef<{ id: string; resolve(password: string | null): void } | undefined>(undefined);
   const connectionLock = useRef<{ id: string; token: symbol } | undefined>(undefined);
@@ -158,6 +163,15 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
     }
     return value;
   }, [api, stateFor]);
+  const reportCatalog = useCallback((targetId: string | null, model: WorkspaceListReadModel) => {
+    setTargetCatalogs((current) => {
+      if (current.get(targetId) === model) return current;
+      const next = new Map(current);
+      next.set(targetId, model);
+      return next;
+    });
+  }, []);
+
   const synchronize = useCallback(async (targetId: string, force = false) => {
     const state = stateFor(targetId);
     if (!state.available) throw new Error(text(`${noun(targetId)} 通道尚未恢复，请稍候或重新连接`, `${noun(targetId)} channel is still recovering; please wait or reconnect`));
@@ -168,7 +182,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
     delete state.error;
     const targetClient = clientFor(targetId);
     state.synchronized = false;
-    setInventory(value => ({ ...value }));
+    setInventory((value) => ({ ...value }));
     const run = Promise.resolve().then(async () => {
       try {
         await targetClient.bootstrap();
@@ -176,6 +190,13 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
         if (targetClient.getState().connection.resyncRequired) throw new Error(text("同步期间事件发生缺口，请重新同步", "An event gap occurred during sync; please resync"));
         state.synchronized = true;
         state.syncRevision++;
+        if (typeof targetClient.query === "function") {
+          void targetClient.query("projects.list", {}).then((model) => {
+            if (mounted.current && state.revision === revision && state.available && model) {
+              reportCatalog(targetId, model);
+            }
+          }).catch(() => {});
+        }
       } catch (error) {
         if (mounted.current && state.revision === revision && state.available) {
           state.error = error instanceof Error ? error.message : text("无法同步远端状态", "Unable to sync remote state");
@@ -183,13 +204,13 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
         }
         throw error;
       } finally {
-        if (mounted.current && state.revision === revision) setInventory(value => ({ ...value }));
+        if (mounted.current && state.revision === revision) setInventory((value) => ({ ...value }));
       }
     });
     const attempt = { revision, promise: run };
     synchronizing.current.set(targetId, attempt);
     try { await run; } finally { if (synchronizing.current.get(targetId) === attempt) synchronizing.current.delete(targetId); }
-  }, [clientFor, stateFor]);
+  }, [clientFor, reportCatalog, stateFor]);
   const adoptInventory = useCallback((next: RemoteInventory) => {
     profilesRef.current = next.profiles;
     for (const status of next.statuses) {
@@ -209,6 +230,12 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
       state.available = false; state.revision++;
       void clients.current.get(targetId)?.close();
       clients.current.delete(targetId); transports.current.delete(targetId); memories.current.delete(targetId);
+      setTargetCatalogs((current) => {
+        if (!current.has(targetId)) return current;
+        const copy = new Map(current);
+        copy.delete(targetId);
+        return copy;
+      });
     }
     setInventory(next);
     setInventoryError("");
@@ -231,9 +258,15 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
     }
     await Promise.allSettled(next.statuses.filter(status => {
       const state = stateFor(status.id);
-      return status.state === "connected" && clients.current.has(status.id) && !state.synchronized;
+      return status.state === "connected" && !state.synchronized && (!preview || clients.current.has(status.id));
     }).map(status => synchronize(status.id)));
-  }, [api, adoptInventory, clientFor, stateFor, synchronize]);
+  }, [api, adoptInventory, clientFor, preview, stateFor, synchronize]);
+
+  const forgetRemoteWorkspace = useCallback(async (targetId: string, workspaceId: string) => {
+    if (!api?.forgetWorkspace) throw new Error(t("shell.forgetRemoteUpdateRequired"));
+    await api.forgetWorkspace(targetId, workspaceId);
+    await refresh();
+  }, [api, refresh, t]);
 
   useEffect(() => {
     if (!api) return;
@@ -337,11 +370,20 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   const syncRevision = id === null ? 0 : transports.current.get(id)?.syncRevision ?? 0;
   const syncError = id === null ? "" : transports.current.get(id)?.error ?? "";
   const kind: RemoteTargetKind | "local" = id === null ? "local" : profile?.kind ?? "ssh";
-  const value = useMemo(() => ({ kind, wsl: discover ? wslInventory : undefined, refreshWsl, containers: discoverContainers ? containerInventory : undefined, refreshContainers, localClient: client, id, name: id === null ? (zh ? "此计算机" : "This computer") : profile?.name ?? "SSH", inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, openDirectory: () => setDirectoryRequest(value => value + 1), directoryRequest, memory }), [client, id, kind, discover, wslInventory, refreshWsl, discoverContainers, containerInventory, refreshContainers, profile?.name, inventory, api, inventoryError, syncRevision, syncError, refresh, connect, cancelConnection, select, directoryRequest, memory, zh]);
-  const preparing = rawInventory.statuses.find(status => ["connecting", "awaiting-approval", "synchronizing"].includes(status.state) && connectionLock.current?.id === status.id);
+  // Ensure the local project list is populated even when the session starts directly on a remote target.
+  useEffect(() => {
+    if (preview || targetCatalogs.has(null) || typeof client.query !== "function") return;
+    let active = true;
+    void client.query("projects.list", {}).then((model) => {
+      if (active && mounted.current && model) reportCatalog(null, model);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [client, preview, reportCatalog, targetCatalogs]);
+  const value = useMemo(() => ({ kind, wsl: discover ? wslInventory : undefined, refreshWsl, containers: discoverContainers ? containerInventory : undefined, refreshContainers, localClient: client, id, name: id === null ? (zh ? "此计算机" : "This computer") : profile?.name ?? "SSH", inventory, api, inventoryError, syncRevision, syncError, targetCatalogs, reportCatalog, forgetRemoteWorkspace, refresh, connect, cancelConnection, select, openDirectory: () => setDirectoryRequest(value => value + 1), directoryRequest, memory }), [client, id, kind, discover, wslInventory, refreshWsl, discoverContainers, containerInventory, refreshContainers, profile?.name, inventory, api, inventoryError, syncRevision, syncError, targetCatalogs, reportCatalog, forgetRemoteWorkspace, refresh, connect, cancelConnection, select, directoryRequest, memory, zh]);  const preparing = rawInventory.statuses.find(status => ["connecting", "awaiting-approval", "synchronizing"].includes(status.state) && connectionLock.current?.id === status.id);
   const preparingProfile = preparing && rawInventory.profiles.find(profile => profile.id === preparing.id);
   const activeClient = id === null ? client : clientFor(id);
   const registry: TargetRegistry = {
+    existingClient: target => target === null ? client : clients.current.get(target),
     client: target => target === null ? client : clientFor(target),
     readyClient: async target => { if (target === null) return client; await synchronize(target); return clientFor(target); },
     scope: (target, key) => {

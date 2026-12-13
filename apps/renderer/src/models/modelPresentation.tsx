@@ -1,6 +1,6 @@
 import type { AvailableModelRecord, ModelCatalogEntry, ModelProviderRecord } from "@omp-studio/client-contract";
-import { Brand, hasBrand } from "../brands";
 import { Icon, type IconName } from "../icons";
+import { ProviderIcon } from "./providerIcon/ProviderIcon";
 import { useI18n } from "../i18n";
 
 export const ROLE_ICONS: Record<string, IconName> = {
@@ -26,6 +26,8 @@ export type ModelPickItem = {
   readonly image: boolean;
   readonly tools: boolean;
   readonly contextWindow?: number;
+  /** Runtime 19.5 intelligence score, when the catalog has one. */
+  readonly intelligenceScore?: number;
 };
 
 export type ModelPickGroup = {
@@ -35,8 +37,11 @@ export type ModelPickGroup = {
   readonly models: ReadonlyArray<ModelPickItem>;
 };
 
-function toPickItem(model: AvailableModelRecord, entry?: ModelCatalogEntry): ModelPickItem {
+export type ModelPickerCandidate = AvailableModelRecord | (ModelCatalogEntry & { readonly provider: string });
+
+function toPickItem(model: ModelPickerCandidate, entry?: ModelCatalogEntry): ModelPickItem {
   const contextWindow = entry?.contextWindow ?? model.contextWindow;
+  const intelligenceScore = entry?.intelligenceScore ?? (model as { readonly intelligenceScore?: number }).intelligenceScore;
   return {
     execution: { ...model, ...entry },
     thinkingConfig: entry?.thinkingConfig ?? model.thinkingConfig,
@@ -48,14 +53,15 @@ function toPickItem(model: AvailableModelRecord, entry?: ModelCatalogEntry): Mod
     image: entry?.image ?? model.image === true,
     tools: entry?.tools ?? model.tools !== false,
     ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(intelligenceScore === undefined ? {} : { intelligenceScore }),
   };
 }
 
 export function groupModelsByProvider(
-  models: ReadonlyArray<AvailableModelRecord>,
+  models: readonly ModelPickerCandidate[],
   providers: ReadonlyArray<ModelProviderRecord>,
 ): ModelPickGroup[] {
-  const buckets = new Map<string, AvailableModelRecord[]>();
+  const buckets = new Map<string, ModelPickerCandidate[]>();
   for (const model of models) {
     const list = buckets.get(model.provider);
     if (list) list.push(model);
@@ -135,14 +141,16 @@ export function ModelPickCaps({ model }: { model: ModelPickItem }) {
       <ModelThinkingBadge model={model} />
       {model.image ? <span className="chip blue xs chip-icon" data-tip={t("modelConfig.tipMultimodal")}><Icon name="image" extra="sm" /></span> : null}
       {model.tools ? <span className="chip gray xs chip-icon" data-tip={t("modelConfig.tipTools")}><Icon name="wrench" extra="sm" /></span> : null}
+      {model.intelligenceScore !== undefined ? <span className="chip gray xs rms-score" data-tip={t("r195.frontier.score", { score: model.intelligenceScore })}><Icon name="sparkles" extra="sm" />{model.intelligenceScore}</span> : null}
       <span className="chip gray xs" data-tip={modelInfo}>{fmtK(model.contextWindow)}</span>
     </span>
   );
 }
 
-export function ProviderGlyph({ id, local = false }: { id: string; local?: boolean }) {
-  if (id && hasBrand(id)) return <Brand id={id} extra="sm" />;
-  return <Icon name={local ? "monitor" : "server"} extra="sm" />;
+/** Inline provider icon for pickers and lists; names and URLs come from the local provider directory. */
+export function ProviderGlyph({ id, name }: { id: string; local?: boolean; name?: string }) {
+  if (!id) return <Icon name="server" extra="sm" />;
+  return <ProviderIcon id={id} {...(name ? { name } : {})} />;
 }
 
 export function fmtK(n?: number): string {

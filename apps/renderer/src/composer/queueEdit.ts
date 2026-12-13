@@ -1,4 +1,6 @@
-import { snapshotFromText, snapshotIsEmpty } from "./serialize";
+import type { RichTextPart } from "@omp-studio/studio-protocol";
+import { snapshotFromRichText } from "./richTextAdapter";
+import { snapshotFromDoc, snapshotFromText, snapshotIsEmpty } from "./serialize";
 import type { ComposerDoc, ComposerSnapshot, PromptImage } from "./types";
 
 /** Local queue row that can round-trip through Composer. */
@@ -7,6 +9,7 @@ export type EditableQueued = {
   readonly text: string;
   readonly images?: ReadonlyArray<PromptImage>;
   readonly doc?: ComposerDoc;
+  readonly richText?: readonly RichTextPart[];
   readonly sessionId?: string;
 };
 
@@ -22,8 +25,10 @@ export type QueueEditResult<T extends EditableQueued> = {
 };
 
 export function snapshotOfQueued(entry: EditableQueued): ComposerSnapshot {
-  return entry.doc
-    ? { text: entry.text, images: entry.images ?? [], doc: entry.doc }
+  // The local document retains reference origins and selectors that are intentionally absent on the wire.
+  if (entry.doc) return { ...snapshotFromDoc(entry.doc), text: entry.text, images: entry.images ?? [] };
+  return entry.richText
+    ? snapshotFromRichText(entry.richText, { ...(entry.images ? { images: entry.images } : {}), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}) })
     : snapshotFromText(entry.text);
 }
 
@@ -32,6 +37,7 @@ function patchQueuedEntry<T extends EditableQueued>(entry: T, snapshot: Composer
     id: entry.id,
     text: snapshot.text,
     doc: snapshot.doc,
+    ...(snapshot.richText ? { richText: snapshot.richText } : {}),
     ...(snapshot.images.length > 0 ? { images: snapshot.images } : {}),
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
   };

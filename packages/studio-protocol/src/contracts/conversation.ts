@@ -1,3 +1,4 @@
+import type { WorkTapeDetails } from "./work-tape.js";
 import type { AgentId, OpaqueCursor, RuntimeEpoch, SessionId } from "./ids.js";
 
 /**
@@ -10,8 +11,25 @@ export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: 
 
 export type ConversationRole = "user" | "assistant" | "system" | "extension" | "advisor";
 
+/** Structural mirror of pi-wire RichText; no Runtime dependency in public contracts. */
+export type RichTextAtom =
+  | { readonly type: "secret"; readonly id: string; readonly n?: number; readonly ephemeral?: boolean; readonly ref?: string }
+  | (({ readonly type: "image" } | { readonly type: "video" }) & { readonly n: number; readonly ref?: number; readonly dims?: { readonly w: number; readonly h: number }; readonly blob?: string; readonly link?: string })
+  | { readonly type: "paste"; readonly n: number; readonly ref?: number; readonly content: RichText; readonly wrapped?: boolean }
+  | { readonly type: "model"; readonly selector: string; readonly agent?: string; readonly name: string }
+  | { readonly type: "skill"; readonly name: string; readonly path?: string }
+  | { readonly type: "mention"; readonly url: string; readonly category: string; readonly label: string; readonly fallbackLabel?: string; readonly agent?: string };
+export type RichTextPart = string | { readonly type: "md"; readonly data: string } | RichTextAtom;
+export type RichText = RichTextPart | readonly RichText[];
+export interface ConversationAtomReference {
+  readonly token: string;
+  readonly sessionId: string;
+  readonly atom: RichTextAtom;
+}
+export type ConversationAtomReferences = Readonly<Record<string, ConversationAtomReference>>;
+
 export type ConversationContentBlock =
-  | { type: "text"; text: string; truncated?: boolean; advisor?: string; severity?: "nit" | "concern" | "blocker" }
+  | { type: "text"; text: string; richText?: readonly RichTextPart[]; atomReferences?: ConversationAtomReferences; truncated?: boolean; advisor?: string; severity?: "nit" | "concern" | "blocker" }
   | { type: "thinking"; text: string; truncated?: boolean }
   | {
       type: "toolCall";
@@ -31,6 +49,72 @@ export type ConversationContentBlock =
       truncated?: boolean;
     };
 
+/** One-based index; each sibling resolves to its latest active content leaf. */
+export interface ConversationBranchNav {
+  readonly index: number;
+  readonly total: number;
+  readonly siblingLeaves: readonly string[];
+}
+
+export interface ConversationRootBranchNav {
+  readonly total: number;
+  readonly latestLeafId: string;
+}
+
+export interface TurnLatencyMeta {
+  readonly requestId?: string;
+  readonly ttftMs?: number;
+  readonly totalMs?: number;
+  readonly retryCount?: number;
+  readonly maxSilenceMs?: number;
+  readonly hadSlowResponse?: boolean;
+}
+
+/** Read the timings persisted by OMP. Older session formats can omit any of them. */
+export function turnLatencyFromMessage(message: {
+  requestId?: unknown; ttft?: unknown; duration?: unknown; longestSilenceMs?: unknown; providerRetries?: unknown;
+}): TurnLatencyMeta | undefined {
+  const requestId = typeof message.requestId === "string" ? message.requestId : undefined;
+  const ttftMs = typeof message.ttft === "number" ? message.ttft : undefined;
+  const totalMs = typeof message.duration === "number" ? message.duration : undefined;
+  const maxSilenceMs = typeof message.longestSilenceMs === "number" ? message.longestSilenceMs : undefined;
+  const retryCount = Array.isArray(message.providerRetries) ? message.providerRetries.length : undefined;
+  if (!requestId && ttftMs === undefined && totalMs === undefined && maxSilenceMs === undefined && !retryCount) return undefined;
+  return {
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(ttftMs === undefined ? {} : { ttftMs }),
+    ...(totalMs === undefined ? {} : { totalMs }),
+    ...(maxSilenceMs === undefined ? {} : { maxSilenceMs }),
+    ...(retryCount === undefined ? {} : { retryCount }),
+    hadSlowResponse: (ttftMs ?? 0) >= 60_000 || (maxSilenceMs ?? 0) >= 60_000 || Boolean(retryCount),
+  };
+}
+
+export interface SkippedFallbackModel {
+  readonly model: string;
+  readonly reason: string;
+  readonly contextWindow?: number;
+}
+
+export interface RefusalDumpSummary {
+  readonly eventSequence: readonly string[];
+  readonly durationMs: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly dumpPath?: string;
+}
+
+export interface StreamingAskPreview {
+  readonly title?: string;
+  readonly partial: boolean;
+  readonly questions: ReadonlyArray<{
+    readonly id: string;
+    readonly prompt: string;
+    readonly options?: readonly string[];
+    readonly svgFigures?: readonly string[];
+  }>;
+}
+
 export type ConversationMessageItem = {
   kind: "message";
   itemId: string;
@@ -38,8 +122,14 @@ export type ConversationMessageItem = {
   createdAt: string;
   role: ConversationRole;
   content: readonly ConversationContentBlock[];
+  richText?: readonly RichTextPart[];
+  atomReferences?: ConversationAtomReferences;
   excludeFromContext?: boolean;
   asyncNotify?: boolean;
+  stepSummary?: string;
+  turnLatency?: TurnLatencyMeta;
+  /** Present only when this content node has two or more sibling branches. */
+  branchNav?: ConversationBranchNav;
 };
 
 export type ConversationCompactionItem = {
@@ -48,6 +138,10 @@ export type ConversationCompactionItem = {
   parentId: string | null;
   createdAt: string;
   summary: string;
+  method?: "spotlight" | "shake" | "normal" | "handoff" | "idle";
+  cold?: boolean;
+  /** Exact upstream method when the grouped method is normal. */
+  nativeMethod?: string;
   shortSummary?: string;
   warning?: string;
 };
@@ -68,6 +162,8 @@ export type ConversationResetBoundaryItem = {
 export type ConversationMessageError = {
   message: string;
   source?: "provider" | "agentLoop";
+  skippedFallbackModels?: readonly SkippedFallbackModel[];
+  refusalDump?: RefusalDumpSummary;
   /** Provider HTTP status when the failure came from a request. */
   status?: number;
   provider?: string;
@@ -110,6 +206,8 @@ export interface ConversationTranscriptPage {
   runtimeEpoch: RuntimeEpoch;
   sessionId: SessionId;
   branchLeafId: string | null;
+  /** Active branch is empty, but historic content branches remain reachable. */
+  rootBranchNav?: ConversationRootBranchNav;
   items: readonly ConversationItem[];
   olderCursor?: OpaqueCursor;
   headCursor: OpaqueCursor;
@@ -295,6 +393,14 @@ export function conversationRedactKey(key: string): boolean {
  * - There is no `replacesLiveId`. Downstream must not correlate by text.
  */
 /** MCP `notifications/progress`: `progress` of an optional `total`, with an optional phase message. */
+export interface ConversationToolImage {
+	readonly type: "image";
+	readonly mimeType: string;
+	readonly data: string;
+	readonly width?: number;
+	readonly height?: number;
+}
+
 export interface ConversationToolProgress {
   progress: number;
   total?: number;
@@ -317,6 +423,8 @@ export type ConversationRuntimeEvent =
       messageId: string;
       blockId: string;
       blockType: "text" | "thinking";
+      /** Omitted means append; terminal obfuscation may correct earlier text. */
+      updateMode?: "append" | "replace";
       delta: string;
     }
   | {
@@ -345,8 +453,10 @@ export type ConversationRuntimeEvent =
       arguments?: JsonValue;
       startedAt: string;
     }
-  | {
+  | (WorkTapeDetails & {
       kind: "conversation.tool.updated";
+      askPreview?: StreamingAskPreview;
+      images?: readonly ConversationToolImage[];
       presentation?: "reply";
       replies?: readonly string[];
       sessionId: SessionId;
@@ -357,7 +467,7 @@ export type ConversationRuntimeEvent =
       truncated?: boolean;
       /** Latest MCP progress notification of the call. */
       progress?: ConversationToolProgress;
-    }
+    })
   | {
       kind: "conversation.tool.completed";
       sessionId: SessionId;
@@ -394,3 +504,17 @@ export type ConversationRuntimeEvent =
       message: string;
       source?: string;
     };
+
+/** Project user-run cells as literal code and output in both live and archived transcripts. */
+export function sessionExecutionText(message: Record<string, unknown>): string {
+  const bash = message.role === "bashExecution";
+  const source = String((bash ? message.command : message.code) ?? "");
+  const output = String(message.output ?? "");
+  const marker = (bash ? "!" : "$").repeat(message.excludeFromContext === true ? 2 : 1);
+  const code = typeof message.exitCode === "number" ? ` [${message.exitCode}]` : "";
+  // Output may contain Markdown fences. Never interpret its contents as links or markup.
+  let width = 3;
+  for (const match of (source + output).matchAll(/`{3,}/gu)) width = Math.max(width, match[0].length + 1);
+  const fence = "`".repeat(width);
+  return `${bash ? "Bash" : "Python"}${code}\n\n${fence}text\n${marker} ${source}\n${output}\n${fence}`;
+}

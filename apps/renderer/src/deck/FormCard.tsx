@@ -6,6 +6,7 @@ import { PLATFORM } from "../platform";
 import { useSurfaceDocument } from "../dock/SurfaceContext";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { demoMark, PromptHead, QueueNav, type DeckQueue } from "./PromptHead";
+import { askCardShortcut } from "./askContent";
 import { FormFields } from "./FormFields";
 import { formPages } from "./formPages";
 import { QuestionHeightHandle } from "./QuestionHeightHandle";
@@ -64,10 +65,22 @@ export function FormCard({ session, title, summary, meta, demo, queue, disabled,
   const tabbed = pages.length > 1;
   const current = view.page;
   const review = tabbed && current === pages.length;
-  const jump = (index: number) => session.showPage(index, pages[index]?.firstControl?.id);
+  const jump = (index: number) => session.showPage(index, pages[index]?.firstControl?.id ?? pages[index]?.card?.id);
   return <div ref={root} className="ask-card form-card" onKeyDownCapture={() => session.touch()} onPointerDownCapture={() => session.touch()} onKeyDown={event => {
     if (disabled || !active || event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (event.key === "Escape") { if (view.collapsed) return; event.preventDefault(); event.stopPropagation(); void session.cancel(); }
+    const card = pages[current]?.card;
+    const action = !view.collapsed && (card || (review && pages[current - 1]?.card)) ? askCardShortcut(event) : undefined;
+    if (action === "back" && current > 0) {
+      event.preventDefault(); event.stopPropagation();
+      jump(current - 1);
+    } else if (card && action === "note") {
+      event.preventDefault(); event.stopPropagation();
+      body.current?.querySelector<HTMLTextAreaElement>(".form-page:not([hidden]) .form-card-note textarea")?.focus();
+    } else if (card && action === "skip") {
+      event.preventDefault(); event.stopPropagation();
+      session.setVerdict(card.id, "skip");
+      if (tabbed) jump(current + 1);
+    } else if (event.key === "Escape") { if (view.collapsed) return; event.preventDefault(); event.stopPropagation(); void session.cancel(); }
     else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); event.stopPropagation(); void session.submit(); }
     else if (event.key === "Enter" && !event.shiftKey && !view.collapsed && !review && (event.target as HTMLElement).closest('[role="radio"][aria-checked="true"]')) {
       event.preventDefault(); event.stopPropagation();
@@ -85,7 +98,7 @@ export function FormCard({ session, title, summary, meta, demo, queue, disabled,
       <FormSummary session={session} compact />
       <strong>{summary || title}</strong>
       <QueueNav {...(queue ? { queue } : {})} />
-      <button type="button" className="btn small outline" onClick={() => jump(current)}>{zh ? "展开 / Show" : "Show"}</button>
+      <button type="button" className="btn small outline" onClick={() => jump(current)}>{zh ? "展开" : "Show"}</button>
     </div>
     <div className="form-head" hidden={view.collapsed}>
       <PromptHead icon="message" title={title || (zh ? "Agent 提问" : "Agent question")} {...(demo === true ? { demo: true } : {})} {...(meta ? { meta } : {})} {...(queue ? { queue } : {})} chips={<FormSummary session={session} />} end={<span className="form-head-actions">
@@ -105,14 +118,20 @@ export function FormCard({ session, title, summary, meta, demo, queue, disabled,
 }
 
 function FormReview({ session }: { session: FormSession }) {
+  const { resolvedLanguage } = useI18n();
   const form = session.form!;
   const named = form.fields.filter(field => field.name);
   // The DTO already carries native question captions. Use native answer formatting for the submitted names.
-  const answers = formAnswers({ fields: named, sections: [], hidden: form.hidden }, session.payload().data);
+  const answers = formAnswers({ fields: named, sections: [], hidden: form.hidden, cards: [] }, session.payload().data);
   return <dl className="form-review">{answers.map(({ answer }, index) => {
     const field = named[index]!;
     const shown = field.kind === "text" && field.type === "password" ? "•".repeat(answer.length) : answer;
     return <div key={field.id}><dt>{field.question}</dt><dd>{shown || "—"}</dd></div>;
+  })}{form.cards?.filter(card => card.name).map(card => {
+    const { verdict, text } = session.getDraft(card.id);
+    const answer = verdict === "skip" ? (resolvedLanguage === "zh" ? "已跳过" : "Skipped")
+      : verdict === undefined ? "—" : verdict ? card.yes : card.no;
+    return <div key={card.id}><dt>{card.question}</dt><dd>{answer}{text.trim() ? <div className="muted small">{text}</div> : null}</dd></div>;
   })}</dl>;
 }
 
@@ -125,31 +144,32 @@ function FormProgress({ session }: { session: FormSession }) {
 
 /** Countdown and filled count update only this leaf, never the input subtree or conversation. */
 function FormSummary({ session, compact }: { session: FormSession; compact?: boolean | undefined }) {
-  const { resolvedLanguage } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const state = useSyncExternalStore(session.subscribeMeta, session.getMeta, session.getMeta);
   return <span className={`form-summary${compact ? " is-compact" : ""}`}>
     <span>{state.filled}/{state.total} {zh ? "已填" : "filled"}</span>
-    {state.remaining === undefined ? null : <span className="form-countdown" data-tip={zh ? "输入会重置闲置倒计时；超时提交当前值" : "Typing resets the idle timer; submitting current values on timeout"}><Icon name="clock" extra="sm" />{state.remaining}s</span>}
-    {state.phase === "submitting" ? <span role="status">{state.timedOut ? (zh ? "超时提交当前值…" : "Timed out; submitting current values…") : (zh ? "提交中…" : "Submitting…")}</span> : state.timedOut && !state.error && state.phase === "open" ? <span role="status">{zh ? "闲置超时，等待连接后提交当前值" : "Idle timeout; waiting to submit current values once connected"}</span> : null}
+    {state.remaining === undefined ? null : <span className="form-countdown" data-tip={session.declinable ? t("mcpRuntime.formCountdown") : (zh ? "输入会重置闲置倒计时；超时提交当前值" : "Typing resets the idle timer; submitting current values on timeout")}><Icon name="clock" extra="sm" />{state.remaining}s</span>}
+    {state.phase === "submitting" ? <span role="status">{state.timedOut ? (session.declinable ? t("mcpRuntime.formTimedOut") : (zh ? "超时提交当前值…" : "Timed out; submitting current values…")) : (zh ? "提交中…" : "Submitting…")}</span> : state.timedOut && !state.error && state.phase === "open" ? <span role="status">{session.declinable ? t("mcpRuntime.formTimeoutWait") : (zh ? "闲置超时，等待连接后提交当前值" : "Idle timeout; waiting to submit current values once connected")}</span> : null}
   </span>;
 }
 function FormError({ session }: { session: FormSession }) {
-  const { resolvedLanguage } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const state = useSyncExternalStore(session.subscribeMeta, session.getMeta, session.getMeta);
-  return state.error ? <div className="ask-error"><p role="alert">{state.error}</p>{state.phase === "loading" ? <button type="button" className="btn small outline" onClick={() => session.retryRead()}>{zh ? "重试读取" : "Retry loading"}</button> : null}</div> : null;
+  return state.error ? <div className="ask-error"><p role="alert">{typeof state.error === "string" ? state.error : t(state.error.code)}</p>{state.phase === "loading" ? <button type="button" className="btn small outline" onClick={() => session.retryRead()}>{zh ? "重试读取" : "Retry loading"}</button> : null}</div> : null;
 }
 function FormFooter({ session, disabled, hidden, onNext, canSubmit }: {
   session: FormSession; disabled?: boolean | undefined; hidden: boolean; onNext?: (() => void) | undefined; canSubmit: boolean;
 }) {
-  const { resolvedLanguage } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const phase = useSyncExternalStore(session.subscribeMeta, () => session.getMeta().phase, () => "loading" as const);
   const locked = disabled || phase === "submitting" || phase === "closed";
   return <div className="dk-actions" hidden={hidden}>
     <button type="button" className="btn lg outline" disabled={locked} onClick={() => { void session.cancel(); }}>{zh ? "取消" : "Cancel"}</button>
+    {session.declinable ? <button type="button" className="btn lg outline" disabled={locked} onClick={() => { void session.decline(); }}>{t("mcpRuntime.formDecline")}</button> : null}
     {onNext ? <button type="button" className={canSubmit ? "btn lg outline" : "btn lg primary"} disabled={locked} onClick={onNext}>{zh ? "下一页" : "Next"}</button> : null}
-    {canSubmit ? <button type="button" className="btn lg primary" disabled={locked || phase === "loading"} onClick={() => { void session.submit(); }}>{zh ? "提交" : "Submit"}</button> : null}
+    {canSubmit ? <button type="button" className="btn lg primary" disabled={locked || phase === "loading"} onClick={() => { void session.submit(); }}>{session.declinable ? t("mcpRuntime.formAccept") : (zh ? "提交" : "Submit")}</button> : null}
   </div>;
 }

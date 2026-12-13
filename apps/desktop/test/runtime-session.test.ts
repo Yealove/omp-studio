@@ -11,15 +11,18 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import fsPromises, { lstat, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { PassThrough } from "node:stream";
 
 import { privateEndpoint } from "@omp-studio/platform";
 import { createChallengeProof, HostBackend, StudioBridgeHandshakeError, type RuntimeResolution } from "@omp-studio/studio-host";
 import {
+  CHAT_WORKSPACE_ID,
   encodeFrame,
   FrameDecoder,
   type OperatorCommandManifest,
@@ -288,6 +291,7 @@ async function runtimeHarness(
   t: TestContext,
   options: DesktopRuntimeSessionPortOptions = {},
   manifestOutcome: "completed" | "disconnect" | "process-exit" | "rejected" = "completed",
+  onHello?: () => void | boolean,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "omp-rs-lifecycle-"));
   const lines: string[] = [];
@@ -295,6 +299,7 @@ async function runtimeHarness(
   const sockets: RuntimeSocket[] = [];
   const spawnArgs: string[][] = [];
   class RuntimeChild extends EventEmitter {
+    readonly stderr = new PassThrough();
     exitCode: number | null = null;
     signalCode: NodeJS.Signals | null = null;
     constructor(readonly epoch: RuntimeEpoch, readonly token: string, readonly sessionId: string) { super(); }
@@ -304,6 +309,7 @@ async function runtimeHarness(
       this.exitCode = code;
       this.signalCode = signal;
       this.emit("exit", code, signal);
+      setImmediate(() => this.stderr.end());
       for (const socket of sockets) if (socket.child === this) socket.destroy();
     }
   }
@@ -317,6 +323,7 @@ async function runtimeHarness(
         const request = frame.body as { type: string; requestId: string; challenge: string; operation?: { kind: string } };
         let response: unknown;
         if (request.type === "studio.hello") {
+          if (onHello && onHello() !== false) continue;
           response = {
             type: "studio.hello.result", requestId: request.requestId, selectedProtocolVersion: 1,
             runtimeVersion: "7.0.0-studio.1", upstreamVersion: "0.0.0", upstreamCommit: UPSTREAM,
@@ -431,6 +438,60 @@ async function runtimeHarness(
     },
   };
 }
+
+test("early startup exit includes bounded redacted stderr through its final unterminated line", async t => {
+  let helloReady!: () => void;
+  const ready = new Promise<void>(resolve => { helloReady = resolve; });
+  const harness = await runtimeHarness(t, {}, "completed", helloReady);
+  const start = harness.start();
+  const failure = assert.rejects(start, error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /exited before ready/);
+    assert.match(error.message, /Invalid configuration/);
+    assert.match(error.message, /final startup detail/);
+    assert.doesNotMatch(error.message, /private-secret-value|old-startup-line|C:\\Users\\|\/Users\/|D:\\work\\/);
+    assert.ok(error.message.length < 4_500);
+    return true;
+  });
+  await ready;
+  const child = harness.children.at(-1)!;
+  child.stderr.write(
+    `old-startup-line at C:\\Users\\alice\\early.js\n${"diagnostic noise\n".repeat(2_000)}` +
+    `at /Users/bob/first.js\nInvalid configuration token=private-secret-value at D:\\work\\second.js\n`,
+  );
+  child.exit(1);
+  // Exit has fired but stdio has not closed yet; the last bytes still belong to this launch.
+  child.stderr.write("final startup detail");
+  await failure;
+  assert.equal(harness.port.lastUnavailable!()!.code, "exited-before-ready");
+  assert.match(harness.port.lastUnavailable!()!.reason, /final startup detail/);
+  assert.doesNotMatch(harness.port.lastUnavailable!()!.reason, /C:\\Users\\|\/Users\/|D:\\work\\/);
+  assert.ok(harness.lines.some(line => line.includes("runtime.stderr final startup detail")), "full Host logging still flushes the final line");
+});
+
+test("a fresh failed launch does not reuse stderr from a healthy previous Worker", async t => {
+  let blockHello = false, helloReady!: () => void;
+  const ready = new Promise<void>(resolve => { helloReady = resolve; });
+  const harness = await runtimeHarness(t, {}, "completed", () => {
+    if (!blockHello) return false;
+    helloReady();
+  });
+  await harness.start();
+  harness.children.at(-1)!.stderr.write("previous-session-only\n");
+  blockHello = true;
+  const failure = assert.rejects(harness.port.ensure!({ force: true }), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /new-launch-only/);
+    assert.doesNotMatch(error.message, /previous-session-only/);
+    return true;
+  });
+  await ready;
+  const child = harness.children.at(-1)!;
+  child.stderr.write("new-launch-only");
+  child.exit(1);
+  await failure;
+  assert.equal(harness.port.lastUnavailable!()!.code, "exited-before-ready");
+});
 
 test("workspace rebind, session switch and relaunch reuse backend verification until invalidated", async t => {
   const { port, launchContext } = await runtimeHarness(t);
@@ -618,6 +679,21 @@ test("stop cancels delayed recovery and disposes the retired controller", { time
   assert.equal(harness.lines.some(line => line.startsWith("runtime.reconnect.ok")), false);
 });
 
+test("stop interrupts a Worker waiting for its Bridge hello and contains the child", { timeout: 5_000 }, async t => {
+  let helloSent!: () => void;
+  const hello = new Promise<void>(resolve => { helloSent = resolve; });
+  const harness = await runtimeHarness(t, {}, "completed", helloSent);
+  const start = harness.start();
+  const cancelled = assert.rejects(start, /cancelled by stop/u);
+  await hello;
+  await harness.port.stop();
+  await cancelled;
+  assert.equal(harness.children.length, 1);
+  assert.notEqual(harness.children[0]!.exitCode, null);
+  assert.equal(harness.sockets[0]!.destroyed, true);
+  assert.deepEqual(harness.port.listResidents?.().residents, []);
+});
+
 test("pipe close before process exit preserves exit details without duplicate respawn", { timeout: 10_000 }, async t => {
   const advance = recoveryClock(t);
   const harness = await runtimeHarness(t, { autoRespawnLimit: 2, autoRespawnDelayMs: 10 });
@@ -645,4 +721,77 @@ test("pipe close before process exit preserves exit details without duplicate re
   assert.ok((await recovered)?.hello());
   assert.equal(harness.children.length, 2, "dead process must cold-launch rather than attempting dead-pipe reconnect");
   assert.equal(harness.lines.some(line => line.startsWith("runtime.reconnect.ok")), false);
+});
+
+test("Chat launches a custom prompt by private file and resumes by session ID", async t => {
+  const profile = await mkdtemp(join(tmpdir(), "omp-rs-chat-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const installed = join(profile, "runtimes");
+  const cwd = join(profile, "chat", "work");
+  const prompt = "A custom prompt with a Windows argv-sized payload.\n".repeat(390).trim();
+  await writeLiveRuntime(installed, "19.4.3-studio.8");
+  const launches: string[][] = [];
+  let stagedFile: string | undefined;
+  let stagedPrompt: string | undefined;
+  let cleanupAttempts = 0;
+  let cleanupFailures = 1;
+  const cleanupWarnings: (string | undefined)[] = [];
+  const port = createDesktopRuntimeSessionPort({
+    log: { write: (_level, event, detail) => { if (event === "runtime.chat-prompt.cleanup") cleanupWarnings.push(detail); } },
+    chatWorkspace: { cwd, ensure: async () => { await mkdir(cwd, { recursive: true }); return cwd; } },
+    windowsAcl: {
+      secureDirectory: async () => undefined,
+      createSecureTokenFile: (path, token) => writeFile(path, token),
+    },
+    spawnProcess: ((_executable: string, args: string[]) => {
+      launches.push(args);
+      const promptFileFlag = args.indexOf("--studio-chat-system-prompt-file");
+      if (promptFileFlag !== -1) {
+        stagedFile = args[promptFileFlag + 1]!;
+        stagedPrompt = readFileSync(stagedFile, "utf8");
+      }
+      throw new Error("stop after reading launch arguments");
+    }) as unknown as typeof spawn,
+  });
+  t.after(() => port.stop());
+  const remove = fsPromises.rm;
+  const removePrompt = t.mock.method(fsPromises, "rm", async (...args: Parameters<typeof remove>) => {
+    if (args[0] === stagedFile) {
+      cleanupAttempts++;
+      if (cleanupFailures-- > 0) throw Object.assign(new Error("Locked prompt file"), { code: "EPERM" });
+    }
+    await remove(...args);
+  });
+  syncBuiltinESMExports();
+  const freshChat = () => port.switchSession!({
+    kind: "fresh", sessionKind: "chat", chatSystemPrompt: { mode: "custom", text: "\n" + prompt + " " },
+  });
+  try {
+    await port.start(context(profile, installed));
+    await assert.rejects(() => lstat(cwd), { code: "ENOENT" });
+    await assert.rejects(freshChat, /stop after reading launch arguments/);
+    assert.ok(stagedFile);
+    await assert.rejects(() => lstat(stagedFile!), { code: "ENOENT" });
+    assert.equal(cleanupAttempts, 2);
+    await assert.rejects(() => port.openContextSession!({ workspaceId: CHAT_WORKSPACE_ID, cwd }, {
+      kind: "resume", sessionId: "saved-chat",
+    }), /stop after reading launch arguments/);
+    cleanupFailures = Infinity;
+    await assert.rejects(freshChat, /stop after reading launch arguments/);
+    assert.equal(cleanupAttempts, 5);
+    assert.deepEqual(cleanupWarnings, ["EPERM"]);
+  } finally {
+    removePrompt.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(stagedPrompt, prompt);
+  const [fresh, resume] = launches;
+  assert.ok(fresh);
+  assert.ok(fresh.includes("--studio-chat"));
+  assert.equal(fresh[fresh.indexOf("--studio-chat-system-prompt-mode") + 1], "custom");
+  assert.equal(fresh.some(arg => arg.includes(prompt)), false);
+  assert.ok(resume);
+  assert.ok(resume.includes("--studio-chat"));
+  assert.equal(resume[resume.indexOf("--resume") + 1], "saved-chat");
+  assert.equal(resume.some(arg => arg.startsWith("--studio-chat-system-prompt-")), false);
 });

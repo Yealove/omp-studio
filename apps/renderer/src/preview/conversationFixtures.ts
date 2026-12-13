@@ -1,4 +1,5 @@
 import type {
+  ChatSystemPromptConfig,
   ConversationContentBlock,
   ConversationItem,
   ConversationRuntimeEvent,
@@ -8,9 +9,23 @@ import type {
 import type { JsonValue } from "@omp-studio/client-contract";
 import type { TimelineRow } from "../conversation/conversationViewModel";
 import { isZh } from "../i18n";
+import { previewPaths } from "./fixtures";
 import { getNativeToolGallery } from "./nativeToolGallery";
-import { getPreviewThreadItems } from "./conversationScenarios";
+import { getPreviewThreadItems, PreviewConversationTree } from "./conversationScenarios";
+const previewTrees = new Map<string, PreviewConversationTree>();
+export function getPreviewConversationTree(threadId: string | undefined, zh: boolean): PreviewConversationTree {
+  const key = threadId ?? "default";
+  let tree = previewTrees.get(key);
+  if (!tree) { tree = new PreviewConversationTree(previewConversationItems(threadId, zh), key); previewTrees.set(key, tree); }
+  tree.localize(previewConversationItems(threadId, zh), zh);
+  if (key === "t1") tree.addPaths(previewPaths(zh));
+  return tree;
+}
+export function registerPreviewFork(tree: PreviewConversationTree) { previewTrees.set(tree.id, tree); }
+export function clearPreviewConversationTrees() { previewTrees.clear(); }
+
 import { getPreviewContentGalleryItems } from "./contentGallery";
+import { previewToolImageBlocks } from "./toolImagePreview";
 
 const epoch = 1 as RuntimeEpoch;
 const session = "preview-session" as SessionId;
@@ -32,6 +47,7 @@ function outputString(card: { readonly [key: string]: JsonValue }): string {
 function blocksFromCards(cards: readonly { readonly [key: string]: JsonValue }[], idPrefix: string): ConversationContentBlock[] {
   const blocks: ConversationContentBlock[] = [];
   for (const [index, card] of cards.entries()) {
+    const { resultData, ...args } = card;
     const name = typeof card.name === "string" ? card.name : `tool-${index}`;
     const status = typeof card.status === "string" ? card.status : "done";
     const id = `${idPrefix}-${index}`;
@@ -39,13 +55,14 @@ function blocksFromCards(cards: readonly { readonly [key: string]: JsonValue }[]
       type: "toolCall",
       toolCallId: id,
       toolName: name,
-      arguments: card,
+      arguments: args,
     });
     blocks.push({
       type: "toolResult",
       toolCallId: id,
       toolName: name,
       output: outputString(card),
+      ...(resultData !== undefined ? { data: resultData } : {}),
       isError: status === "error",
     });
   }
@@ -101,8 +118,8 @@ function buildStoryCards(zh: boolean): readonly { readonly [key: string]: JsonVa
         ? "先核对 package.json 钉住的上游版本，再扫 docs 里现有同步说明。本地 Studio Bridge 和会话目录不要写回 pi-web。"
         : "Check the pinned upstream version in package.json first, then scan docs for existing sync notes. Keep Studio Bridge and the session directory out of pi-web.",
       full: zh
-        ? "目标：把 pi-web v0.8.1 合进 omp-web。\n保留 packages/studio-bridge 与 ~/.omp/agent/sessions。\n文档落到 docs/UPSTREAM-SYNC.md，README 加入口。"
-        : "Goal: merge pi-web v0.8.1 into omp-web.\nPreserve packages/studio-bridge and ~/.omp/agent/sessions.\nWrite docs to docs/UPSTREAM-SYNC.md and add a link in README.",
+        ? "### 同步计划\n\n**目标**：把 pi-web v0.8.1 合进 omp-web。\n\n- 保留 `packages/studio-bridge` 与 `~/.omp/agent/sessions`。\n- 文档落到 `docs/UPSTREAM-SYNC.md`，README 加入口。\n\n> 先核对版本，再检查本地接缝。"
+        : "### Sync plan\n\n**Goal**: merge pi-web v0.8.1 into omp-web.\n\n- Preserve `packages/studio-bridge` and `~/.omp/agent/sessions`.\n- Write docs to `docs/UPSTREAM-SYNC.md` and add a link in README.\n\n> Check the pinned version before reviewing local seams.",
     },
     {
       kind: "read",
@@ -244,6 +261,10 @@ function buildStoryCards(zh: boolean): readonly { readonly [key: string]: JsonVa
  * contract — not a parallel PreviewEvent story. Real mode must never import this.
  */
 export function getPreviewConvoItems(zh = isZh()): readonly ConversationItem[] {
+  // 真实 Runtime 每次模型响应落成一条 assistant item：先并行读取，再并行写入，随后
+  // 更新 Todo、派生子 Agent。按轮拆开，工具链左侧竖线才会出现分轮交替。
+  const story = buildStoryCards(zh);
+  const round = (from: number, to: number, tag: string) => blocksFromCards(story.slice(from, to), `preview-story-${tag}`);
   return [
     RESET,
     {
@@ -296,14 +317,41 @@ export function getPreviewConvoItems(zh = isZh()): readonly ConversationItem[] {
     },
     {
       kind: "message",
-      itemId: "preview-assistant-1",
+      itemId: "preview-assistant-round-1",
       parentId: "preview-advisor-batch",
       createdAt: at(4),
       role: "assistant",
       content: [
         { type: "toolCall", toolCallId: "preview-mid-reply", toolName: "write", presentation: "reply", arguments: { path: "out://", content: zh ? "上游差异已核对，接着运行类型检查。[查看扩展说明](studio-demo:details)" : "Upstream diffs reviewed; running typecheck next. [View extension details](studio-demo:details)" } },
         { type: "toolResult", toolCallId: "preview-mid-reply", toolName: "write", isError: false },
-        ...blocksFromCards(buildStoryCards(zh), "preview-story"),
+        ...round(0, 3, "read"),
+        ...previewToolImageBlocks(zh),
+      ],
+    },
+    {
+      kind: "message",
+      itemId: "preview-assistant-round-2",
+      parentId: "preview-assistant-round-1",
+      createdAt: at(4),
+      role: "assistant",
+      content: round(3, 5, "write"),
+    },
+    {
+      kind: "message",
+      itemId: "preview-assistant-round-3",
+      parentId: "preview-assistant-round-2",
+      createdAt: at(4),
+      role: "assistant",
+      content: round(5, 6, "todo"),
+    },
+    {
+      kind: "message",
+      itemId: "preview-assistant-1",
+      parentId: "preview-assistant-round-3",
+      createdAt: at(4),
+      role: "assistant",
+      content: [
+        ...round(6, 7, "task"),
         {
           type: "text",
           text: (zh ? [
@@ -387,19 +435,80 @@ export function getPreviewInterruptedItems(zh = isZh()): readonly ConversationIt
 export const PREVIEW_INTERRUPTED_ITEMS: readonly ConversationItem[] = getPreviewInterruptedItems();
 
 /** Threads whose preview tail stands for an interrupted turn (`core.continue` demo). */
-const PREVIEW_INTERRUPTED_THREADS: ReadonlySet<string> = new Set(["t12"]);
+const PREVIEW_INTERRUPTED_THREADS: ReadonlySet<string> = new Set(["t12", "t16"]);
+
+export function getPreviewApiErrorItems(zh = isZh()): readonly ConversationItem[] {
+  return [
+    {
+      kind: "message",
+      itemId: "preview-api-error-user",
+      parentId: null,
+      createdAt: at(1),
+      role: "user",
+      content: [{ type: "text", text: zh ? "帮我用 gemini-3.6-flash 检查一下这个配置有没有问题。" : "Check whether this configuration looks valid with gemini-3.6-flash." }],
+    },
+    {
+      kind: "message",
+      itemId: "preview-api-error-assistant",
+      parentId: "preview-api-error-user",
+      createdAt: at(2),
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: zh
+            ? "请求失败（429 · google · gemini-3.6-flash）：Resource exhausted: quota exceeded for model gemini-3.6-flash."
+            : "Request failed (429 · google · gemini-3.6-flash): Resource exhausted: quota exceeded for model gemini-3.6-flash.",
+        },
+      ],
+    },
+  ];
+}
 
 export function previewTailInterrupted(threadId: string | undefined): boolean {
   return threadId !== undefined && PREVIEW_INTERRUPTED_THREADS.has(threadId);
 }
 
+export function previewChatSystemPrompt(threadId: string | undefined, zh: boolean): ChatSystemPromptConfig | undefined {
+  const source = threadId && (previewTrees.get(threadId)?.sourceId ?? threadId);
+  if (source === "chat-writing") return { mode: "custom", text: zh
+    ? "用亲切、准确的语气写作。语言要浅显易懂，细节详略以读者的需求为准。"
+    : "Write with warmth and precision. Use plain language and match the reader’s level of detail." };
+  if (source === "chat-ideas") return { mode: "none" };
+  return undefined;
+}
+
+function previewChatItems(threadId: string, zh: boolean): readonly ConversationItem[] | undefined {
+  let user: string;
+  let assistant: string;
+  if (threadId === "chat-writing") {
+    user = zh ? "给读书会写一封短邀请信。这次大家可以带一本想推荐的书，语气随和一点。" : "Write a short invitation to our book club. Everyone can bring a book to recommend. Keep the tone casual.";
+    assistant = zh
+      ? "周六下午，来喝杯茶、聊聊书吧！可以带一本最近喜欢的书，也可以只带着好奇心来。我们会留一点时间让大家分享，然后一起选出下个月的读物。期待见到你。"
+      : "Come by on Saturday afternoon for tea and a chat about books. Bring something you’ve enjoyed lately, or just bring your curiosity. We’ll share a few recommendations and pick next month’s book together. Hope to see you there.";
+  } else if (threadId === "chat-ideas") {
+    user = zh ? "帮我想三个适合两小时周末工作坊的主题，参加者互不认识。" : "Suggest three themes for a two-hour weekend workshop where the participants are meeting for the first time.";
+    assistant = zh
+      ? "1. **街区声音地图**。两人一组短途散步，记下听到的声音，再汇成一张地图。\n2. **身边的物件**。每人选一件随身物品，写下短故事后交换阅读。\n3. **纸上微型展览**。小组从同一套图像里挑三张，设计一场纸上展览。"
+      : "1. **A map of neighborhood sounds.** Walk in pairs, note what you hear, and combine the notes into a map.\n2. **Objects with stories.** Write about one thing you carry and trade stories with a partner.\n3. **A miniature exhibition.** In small groups, pick three images from a shared set and curate a show on paper.";
+  } else {
+    return undefined;
+  }
+  const userId = threadId + "-user";
+  return [
+    { kind: "message", itemId: userId, parentId: null, createdAt: at(2), role: "user", content: [{ type: "text", text: user }] },
+    { kind: "message", itemId: threadId + "-assistant", parentId: userId, createdAt: at(4), role: "assistant", content: [{ type: "text", text: assistant }] },
+  ];
+}
+
 /** Independent transcripts, selected through the existing preview sidebar. */
 export function previewConversationItems(threadId = "t1", zh = isZh()): readonly ConversationItem[] {
   if (threadId === "t0") return [];
+  if (threadId === "t16") return getPreviewApiErrorItems(zh);
   if (previewTailInterrupted(threadId)) return getPreviewInterruptedItems(zh);
   if (threadId === "t10") return previewGalleryItems(zh);
   if (threadId === "t15") return getPreviewContentGalleryItems(zh);
-  return getPreviewThreadItems(zh)[threadId] ?? getPreviewConvoItems(zh);
+  return previewChatItems(threadId, zh) ?? getPreviewThreadItems(zh)[threadId] ?? getPreviewConvoItems(zh);
 }
 
 export function getPreviewConvoLive(zh = isZh()): readonly ConversationRuntimeEvent[] {

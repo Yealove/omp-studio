@@ -87,15 +87,16 @@ export function ManagedBrowserPane({ client, nativeClient, sessionId, pageId, vi
   const [view, setView] = useState<BrowserView | "page" | "webmcp">("page");
   const [find, setFind] = useState<string | null>(null);
   const nativePage = !!page?.descriptor && page.descriptor.transport !== "embedded";
-  const inspect = view === "console" || view === "network" || view === "downloads" ? view : undefined;
-  const native = useNativeBrowserObservation({ client: nativeClient, session, page, visible: visible && nativePage && (view === "page" || !!inspect), capture: view === "page", inspection: inspect });
+  const inspect = view === "activity" ? "console" : view === "console" || view === "network" || view === "downloads" ? view : undefined;
+  const native = useNativeBrowserObservation({ client: nativeClient, session, page, visible: visible && (nativePage && (view === "page" || !!inspect) || !!page?.descriptor && (view === "activity" || view === "downloads")), capture: view === "page", inspection: inspect });
   const human = nativePage ? native.state?.control === "human" : snap.state?.control === "human";
   const nativeControl: BrowserControlPresentation | undefined = nativePage ? { control: native.state?.control ?? "agent", available: native.available && !native.connecting && !native.paused && !!native.state && page!.descriptor!.capabilities.control,
     reason: page!.descriptor!.capabilities.reasons.control ?? copy("先连接同页观察，接管会等待原生动作结束", "Connect same-page viewing first; takeover waits for the native action"), viewer: native.viewer,
     take: () => void native.execute({ action: "take" }), return: () => void native.execute({ action: "return" }), stop: () => void native.execute({ action: "release" }) } : undefined;
   const blank = !nativePage && page?.url === "about:blank" && !page.opener?.popup;
-  const drawable = !!page && view === "page" && page.status !== "crashed" && page.status !== "error" && !blank;
-  useBrowserPresentation({ api: preview || nativePage ? undefined : api, document, viewport, sessionId, surfaceId, pageId: page?.id ?? null, visible: visible && drawable, onError: message => session?.reportError(message) });
+  const drawable = !!page && view === "page" && page.status !== "crashed" && page.status !== "error" && page.status !== "released" && !blank;
+  useBrowserPresentation({ api: preview || nativePage ? undefined : api, document, viewport, sessionId, surfaceId, pageId: page?.id ?? null,
+    readyDocument: page?.status === "ready" ? page.documentId ?? page.id : null, visible: visible && drawable, onError: message => session?.reportError(message) });
   const compact = width > 0 && width < 560;
   const shortcut = snap.shortcut;
   useEffect(() => {

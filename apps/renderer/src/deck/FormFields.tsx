@@ -1,10 +1,14 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import type { FormChoiceField, FormSpan, FormTextField, InteractionForm, InteractionFormBlock, InteractionFormField } from "@omp-studio/studio-protocol";
+import type { FormChoiceField, FormSpan, FormTextField, InteractionForm, InteractionFormBlock, InteractionFormCard, InteractionFormField } from "@omp-studio/studio-protocol";
 import { spansText } from "@oh-my-pi/pi-tui/html-form/model";
 import { OTHER_LABEL } from "@oh-my-pi/pi-tui/html-form/data";
+import { videoTextDrop } from "./videoDrop";
+import { questionSummary } from "./askContent";
+import { QuestionText } from "./QuestionText";
 import { askImage } from "./AskImages";
 import { AppSelect } from "../AppSelect";
 import { SvgFigureImage } from "../graphics/SvgFigureImage";
+import { LazyMermaid } from "../conversation/LazyMermaid";
 import { useI18n } from "../i18n";
 import { FormSession } from "./FormSession";
 import type { FormPage } from "./formPages";
@@ -15,7 +19,8 @@ import { StepNode } from "../conversation/StepRail";
 export function FormSpans({ spans }: { spans: readonly FormSpan[] }) {
   return <>{spans.map((span, index) => span.style === "code" ? <code key={index}>{span.text}</code>
     : span.style === "strong" ? <strong key={index}>{span.text}</strong>
-    : span.style === "em" ? <em key={index}>{span.text}</em> : <span key={index}>{span.text}</span>)}</>;
+    : span.style === "em" ? <em key={index}>{span.text}</em>
+    : span.style === "mark" ? <mark key={index}>{span.text}</mark> : <span key={index}>{span.text}</span>)}</>;
 }
 
 export function FormFields({ form, session, pages, current, disabled, jump }: {
@@ -29,27 +34,32 @@ export function FormFields({ form, session, pages, current, disabled, jump }: {
   useSyncExternalStore(session.subscribeMeta, () => session.getMeta().filled, () => 0);
   return <div className={`form-stack${stacked ? " is-stacked" : ""}`} role={stacked ? "navigation" : undefined} aria-label={zh ? "表单题组" : "Form sections"}>{pages.map((page, pageIndex) => {
     const open = pageIndex === current;
-    const done = page.fields.length > 0 && page.fields.every(field => session.isFieldFilled(field.id));
+    const done = page.card ? session.getDraft(page.card.id).verdict !== undefined
+      : page.fields.length > 0 && page.fields.every(field => session.isFieldFilled(field.id));
     return <div key={pageIndex} className={`form-stack-section${open ? " is-open" : ""}${done ? " is-done" : ""}`}>
-    {stacked && <button type="button" className="form-stack-summary" aria-current={open ? "step" : undefined} aria-expanded={open} onClick={() => jump(pageIndex)}>
+    {stacked && <button type="button" className="form-stack-summary" data-tip={questionSummary(page.label)} aria-current={open ? "step" : undefined} aria-expanded={open} onClick={() => jump(pageIndex)}>
       <StepNode tone={open ? "active" : done ? "done" : "pending"} label={pageIndex + 1} />
       <span className="sr-only">{pageIndex + 1}</span>
       <span className="form-stack-title">{page.label || (zh ? `问题 ${pageIndex + 1}` : `Question ${pageIndex + 1}`)}</span>
-      {!open ? <span className="form-stack-answers">{page.fields.map(field => <FieldSummary key={field.id} field={field} session={session} />)}</span> : null}
+      {!open ? <span className="form-stack-answers">{page.card
+        ? <VerdictSummary card={page.card} session={session} />
+        : page.fields.map(field => <FieldSummary key={field.id} field={field} session={session} />)}</span> : null}
       {!open && !done ? <span className="form-stack-pending">{zh ? "待回答" : "Unanswered"}</span> : null}
       <Icon name="chevron-r" extra="sm form-stack-chevron" />
     </button>}
     <div className="form-page" hidden={!open}>{page.sections.map((group, index) => {
     const content = group.blocks.map((block, at) => block.kind === "field" ? (
       <FormFieldView key={at} field={fields.get(block.fieldId)!} session={session} disabled={disabled || locked} />
-    ) : <FormContextBlock key={at} block={block} />);
+    ) : page.card && block.kind === "text" && block.heading && at === 0
+      ? <QuestionText key={at}><FormSpans spans={block.spans} /></QuestionText>
+      : <FormContextBlock key={at} block={block} />);
     if (group.fieldset) return <fieldset key={index} className="form-section" aria-label={page.label}>
       {group.title.length ? <legend><FormSpans spans={group.title} /></legend> : null}{content}
     </fieldset>;
     return <section key={index} className="form-section form-loose">
       {group.title.length ? <h3><FormSpans spans={group.title} /></h3> : null}{content}
     </section>;
-  })}</div></div>;
+  })}{page.card && <VerdictControls card={page.card} session={session} disabled={disabled || locked} />}</div></div>;
   })}{stacked && <div className={`form-stack-section is-review${current === pages.length ? " is-open" : ""}`}>
     <button type="button" className="form-stack-summary" aria-current={current === pages.length ? "step" : undefined} onClick={() => jump(pages.length)}>
       <StepNode tone={current === pages.length ? "active" : "pending"} icon="check" />
@@ -65,6 +75,7 @@ const FormContextBlock = memo(function FormContextBlock({ block }: { block: Excl
   switch (block.kind) {
     case "text": return <p className={block.heading ? "form-heading" : "form-context"}><FormSpans spans={block.spans} /></p>;
     case "pre": return <pre className="form-pre"><code>{block.text}</code></pre>;
+    case "mermaid": return <LazyMermaid code={block.source} />;
     case "list": {
       const items = block.items.map((spans, index) => <li key={index}><FormSpans spans={spans} /></li>);
       return block.ordered ? <ol className="form-list">{items}</ol> : <ul className="form-list">{items}</ul>;
@@ -88,6 +99,41 @@ function useFieldDraft(session: FormSession, id: string) {
   const subscribe = useCallback((listener: () => void) => session.subscribeField(id, listener), [session, id]);
   const snapshot = useCallback(() => session.getDraft(id), [session, id]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+function VerdictSummary({ card, session }: { card: InteractionFormCard; session: FormSession }) {
+  const { resolvedLanguage } = useI18n();
+  const { verdict } = useFieldDraft(session, card.id);
+  if (verdict === undefined) return null;
+  const label = verdict === "skip" ? (resolvedLanguage === "zh" ? "已跳过" : "Skipped") : verdict ? card.yes : card.no;
+  return <span className="form-answer-chip" data-tip={label}>{label}</span>;
+}
+
+function VerdictControls({ card, session, disabled }: { card: InteractionFormCard; session: FormSession; disabled: boolean }) {
+  const { resolvedLanguage } = useI18n();
+  const { verdict: selected, text } = useFieldDraft(session, card.id);
+  const choices = [
+    { verdict: true, label: card.yes },
+    { verdict: false, label: card.no },
+    { verdict: "skip", label: resolvedLanguage === "zh" ? "跳过" : "Skip" },
+  ] as const;
+  return <>
+  <div className="form-verdicts" role="group" aria-label={card.question} data-form-field-id={card.id}>
+    {choices.map(({ verdict, label }) => <button
+      key={String(verdict)} type="button" data-form-control disabled={disabled}
+      className={`btn small ${selected === verdict ? "primary" : "outline"}`}
+      aria-pressed={selected === verdict} onClick={() => session.setVerdict(card.id, verdict)}
+    >{label}</button>)}
+  </div>
+  <label className="form-card-note">
+    <span className="form-note-label">{resolvedLanguage === "zh" ? "补充说明" : "Additional note"}<span>↑ / K</span></span>
+    <textarea className="input form-textarea" rows={2} value={text} disabled={disabled}
+      aria-label={resolvedLanguage === "zh" ? "卡片备注" : "Card note"}
+      placeholder={resolvedLanguage === "zh" ? "可选，跳过时也会保留…" : "Optional, kept even if you skip…"}
+      {...videoTextDrop(value => session.setText(card.id, value))}
+      onChange={event => session.setText(card.id, event.target.value)} />
+  </label>
+  </>;
 }
 
 function FieldSummary({ field, session }: { field: InteractionFormField; session: FormSession }) {
@@ -121,6 +167,7 @@ function TextFormField({ field, session, disabled, inputId, errorId }: {
   const common = {
     id: inputId, "aria-label": field.question, "aria-describedby": errorId, "aria-invalid": Boolean(errorId), "aria-required": field.required,
     "data-form-control": true, disabled, value: draft.text, placeholder: field.placeholder,
+    ...(field.multiline || field.type === "text" ? videoTextDrop(value => session.setText(field.id, value)) : {}),
     onChange: (event: { target: { value: string } }) => session.setText(field.id, event.target.value),
   };
   return <>
@@ -163,7 +210,7 @@ function ChoiceFormField({ field, session, disabled, inputId, errorId }: {
     return <div className="form-option-note">
       {draft.noteOpen[index] || draft.notes[index] ? <label>
         <span className="form-note-label">{zh ? `附注 · ${label}` : `Note · ${label}`}<span>{zh ? "可选，不替代选项" : "optional, does not replace selection"}</span></span>
-        <textarea className="input form-textarea form-note-input" rows={2} value={draft.notes[index] ?? ""} data-form-note={index} aria-label={zh ? `附注：${label}` : `Note: ${label}`} disabled={disabled} placeholder={zh ? "补充这个选项的细节…" : "Add details for this option…"} onChange={event => session.setNote(field.id, index, event.target.value)} onPaste={async event => {
+        <textarea {...videoTextDrop(value => session.setNote(field.id, index, value))} className="input form-textarea form-note-input" rows={2} value={draft.notes[index] ?? ""} data-form-note={index} aria-label={zh ? `附注：${label}` : `Note: ${label}`} disabled={disabled} placeholder={zh ? "补充这个选项的细节…" : "Add details for this option…"} onChange={event => session.setNote(field.id, index, event.target.value)} onPaste={async event => {
           const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
           if (!files.length) return;
           event.preventDefault();
@@ -204,7 +251,7 @@ function ChoiceFormField({ field, session, disabled, inputId, errorId }: {
           <span className="dk-opt-row"><span className={field.multi ? "o-check" : "o-radio"} aria-hidden /><span className="o-label">{OTHER_LABEL} <span className="muted">· {zh ? "填写其他答案" : "enter another answer"}</span></span></span>
         </button>
         <div hidden={!draft.otherEditing && !draft.other} className="form-other-input">
-          <input ref={otherInput} className="input form-input" data-form-control aria-label={zh ? `${OTHER_LABEL}：${field.question}` : `${OTHER_LABEL}: ${field.question}`} type="text" value={draft.other} disabled={disabled} placeholder={zh ? "填写其他答案…" : "Enter another answer…"} onChange={event => session.setOther(field.id, event.target.value)} />
+          <input {...videoTextDrop(value => session.setOther(field.id, value))} ref={otherInput} className="input form-input" data-form-control aria-label={zh ? `${OTHER_LABEL}：${field.question}` : `${OTHER_LABEL}: ${field.question}`} type="text" value={draft.other} disabled={disabled} placeholder={zh ? "填写其他答案…" : "Enter another answer…"} onChange={event => session.setOther(field.id, event.target.value)} />
           {!field.multi && draft.other && !chosen ? <span className="muted small">{zh ? "当前使用已选项；编辑这里会改用 Other。" : "Currently using selected option; editing here switches to Other."}</span> : null}
         </div>
       </div> : null}

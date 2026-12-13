@@ -17,7 +17,6 @@ import { BashTool } from "../src/tools/bash";
 import { cfgBinjaInstallDir, cfgBinjaPython } from "../src/binja/settings";
 import { cfgDisassembler } from "../src/disasm/settings";
 import { cfgEvalToolsEnabled } from "../src/eval/settings";
-import { cfgBashReapBackground } from "../src/exec/settings";
 import { cfgMcpIdleStopMinutes, cfgMcpShared } from "../src/mcp/settings";
 import { cfgPtyNotify } from "../src/modes/settings";
 import { cfgPrewalkAuto, cfgPrewalkAutoTarget } from "../src/session/settings";
@@ -274,7 +273,6 @@ test("exposes v19.2.1 feature settings with Studio overrides and validation", as
 		"task.crossInstance",
 		"mcp.shared",
 		"mcp.idleStopMinutes",
-		"bash.reapBackground",
 		"pty.notify",
 		"todo.backend",
 		"disassembler.backend",
@@ -293,7 +291,6 @@ test("exposes v19.2.1 feature settings with Studio overrides and validation", as
 	await f.set("task.crossInstance", false);
 	await f.set("mcp.shared", false);
 	await f.set("mcp.idleStopMinutes", 15);
-	await f.set("bash.reapBackground", false);
 	await f.set("pty.notify", "off");
 	await f.set("todo.backend", "custom-todo");
 	await f.set("disassembler.backend", "binja");
@@ -310,7 +307,6 @@ test("exposes v19.2.1 feature settings with Studio overrides and validation", as
 		cfgTaskCrossInstance.get(f.settings),
 		cfgMcpShared.get(f.settings),
 		cfgMcpIdleStopMinutes.get(f.settings),
-		cfgBashReapBackground.get(f.settings),
 		cfgPtyNotify.get(f.settings),
 		cfgTodoBackend.get(f.settings),
 		cfgDisassembler.get(f.settings),
@@ -326,7 +322,6 @@ test("exposes v19.2.1 feature settings with Studio overrides and validation", as
 		false,
 		false,
 		15,
-		false,
 		"off",
 		"custom-todo",
 		"binja",

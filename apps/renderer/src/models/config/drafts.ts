@@ -1,8 +1,9 @@
+import { modelRequestOptions } from "@omp-studio/client-contract";
 import { createModelParameterDraft, effectiveModelParameters, effectiveParameterSources, type ModelParameterDraft } from "../modelParameterDraft";
 import { thinkingForRoleModel, sameModelParameter, modelParameterValues } from "@omp-studio/client-contract";
 import type { AvailableModelRecord, ModelCatalogEntry, ModelConfigReadModel, ModelCostMeta, ModelPresetItem, ModelProviderRecord, ModelProviderRemoteCompaction, ModelProviderUpsertInput, ModelRoleRecord } from "@omp-studio/client-contract";
 import { clampRoleThinking, roleThinkingControl } from "@omp-studio/client-contract";
-import { MODEL_THINKING } from "../../preview/modelConfigFixtures";
+import { MODEL_THINKING } from "./modelOptions";
 import { isRunnerApi } from "./modelPurpose";
 import { type CustomModelForm, type Draft, type DraftOverride, type DraftOverrideForm, type ModelEditState, type ModelRoleDraft, type SharedModelForm } from "./types";
 
@@ -53,8 +54,9 @@ function rcFromParts(
 }
 
 function sharedModelForm(from: DraftOverride | ModelCatalogEntry | undefined, cost: ModelCostMeta | undefined): SharedModelForm {
+  const excludeCost = Boolean(from && "pricing" in from && from.pricing);
   return {
-    parameters: createModelParameterDraft(from),
+    parameters: createModelParameterDraft(from, { excludeCost }),
     kind: from?.kind ?? "",
     api: from?.api ?? "",
     bedrockMessagesApi: from?.bedrockMessagesApi === undefined ? "" : from.bedrockMessagesApi ? "true" : "false",
@@ -62,6 +64,16 @@ function sharedModelForm(from: DraftOverride | ModelCatalogEntry | undefined, co
     extendedCacheTtlBeta: from?.extendedCacheTtlBeta === undefined ? "" : from.extendedCacheTtlBeta ? "true" : "false",
     statefulResponses: from?.statefulResponses === undefined ? "" : from.statefulResponses ? "true" : "false",
     preferWebsockets: from?.preferWebsockets === undefined ? "" : from.preferWebsockets ? "true" : "false",
+    supportsNoneToolChoice: from?.supportsNoneToolChoice === undefined ? "" : from.supportsNoneToolChoice ? "true" : "false",
+    supportsPromptCacheBreakpoints: from?.supportsPromptCacheBreakpoints === undefined ? "" : from.supportsPromptCacheBreakpoints ? "true" : "false",
+    neutralizeDeepseekSpecialTokens: from?.neutralizeDeepseekSpecialTokens === undefined ? "" : from.neutralizeDeepseekSpecialTokens ? "true" : "false",
+    thinkingFormat: from?.thinkingFormat ?? "",
+    promptCacheSessionHeader: from?.promptCacheSessionHeader ?? "",
+    sessionHeader: from?.sessionHeader ?? "",
+    extraBodyText: from?.extraBody && Object.keys(from.extraBody).length ? JSON.stringify(from.extraBody, null, 2) : "",
+    hadExtraBody: from?.extraBody !== undefined,
+    voice: from?.voice ?? "",
+    speechFormats: [...(from?.speechFormats ?? [])],
     name: from?.name ?? "",
     costIn: cost?.input !== undefined ? String(cost.input) : "",
     costOut: cost?.output !== undefined ? String(cost.output) : "",
@@ -111,8 +123,31 @@ function parseOptionalNumber(text: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** Undefined inherits, null is invalid. An explicit empty map removes a previously saved value. */
+export function parseExtraBody(text: string): Record<string, unknown> | null | undefined {
+  if (!text.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function sharedAdvancedFieldsFromForm(form: SharedModelForm): DraftOverride {
   const next: DraftOverride = {};
+  for (const key of ["supportsNoneToolChoice", "supportsPromptCacheBreakpoints", "neutralizeDeepseekSpecialTokens"] as const) {
+    const value = triState(form[key]);
+    if (value !== undefined) next[key] = value;
+  }
+  for (const key of ["thinkingFormat", "promptCacheSessionHeader", "sessionHeader", "voice"] as const) {
+    const value = form[key].trim();
+    if (value) next[key] = value;
+  }
+  const extraBody = parseExtraBody(form.extraBodyText);
+  if (extraBody) next.extraBody = extraBody;
+  else if (extraBody === undefined && form.hadExtraBody) next.extraBody = {};
+  if (form.speechFormats.length > 0) next.speechFormats = [...form.speechFormats];
   const bedrock = triState(form.bedrockMessagesApi);
   if (bedrock !== undefined) next.bedrockMessagesApi = bedrock;
   const requiresThinkingPresence = triState(form.requiresThinkingPresence);
@@ -129,14 +164,19 @@ function sharedAdvancedFieldsFromForm(form: SharedModelForm): DraftOverride {
   if (imageBudget !== undefined) next.imageCountBudget = imageBudget;
   const headers = parseHeaders(form.headersText);
   if (Object.keys(headers).length > 0) next.headers = headers;
-  if (form.snapcompactVariant.trim()) next.snapcompactShape = { variant: form.snapcompactVariant.trim(), ...(form.snapcompactFrame.trim() ? { frameSize: Number(form.snapcompactFrame) } : {}) };
+  const variant = form.snapcompactVariant.trim();
+  if (variant) {
+    const frameSize = parseOptionalNumber(form.snapcompactFrame);
+    next.snapcompactShape = { variant, ...(frameSize === undefined ? {} : { frameSize }) };
+  }
   if (form.contextPromotionTarget.trim()) next.contextPromotionTarget = form.contextPromotionTarget.trim();
   if (form.compactionModel.trim()) next.compactionModel = form.compactionModel.trim();
   return next;
 }
 
 function overrideFromForm(form: DraftOverrideForm): DraftOverride | null {
-  const next: DraftOverride = { ...effectiveModelParameters(form.parameters), parameterSources: effectiveParameterSources(form.parameters), ...sharedAdvancedFieldsFromForm(form) };
+  const { image: _recImg, tools: _recTools, cost: _recCost, ...overrideParams } = effectiveModelParameters(form.parameters);
+  const next: DraftOverride = { ...overrideParams, parameterSources: effectiveParameterSources(form.parameters), ...sharedAdvancedFieldsFromForm(form) };
   if (form.name.trim()) next.name = form.name.trim();
   if (form.kind) next.kind = form.kind;
   if (form.api.trim()) next.api = form.api.trim();
@@ -186,7 +226,10 @@ export function entryFromCustomForm(providerId: string, form: CustomModelForm): 
   const id = form.id.trim();
   if (!id) return null;
   const parameters = effectiveModelParameters(form.parameters);
-  const cost = costFromFields(form.costIn, form.costOut, form.costCacheR, form.costCacheW);
+  const manualCost = costFromFields(form.costIn, form.costOut, form.costCacheR, form.costCacheW);
+  const cost = manualCost ?? parameters.cost;
+  const tools = parameters.tools ?? form.tools;
+  const image = parameters.image ?? form.image;
   const rc = rcFromParts(form.rcEnabled ? true : undefined, form.rcEndpoint, form.rcModel);
   return {
     id,
@@ -195,8 +238,8 @@ export function entryFromCustomForm(providerId: string, form: CustomModelForm): 
     ...parameters, parameters,
     parameterSources: effectiveParameterSources(form.parameters),
     reasoning: parameters.reasoning ?? false,
-    tools: form.tools,
-    image: form.image,
+    tools,
+    image,
     ...(form.kind ? { kind: form.kind } : {}),
     ...(form.webSearch ? { webSearch: form.webSearch } : {}),
     ...(cost ? { cost } : {}),
@@ -213,7 +256,7 @@ export function entryFromCustomForm(providerId: string, form: CustomModelForm): 
 
 export function blankDraft(): Draft {
   return {
-    id: "", name: "", website: "", note: "", api: "openai-completions", endpointUrl: "",
+    id: "", name: "", website: "", note: "", api: "openai-completions", type: "", icon: "", endpointUrl: "",
     local: false, enabled: true, authType: "api-key", apiKey: "", envName: "", command: "",
     discoveryType: "", headersText: "", disableStrictTools: false,
     transport: "", remoteCompactionEnabled: false, remoteCompactionEndpoint: "", remoteCompactionModel: "",
@@ -231,7 +274,9 @@ export function draftFromProvider(provider: ModelProviderRecord): Draft {
     name: provider.name,
     website: provider.website ?? "",
     note: provider.note ?? "",
-    api: runner ? "" : provider.api,
+    api: runner || provider.engineDefaultsApi ? "" : provider.api,
+    type: provider.type ?? "",
+    icon: provider.icon ?? "",
     endpointUrl: provider.endpointUrl ?? "",
     local: provider.local,
     enabled: provider.enabled,
@@ -324,10 +369,7 @@ function sameSharedModelFields(left: DraftOverride, right: DraftOverride): boole
     && left.reasoning === right.reasoning
     && left.tools === right.tools
     && left.image === right.image
-    && left.bedrockMessagesApi === right.bedrockMessagesApi
-    && left.requiresThinkingPresence === right.requiresThinkingPresence
-    && left.extendedCacheTtlBeta === right.extendedCacheTtlBeta
-    && left.statefulResponses === right.statefulResponses
+    && sameModelParameter(modelRequestOptions(left), modelRequestOptions(right))
     && left.preferWebsockets === right.preferWebsockets
     && left.premiumMultiplier === right.premiumMultiplier
     && left.imageCountBudget === right.imageCountBudget
@@ -379,6 +421,8 @@ export function draftsEqual(left: Draft, right: Draft): boolean {
     || left.envName !== right.envName
     || left.command !== right.command
     || left.discoveryType !== right.discoveryType
+    || left.type !== right.type
+    || left.icon !== right.icon
     || left.discoveryTimeoutMs !== right.discoveryTimeoutMs
     || left.advertisedReasoning !== right.advertisedReasoning
     || left.headersText !== right.headersText
@@ -437,6 +481,8 @@ export function providerUpsertFromDraft(editor: Draft, contentHash?: string): Mo
     id: editor.id.trim(),
     name: editor.name.trim(),
     api: editor.api,
+    type: editor.type || null,
+    icon: editor.icon.trim() || null,
     // Explicit (possibly empty) values: the Host writer deletes the YAML key
     // when the string is blank, so clearing a field really removes it — sparse
     // omission would silently keep the old value behind the card’s back.
@@ -478,10 +524,7 @@ export function providerUpsertFromDraft(editor: Draft, contentHash?: string): Mo
       ...(model.api ? { api: model.api } : {}),
       ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
       ...(model.omitMaxOutputTokens ? { omitMaxOutputTokens: true } : {}),
-      ...(model.bedrockMessagesApi === undefined ? {} : { bedrockMessagesApi: model.bedrockMessagesApi }),
-      ...(model.requiresThinkingPresence === undefined ? {} : { requiresThinkingPresence: model.requiresThinkingPresence }),
-      ...(model.extendedCacheTtlBeta === undefined ? {} : { extendedCacheTtlBeta: model.extendedCacheTtlBeta }),
-      ...(model.statefulResponses === undefined ? {} : { statefulResponses: model.statefulResponses }),
+      ...modelRequestOptions(model),
       ...(model.preferWebsockets === undefined ? {} : { preferWebsockets: model.preferWebsockets }),
       ...(model.premiumMultiplier === undefined ? {} : { premiumMultiplier: model.premiumMultiplier }),
       ...(model.imageCountBudget === undefined ? {} : { imageCountBudget: model.imageCountBudget }),
@@ -529,6 +572,8 @@ export function previewProviderFromDraft(editor: Draft): ModelProviderRecord {
     status: editor.enabled ? "available" : "disabled",
     statusDetail: "Demo · Not written to Host",
     api: editor.api,
+    ...(editor.type && { type: editor.type, engine: { type: editor.type, source: "explicit" as const } }),
+    ...(editor.icon.trim() && { icon: editor.icon.trim() }),
     ...(editor.endpointUrl ? { endpointUrl: editor.endpointUrl } : {}),
     local: editor.local,
     enabled: editor.enabled,
@@ -547,7 +592,11 @@ export function previewProviderFromDraft(editor: Draft): ModelProviderRecord {
         : {}),
       ...(editor.authType === "env" && editor.envName.trim() ? { envName: editor.envName.trim() } : {}),
     },
-    ...(editor.discoveryType ? { discovery: { type: editor.discoveryType } } : {}),
+    ...(editor.discoveryType ? { discovery: {
+      type: editor.discoveryType,
+      ...(editor.advertisedReasoning === undefined ? {} : { advertisedReasoning: editor.advertisedReasoning }),
+      ...(editor.discoveryTimeoutMs === undefined ? {} : { timeoutMs: editor.discoveryTimeoutMs }),
+    } } : {}),
     ...(Object.keys(parseHeaders(editor.headersText)).length > 0 ? { headers: parseHeaders(editor.headersText) } : {}),
     ...(editor.disableStrictTools ? { disableStrictTools: true } : {}),
     ...(editor.transport ? { transport: editor.transport } : {}),

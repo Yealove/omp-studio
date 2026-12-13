@@ -14,6 +14,7 @@
 
 import type {
   BtwSnapshot,
+  TanSessionView,
   ComputerWorkspaceChange,
   ConversationRuntimeEvent,
   OperatorStateSnapshot,
@@ -139,6 +140,7 @@ export type ClientInteraction =
     })
   | (ClientInteractionBase & {
       readonly kind: "form";
+      readonly declinable?: boolean;
       /** Body is read once into the transient FormSession, not retained in the reducer. */
       readonly summary: string;
       readonly fieldCount: number;
@@ -230,6 +232,11 @@ export type ClientEvent =
       readonly interactionId: InteractionId;
       readonly leaseGeneration: number;
       readonly outcome: "submitted" | "cancelled" | "aborted" | "expired";
+      readonly resolutionSource?: "extension";
+      readonly toolCallId?: string;
+      readonly parentToolCallId?: string;
+      readonly toolName?: string;
+      readonly approved?: boolean;
     })
   | (ClientEventBase & { readonly kind: "command.receipt"; readonly receipt: CommandReceipt })
   | (ClientEventBase & { readonly kind: "runtime.changed"; readonly connection: RuntimeConnection })
@@ -273,6 +280,12 @@ export type ClientEvent =
       readonly sessionId: SessionId;
       readonly eventSeq: number;
       readonly snapshot: BtwSnapshot;
+    })
+  | (ClientEventBase & {
+      readonly kind: "tan.changed";
+      readonly sessionId: SessionId;
+      readonly eventSeq: number;
+      readonly tan: TanSessionView;
     });
 
 /** What subset of the event stream a subscription requests. */

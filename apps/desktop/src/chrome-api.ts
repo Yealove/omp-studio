@@ -17,8 +17,20 @@ import { DESKTOP_LANGUAGE_CHANNEL, type DesktopLocale } from "./desktop-language
 import { CHROME_PERFORMANCE_CHANNEL } from "./chrome-performance-shared.js";
 import type { MemorySample } from "@omp-studio/studio-protocol";
 import { CONVERSATION_VIEW_CHANNEL, type ConversationViewState } from "./conversation-views.js";
-import { CHROME_NOTIFY_CHANNEL } from "./chrome-notify-shared.js";
+import {
+  CHROME_ATTENTION_SYNC_CHANNEL,
+  CHROME_NOTIFY_CHANNEL,
+  CHROME_SHELL_ACTION_CHANNEL,
+  CHROME_SHELL_PREFS_CHANNEL,
+  CHROME_SHELL_PREFS_GET_CHANNEL,
+  isDesktopShellAction,
+  type ChromeNotifyInput,
+  type DesktopAttentionSnapshot,
+  type DesktopShellAction,
+  type DesktopShellPrefs,
+} from "./chrome-notify-shared.js";
 import { CHROME_OPEN_URL_CHANNEL } from "./chrome-open-url-shared.js";
+import { PROVIDER_ICON_CHANNEL, type ProviderIconResult } from "./provider-icon-shared.js";
 import {
   CHROME_LOGS_CHANNELS,
   type ChromeLogsResult,
@@ -153,6 +165,7 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
       available: () => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.available) as Promise<boolean>,
       read: sessionId => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.read, sessionId) as Promise<ManagedBrowserState>,
       execute: command => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.execute, command) as Promise<ManagedBrowserState>,
+      snapshot: input => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.snapshot, input) as Promise<string | null>,
       present: presentation => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.present, presentation) as Promise<void>,
       inspect: request => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.inspect, request) as Promise<BrowserPageInspection>,
       openRelayExtensionDirectory: directory => ipcRenderer.invoke(MANAGED_BROWSER_CHANNELS.openRelayExtensionDirectory, directory) as Promise<void>,
@@ -199,11 +212,29 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
     setLanguage(locale: DesktopLocale): Promise<void> {
       return ipcRenderer.invoke(DESKTOP_LANGUAGE_CHANNEL, { locale }) as Promise<void>;
     },
-    notify(payload: { title: string; body?: string }): Promise<void> {
-      return ipcRenderer.invoke(CHROME_NOTIFY_CHANNEL, payload) as Promise<void>;
+    notify(payload: ChromeNotifyInput): Promise<boolean> {
+      return ipcRenderer.invoke(CHROME_NOTIFY_CHANNEL, payload) as Promise<boolean>;
+    },
+    syncAttention(snapshot: DesktopAttentionSnapshot): Promise<void> {
+      return ipcRenderer.invoke(CHROME_ATTENTION_SYNC_CHANNEL, snapshot) as Promise<void>;
+    },
+    getShellPrefs(): Promise<DesktopShellPrefs> {
+      return ipcRenderer.invoke(CHROME_SHELL_PREFS_GET_CHANNEL) as Promise<DesktopShellPrefs>;
+    },
+    setShellPrefs(patch: Partial<DesktopShellPrefs>): Promise<DesktopShellPrefs> {
+      return ipcRenderer.invoke(CHROME_SHELL_PREFS_CHANNEL, patch) as Promise<DesktopShellPrefs>;
+    },
+    onShellAction(listener: (action: DesktopShellAction) => void): () => void {
+      return subscribeChannel<unknown>(ipcRenderer, CHROME_SHELL_ACTION_CHANNEL, (action) => {
+        if (isDesktopShellAction(action)) listener(action);
+      });
     },
     openUrl(payload: { url: string }): Promise<void> {
       return ipcRenderer.invoke(CHROME_OPEN_URL_CHANNEL, payload) as Promise<void>;
+    },
+    /** A provider site's icon as a small `data:` URL; local and bare-IP hosts are skipped. */
+    fetchProviderIcon(payload: { url: string }): Promise<ProviderIconResult> {
+      return ipcRenderer.invoke(PROVIDER_ICON_CHANNEL, payload) as Promise<ProviderIconResult>;
     },
     openLogDir(): Promise<ChromeLogsResult> {
       return ipcRenderer.invoke(CHROME_LOGS_CHANNELS.openDir, {}) as Promise<ChromeLogsResult>;
@@ -244,6 +275,9 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
         workspaceId,
         paths,
       }) as Promise<ReadonlyArray<ResolvedDroppedPath>>;
+    },
+    pickDirectory(): Promise<string | undefined> {
+      return ipcRenderer.invoke(WORKSPACE_SHELL_IPC_CHANNELS.pickDirectory) as Promise<string | undefined>;
     },
     pickPlanSavePath(input: { workspaceId: string }): Promise<PlanSavePathPickResult> {
       return ipcRenderer.invoke(WORKSPACE_SHELL_IPC_CHANNELS.pickPlanSavePath, input) as Promise<PlanSavePathPickResult>;
@@ -317,8 +351,8 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
     startRuntime(): Promise<UpdateStartResult> {
       return ipcRenderer.invoke(CHROME_UPDATES_CHANNELS.startRuntime) as Promise<UpdateStartResult>;
     },
-    applyUpdate(): Promise<UpdateApplyResult> {
-      return ipcRenderer.invoke(CHROME_UPDATES_CHANNELS.apply) as Promise<UpdateApplyResult>;
+    applyUpdate(expected?: import("./update-coordinator.js").ReadyUpdateVersions): Promise<UpdateApplyResult> {
+      return ipcRenderer.invoke(CHROME_UPDATES_CHANNELS.apply, expected) as Promise<UpdateApplyResult>;
     },
     rollbackUpdate(): Promise<UpdateApplyResult> {
       return ipcRenderer.invoke(CHROME_UPDATES_CHANNELS.rollback) as Promise<UpdateApplyResult>;

@@ -8,9 +8,10 @@
 // upstream-tracked file (that would smuggle a seam change past review), and
 // every seam patch must apply with `--check` before it is applied for real.
 
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { applyOverlay, assertOverlayPresent, removeOverlay } from "./omp-overlay.mjs";
+import { applyOverlay, assertOverlayPresent, preservePromptDeclarations, removeOverlay } from "./omp-overlay.mjs";
 import {
   findBun,
   ompSourceDirectory as vendorSourceDirectory,
@@ -43,7 +44,19 @@ const managedOverlayFiles = await assertOverlayPresent();
 const initialStatus = run("git", ["-C", ompSourceDirectory, "status", "--porcelain"], { capture: true });
 if (initialStatus !== "") throw new Error(`OMP source must be clean before patch verification:\n${initialStatus}`);
 
+const pythonCandidates = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+const python = pythonCandidates.find(command => spawnSync(
+  command, ["-I", "-B", "-c", "import sys; sys.exit(sys.version_info.major != 3)"],
+  { stdio: "ignore", windowsHide: true, timeout: 10_000 },
+).status === 0);
+if (!python) {
+  const message = "Python 3 is required to check disassembler worker syntax and run Python worker fixtures.";
+  if (process.env.CI) throw new Error(message);
+  console.warn(`${message} Skipping these checks locally.`);
+}
+
 const patchFiles = series.patches.map(name => join(repositoryRoot, "omp-patch", "patches", name));
+const restorePromptDeclarations = await preservePromptDeclarations(ompSourceDirectory);
 const applied = [];
 let overlayApplied = false;
 let verificationError;
@@ -65,18 +78,36 @@ try {
     applied.push(patchFile);
   }
 
+  if (python) {
+    const workers = ["ida", "ghidra", "binja"].map(backend => `packages/coding-agent/src/${backend}/worker.py`);
+    run(python, ["-I", "-B", "-c", `
+import ast
+import pathlib
+import sys
+
+for path in map(pathlib.Path, sys.argv[1:]):
+    ast.parse(path.read_bytes(), filename=str(path))
+    print(f"Python syntax OK: {path}")
+`, ...workers], { cwd: ompSourceDirectory, timeoutMs: 30_000 });
+  }
+
   const bun = findBun();
-  const env = toolingEnvironment();
-  const npmCli = process.env.npm_execpath;
-  if (!npmCli) throw new Error("Run patch verification through npm run omp:verify:patches");
+  const env = toolingEnvironment({ OMP_TEST_PYTHON: python ?? "" });
+  // Host Anthropic proxy overrides disable first-party compaction tests even without network access.
+  delete env.ANTHROPIC_BASE_URL;
+  delete env.ANTHROPIC_FOUNDRY_BASE_URL;
+  delete env.ANTHROPIC_FOUNDRY_RESOURCE;
 
   run("git", ["-C", ompSourceDirectory, "diff", "--check"]);
   // Workspace checks belong to `npm run check`; opt in only for standalone use.
   if (process.argv.includes("--with-workspace-check")) {
+    const npmCli = process.env.npm_execpath;
+    if (!npmCli) throw new Error("Run workspace verification through npm run omp:verify:patches -- --with-workspace-check");
     run(process.execPath, [npmCli, "run", "check"], { cwd: repositoryRoot, env });
   }
   // A clean checkout has no generated transcript export assets, which the Runtime imports.
   run(bun, ["run", "gen:export-viewer"], { cwd: join(ompSourceDirectory, "packages", "coding-agent"), env });
+  // The upstream check runs gen:prompts after Studio prompts and seams are applied.
   run(bun, ["run", "check:ts"], { cwd: ompSourceDirectory, env });
   run(bun, ["test", "packages/coding-agent/test/studio-bridge-server.test.ts"], {
     cwd: ompSourceDirectory,
@@ -96,6 +127,9 @@ try {
   // Native module teardown is unstable in Bun's Windows test workers.
   // Keep suite isolation with OS processes instead of the worker pool.
   const suites = [
+      // Exercise native PTY and RPC child startup before the longer projection suites.
+      "packages/coding-agent/test/studio-worker-headless-pty.test.ts",
+      "packages/coding-agent/test/rpc-queued-message.test.ts",
       "packages/agent/test/pause-gate.test.ts",
       "packages/coding-agent/test/cli-argv-routing.test.ts",
       "packages/coding-agent/test/cli-unknown-flag.test.ts",
@@ -116,11 +150,26 @@ try {
     "packages/coding-agent/test/loop-condition.test.ts",
     "packages/coding-agent/test/agent-session-prewalk.test.ts",
     "packages/coding-agent/test/agent-session-queue-update-events.test.ts",
-    "packages/coding-agent/test/rpc-queued-message.test.ts",
     "packages/coding-agent/test/config/settings-registry.test.ts",
     "packages/coding-agent/test/bench-profiles.test.ts",
     "packages/coding-agent/test/bench-cache.test.ts",
     "packages/agent/test/anthropic-native-compaction.test.ts",
+    "packages/coding-agent/test/task/parked-subagent-shell-release.test.ts",
+    "packages/coding-agent/test/acp-lazy-startup.test.ts",
+    "packages/coding-agent/test/archive-prelude.test.ts",
+    "packages/coding-agent/test/session/recap-journal-storage.test.ts",
+    "packages/coding-agent/test/main-cross-project-resume.test.ts",
+    "packages/coding-agent/test/modes/foreign-config-migration.test.ts",
+    "packages/ai/test/auth-storage-quarantine-salvage.test.ts",
+    "packages/natives/test/commit-git-config-global.test.ts",
+    "packages/natives/test/loader-candidates.test.ts",
+    "packages/coding-agent/test/mcp-connection-status-events.test.ts",
+    "packages/coding-agent/test/mcp-manager-initial-connection-cleanup.test.ts",
+    "packages/coding-agent/test/tools/browser-schema.test.ts",
+    "packages/coding-agent/test/eval/completion-bridge.test.ts",
+    "packages/coding-agent/test/eval/js-cancel-output.test.ts",
+    "packages/coding-agent/test/bash-failure-result.test.ts",
+    "packages/utils/test/migrate-prompt.test.ts",
   ]);
   // Bun's 5s default per-test timeout is not enough on loaded CI runners
   // (SVG rasterization in read-image-question exceeded it on windows-latest).
@@ -153,6 +202,14 @@ try {
         "Patch verification failed and the overlay could not be fully removed",
       );
     }
+  }
+  try {
+    await restorePromptDeclarations();
+  } catch (error) {
+    verificationError = new AggregateError(
+      [verificationError, error].filter(Boolean),
+      "Patch verification failed to restore generated prompt declarations",
+    );
   }
 }
 

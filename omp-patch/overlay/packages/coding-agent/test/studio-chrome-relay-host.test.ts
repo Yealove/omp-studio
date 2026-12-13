@@ -7,6 +7,7 @@ import { Settings } from "../src/config/settings";
 import { startRelayServer } from "../src/tools/browser/relay/server";
 import { StudioChromeRelayHostService } from "../src/studio/services/chrome-relay-host-service";
 import type { ChromeRelayHostEnvironment } from "../src/studio/services/chrome-relay-host-service";
+import { parseRegDefaultSz } from "../src/studio/services/chrome-relay/platform-probe";
 import { extensionIdForPath } from "../src/tools/browser/relay/extension-files";
 import { unregisterUnpackedExtensions } from "../src/tools/browser/relay/chrome/secure-store";
 import type { ChromiumBrowser } from "../src/tools/browser/relay/chromium-profiles";
@@ -16,6 +17,18 @@ const roots: string[] = [];
 afterEach(async () => {
 	for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
+
+function chromeFixture(root: string): ChromiumBrowser {
+	return {
+		id: "chrome",
+		linuxExe: "chrome",
+		name: "Google Chrome",
+		dir: path.join(root, "local", "Google", "Chrome", "User Data"),
+		executable: "chrome",
+		keychain: "Chrome Safe Storage",
+		resourceDirs: [],
+	};
+}
 
 async function harness(extra: ChromeRelayHostEnvironment = {}) {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "studio-relay-host-"));
@@ -28,7 +41,7 @@ async function harness(extra: ChromeRelayHostEnvironment = {}) {
 		installLocations: { registryFile, defaultDir, relayUrl: null },
 		hostDir: path.join(root, "relay"),
 		command: [path.join(root, "omp.exe")],
-		findInstalledBrowsers: async () => [],
+		findInstalledBrowsers: async () => (extra.installInChrome ? [chromeFixture(root)] : []),
 		runRegistry: async args => {
 			const key = args[1]!;
 			if (args[0] === "add") {
@@ -40,7 +53,7 @@ async function harness(extra: ChromeRelayHostEnvironment = {}) {
 				return { exitCode: 0, stdout: "", stderr: "" };
 			}
 			return values.has(key)
-				? { exitCode: 0, stdout: `    (Default)    REG_SZ    ${values.get(key)}`, stderr: "" }
+				? { exitCode: 0, stdout: `    (par défaut)    REG_SZ    ${values.get(key)}`, stderr: "" }
 				: { exitCode: 1, stdout: "", stderr: "" };
 		},
 		probeRelay: async () => null,
@@ -50,10 +63,34 @@ async function harness(extra: ChromeRelayHostEnvironment = {}) {
 	return { root, defaultDir, registryFile, env, service, values };
 }
 
+test.each([
+	["(Default)", "REG_SZ"],
+	["(默认)", "REG_SZ"],
+	["(par défaut)", "REG_EXPAND_SZ"],
+	["(Standard)", "REG_EXPAND_SZ"],
+])("reads the Windows default registry value by type, not display language: %s %s", (label, type) => {
+	const manifestPath = "C:\\Users\\Operator\\Native Host\\manifest.json";
+	expect(
+		parseRegDefaultSz(
+			`HKEY_CURRENT_USER\\Software\\NativeMessagingHosts\r\n    ${label}    ${type}    ${manifestPath}\r\n`,
+		),
+	).toBe(manifestPath);
+	expect(parseRegDefaultSz(`    ${label}    REG_DWORD    0x1`)).toBeUndefined();
+});
+
 test("install, stale-build sync and repair create usable native manifests; uninstall preserves unrelated files", async () => {
 	const h = await harness();
 	const installed = await h.service.install({ registerChrome: false });
 	expect(installed.status.nativeHost.registered).toBe(true);
+	expect(installed.status.nativeHost.windowsRegistry.map(entry => entry.browser)).toEqual([
+		"Google Chrome",
+		"Microsoft Edge",
+		"Chromium",
+		"Brave",
+	]);
+	expect(installed.status.nativeHost.windowsRegistry.every(entry => entry.registered && entry.matchesManifest)).toBe(
+		true,
+	);
 	expect(installed.status.installs[0]?.upToDate).toBe(true);
 	const manifest = await Bun.file(installed.manifestPaths[0]!).json();
 	expect(manifest.allowed_origins).toContain(`chrome-extension://${installed.extensionId}/`);
@@ -83,12 +120,23 @@ test("install, stale-build sync and repair create usable native manifests; unins
 	expect(h.values.size).toBe(0);
 });
 
+test("sync reports a native-host refresh failure in warnings", async () => {
+	const h = await harness();
+	const installed = await h.service.install({ registerChrome: false });
+	const manifestPath = installed.manifestPaths[0]!;
+	await fs.rm(manifestPath);
+	await fs.mkdir(manifestPath);
+	const synced = await h.service.sync();
+	expect(synced.warnings).toHaveLength(1);
+	expect(synced.status.nativeHost.registered).toBe(false);
+});
+
 test("a specifically selected profile installs even when another profile already loads the extension", async () => {
-	const calls: Array<{ browser?: string; profile?: string }> = [];
+	const calls: Array<{ browser: string; profileDir: string }> = [];
 	const h = await harness({
-		installInChrome: async options => {
-			calls.push(options);
-			return [];
+		installInChrome: async (_dir, { browser, profileDir }) => {
+			calls.push({ browser: browser.name, profileDir });
+			return { profileDir, protected: true, authenticators: "hmac+encrypted", restarted: true };
 		},
 	});
 	await h.service.install({ registerChrome: false });
@@ -103,9 +151,12 @@ test("a specifically selected profile installs even when another profile already
 		JSON.stringify({ extensions: { settings: { [id]: { location: 4, state: 1 } } } }),
 	);
 	await Bun.write(path.join(userData, "Profile 1", "Preferences"), "{}");
-	await h.service.install({ browser: "Google Chrome", profile: "Profile 1", registerChrome: true });
-	expect(calls).toHaveLength(1);
-	expect(calls[0]?.profile).toBe("Profile 1");
+	const installed = await h.service.install({ browser: "Google Chrome", profile: "Profile 1", registerChrome: true });
+	const profileDir = path.join(userData, "Profile 1");
+	expect(calls).toEqual([{ browser: "Google Chrome", profileDir }]);
+	expect(installed.profileInstalls).toEqual([
+		{ browser: "Google Chrome", profileDir, authenticators: "hmac+encrypted", restarted: true },
+	]);
 	const status = await h.service.getStatus({ probeHealth: false });
 	expect(status.profiles.find(row => row.profileDir === "Default")?.enabled).toBe(true);
 	expect(status.profiles.find(row => row.profileDir === "Profile 1")?.loaded).toBe(false);
@@ -114,9 +165,9 @@ test("a specifically selected profile installs even when another profile already
 test("explicit repair recreates a missing registered extension at the same path and repairs its profile", async () => {
 	const profileCalls: string[] = [];
 	const h = await harness({
-		installInChrome: async options => {
-			profileCalls.push(options.dir);
-			return [];
+		installInChrome: async (dir, { profileDir }) => {
+			profileCalls.push(dir);
+			return { profileDir, protected: false, authenticators: "unauthenticated", restarted: false };
 		},
 	});
 	const dir = path.join(h.root, "custom-relay");
@@ -214,6 +265,7 @@ test("profile unregister removes only unpacked relay records and leaves a restor
 	};
 	await Bun.write(path.join(profileDir, "Preferences"), JSON.stringify(prefs));
 	const browser = {
+		id: "chrome",
 		name: "Chrome",
 		dir: h.root,
 		executable: "chrome",

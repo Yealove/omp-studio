@@ -23,8 +23,6 @@ import { AskTool } from "@oh-my-pi/pi-coding-agent/tools/ask";
 import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
 
 const BASE_SETTINGS = {
-	"async.enabled": false,
-	"bash.autoBackground.enabled": false,
 	"bashInterceptor.enabled": false,
 } as const;
 
@@ -147,7 +145,11 @@ describe("studio real tool approval and ask E2E", () => {
 		expect(pending?.request).toMatchObject({
 			kind: "approval",
 			approvalType: "bash",
-			commandId: "studio-tool:e2e-call-1",
+			commandId: "studio-tool:e2e-call-1:approval:e2e-approval-allow",
+			details: {
+				toolCallId: "e2e-approval-allow",
+				parentToolCallId: "e2e-call-1",
+			},
 		});
 		await respond(port, "submit", true);
 		const outcome = await result;

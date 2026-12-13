@@ -10,6 +10,9 @@ import { hostErrorMessage, waitReceipt } from "../hostError";
 import { Icon } from "../icons";
 import "./sessionPortability.css";
 
+/** The local handoff brief is read as a query; every other portability step is a command. */
+type PortabilityCommand = Exclude<keyof SessionPortabilityResultMap, "session.handoff.local.prepare">;
+
 export function SessionPortabilityPane({ client, context, visible, entries, onImported, onOpen }: {
   client?: StudioClient | undefined; context?: NativeHistoryContext | undefined; visible: boolean;
   entries: readonly SessionHistoryEntry[]; onImported?: (() => void) | undefined;
@@ -32,7 +35,7 @@ export function SessionPortabilityPane({ client, context, visible, entries, onIm
   const workspaceOptions: Array<{ workspaceId: string; name: string }> = preview
     ? getPreviewTransferWorkspaces(zh)
     : workspaces.map(row => ({ workspaceId: String(row.workspaceId), name: row.name }));
-  const invoke = useCallback(async <K extends keyof SessionPortabilityResultMap>(kind: K, input: CommandInput<K>): Promise<SessionPortabilityResultMap[K]> => {
+  const invoke = useCallback(async <K extends PortabilityCommand>(kind: K, input: CommandInput<K>): Promise<SessionPortabilityResultMap[K]> => {
     if (!client) throw Error("Runtime unavailable");
     const handle = await client.command(kind, input);
     return (await waitReceipt<{ result: SessionPortabilityResultMap[K] }>(client, handle.requestId, 120000)).result;

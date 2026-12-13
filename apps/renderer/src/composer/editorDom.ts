@@ -1,7 +1,6 @@
 import { iconSvg } from "../icons";
 import { chipPayload, chipIconName, parseChipPayload } from "./ingest";
-import { isZh } from "../i18n";
-import { defaultImageChipLabel, normalizeDoc } from "./serialize";
+import { defaultImageChipLabel, needsEditingSpacer, normalizeDoc } from "./serialize";
 import { splitChipLabel, type ComposerChip, type ComposerDoc, type ComposerNode, type PromptImage } from "./types";
 import { modeChipConflictsWith } from "./commands";
 
@@ -15,7 +14,7 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function removeChipLabel(label: string, zh = isZh()): string {
+function removeChipLabel(label: string, zh: boolean): string {
   return zh ? `移除胶囊 ${label}` : `Remove chip ${label}`;
 }
 
@@ -23,7 +22,7 @@ function removeChipLabel(label: string, zh = isZh()): string {
  * `tabindex="-1"` on purpose: the capsule lives inside a textbox, where Tab
  * belongs to the surrounding form and Backspace is the keyboard way to delete.
  */
-function removeButtonHtml(label: string, zh = isZh()): string {
+function removeButtonHtml(label: string, zh: boolean): string {
   return `<button type="button" class="cm-chip-x" tabindex="-1" aria-label="${escapeHtml(removeChipLabel(label, zh))}">${iconSvg("x", "sm")}</button>`;
 }
 
@@ -37,6 +36,11 @@ function chipNameHtml(label: string): string {
 function chipLabelHtml(label: string): string {
   const inner = chipNameHtml(label);
   return `<span class="cm-chip-sizer" aria-hidden="true">${inner}</span><span class="cm-chip-clip"><span class="cm-chip-scroll">${inner}</span></span>`;
+}
+
+export function relabelChipElement(chip: HTMLElement, label: string, zh: boolean): void {
+  writeChipLabel(chip, label);
+  chip.querySelector(".cm-chip-x")?.setAttribute("aria-label", removeChipLabel(label, zh));
 }
 
 function writeChipLabel(chip: HTMLElement, label: string): void {
@@ -82,20 +86,76 @@ export function syncChipTruncation(root: ParentNode): void {
   }
 }
 
-export function createChipElement(chip: ComposerChip, document: Document = globalThis.document): HTMLSpanElement {
+/** Capability pills share one icon per capability so they read as switches, not files. */
+function capabilityIconName(kind: "browser" | "computer" | "integration"): Parameters<typeof iconSvg>[0] {
+  return kind === "browser" ? "globe" : kind === "computer" ? "monitor" : "plug";
+}
+
+export function createChipElement(chip: ComposerChip, document: Document, zh: boolean): HTMLSpanElement {
   const span = document.createElement("span");
-  span.className = `cm-chip cm-chip-${chip.kind}`;
+  span.className = `cm-chip cm-chip-${chip.kind}${chip.capability ? ` cm-chip-capability capability-${chip.capability.kind}` : ""}`;
   span.contentEditable = "false";
-  if (chip.kind === "github" || chip.kind === "git-commit" || chip.kind === "browser" || chip.kind === "session") {
+  if (chip.capability) span.dataset.capability = chip.capability.kind === "integration" ? `int:${chip.capability.name}` : chip.capability.kind;
+  if (chip.kind === "github" || chip.kind === "git-commit" || chip.kind === "browser" || chip.kind === "session" || chip.kind === "paste") {
     span.setAttribute("role", "button");
     span.tabIndex = 0;
     span.setAttribute("aria-label", chip.label);
   }
   span.dataset.chip = chipPayload(chip);
-  span.title = chip.path ?? chip.name ?? chip.label;
-  const icon = chip.kind === "mode" ? "" : iconSvg(chipIconName(chip.kind), "sm");
-  span.innerHTML = `${icon}<span class="cm-chip-label">${chipLabelHtml(chip.label)}</span>${removeButtonHtml(chip.label)}`;
+  if (chip.kind !== "secret") span.title = chip.path ?? chip.name ?? chip.label;
+  const icon = chip.kind === "mode" ? "" : iconSvg(chip.capability ? capabilityIconName(chip.capability.kind) : chipIconName(chip.kind), "sm");
+  span.innerHTML = `${icon}<span class="cm-chip-label">${chipLabelHtml(chip.label)}</span>${removeButtonHtml(chip.label, zh)}`;
   return span;
+}
+
+export function createLoadingChipElement(
+  kind: "image" | "video" | "file",
+  label: string,
+  document: Document,
+  zh: boolean,
+): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = `cm-chip cm-chip-${kind}`;
+  span.contentEditable = "false";
+  span.setAttribute("data-loading", "true");
+  span.title = label;
+  const cancelLabel = zh ? `取消导入 ${label}` : `Cancel ${label}`;
+  const icon = iconSvg(chipIconName(kind), "sm");
+  span.innerHTML = `${icon}<span class="cm-chip-label">${chipLabelHtml(label)}</span><span class="cm-chip-load-progress" aria-live="polite">0%</span><button type="button" class="cm-chip-x" tabindex="-1" aria-label="${escapeHtml(cancelLabel)}">${iconSvg("x", "sm")}</button>`;
+  return span;
+}
+
+export function updateLoadingChipProgress(chip: HTMLElement, percent: number): void {
+  const badge = chip.querySelector<HTMLElement>(".cm-chip-load-progress");
+  if (badge) badge.textContent = `${Math.max(0, Math.min(100, Math.round(percent)))}%`;
+}
+
+export function renumberAtomChips(editor: HTMLElement, zh: boolean): void {
+  let pasteIndex = 0;
+  for (const chip of editor.querySelectorAll<HTMLElement>(".cm-chip-paste")) {
+    if (chip.hasAttribute("data-loading")) continue;
+    const parsed = parseChipPayload(chip.dataset.chip ?? "");
+    if (!parsed || parsed.atom?.type !== "paste") continue;
+    pasteIndex += 1;
+    const atom = parsed.atom.n === pasteIndex ? parsed.atom : { ...parsed.atom, n: pasteIndex };
+    const label = `${zh ? "粘贴" : "Paste"}${pasteIndex}`;
+    chip.dataset.chip = chipPayload({ ...parsed, label, atom });
+    relabelChipElement(chip, label, zh);
+    chip.setAttribute("aria-label", label);
+    chip.title = label;
+  }
+  let videoIndex = 0;
+  for (const chip of editor.querySelectorAll<HTMLElement>(".cm-chip-video")) {
+    if (chip.hasAttribute("data-loading")) continue;
+    const parsed = parseChipPayload(chip.dataset.chip ?? "");
+    if (!parsed || parsed.atom?.type !== "video") continue;
+    videoIndex += 1;
+    const atom = parsed.atom.n === videoIndex ? parsed.atom : { ...parsed.atom, n: videoIndex };
+    const label = `${zh ? "视频" : "Video"}${videoIndex}`;
+    chip.dataset.chip = chipPayload({ ...parsed, label, atom });
+    relabelChipElement(chip, label, zh);
+    if (!parsed.path) chip.title = label;
+  }
 }
 
 export function displaySessionChip(element: HTMLElement, label: string, note: string, sessionId: string, zh: boolean): void {
@@ -137,6 +197,7 @@ export function readDoc(editor: HTMLElement, images: Map<string, PromptImage>): 
     }
     if (!isElement(node)) return;
     if (node.hasAttribute("data-composer-dictation")) return;
+    if (node.hasAttribute("data-loading")) return;
     if (node.classList.contains("cm-chip")) {
       const parsed = parseChipPayload(node.dataset.chip ?? "");
       if (!parsed) return;
@@ -159,7 +220,13 @@ export function readDoc(editor: HTMLElement, images: Map<string, PromptImage>): 
   return normalizeDoc({ nodes });
 }
 
-export function writeDoc(editor: HTMLElement, doc: ComposerDoc, images: Map<string, PromptImage>): void {
+/** Match the contenteditable separators when constructing a draft offscreen. */
+export function needsChipSpacer(node: ComposerNode, next: ComposerNode | undefined): boolean {
+  if (node.type !== "chip" || next?.type === "text") return false;
+  return needsEditingSpacer(node.chip);
+}
+
+export function writeDoc(editor: HTMLElement, doc: ComposerDoc, images: Map<string, PromptImage>, zh: boolean): void {
   const document = editor.ownerDocument!;
   editor.replaceChildren();
   for (const [index, node] of doc.nodes.entries()) {
@@ -172,11 +239,10 @@ export function writeDoc(editor: HTMLElement, doc: ComposerDoc, images: Map<stri
       continue;
     }
     if (node.chip.image) images.set(node.chip.id, node.chip.image);
-    editor.append(createChipElement(node.chip, document));
+    editor.append(createChipElement(node.chip, document, zh));
     // Existing text already carries its intended spacing. Add the editing
     // spacer only between/end capsules, never before the next text node.
-    const next = doc.nodes[index + 1];
-    if (next?.type !== "text" && node.chip.kind !== "mode" && node.chip.kind !== "github" && node.chip.kind !== "git-commit" && node.chip.kind !== "browser" && node.chip.kind !== "session") editor.append(document.createTextNode(" "));
+    if (needsChipSpacer(node, doc.nodes[index + 1])) editor.append(document.createTextNode(" "));
   }
 }
 
@@ -185,7 +251,7 @@ export function writeDoc(editor: HTMLElement, doc: ComposerDoc, images: Map<stri
  * would otherwise leave a label that disagrees with the `[图N]` marker that
  * `serializeDoc` emits from the attachment order.
  */
-export function renumberImageChips(editor: HTMLElement, zh = isZh()): void {
+export function renumberImageChips(editor: HTMLElement, zh: boolean): void {
   const chips = editor.querySelectorAll<HTMLElement>(".cm-chip-image");
   let index = 0;
   for (const chip of chips) {
@@ -245,7 +311,6 @@ export function placeCaretAfter(node: Node): void {
  */
 export function removeChipById(editor: HTMLElement, id: string): boolean {
   const document = editor.ownerDocument!;
-  const window = document.defaultView!;
   for (const chip of editor.querySelectorAll<HTMLElement>(".cm-chip")) {
     if (parseChipPayload(chip.dataset.chip ?? "")?.id !== id) continue;
     const spacer = chip.nextSibling;
@@ -336,7 +401,6 @@ export function insertNodesAtCaret(editor: HTMLElement, nodes: Node[]): void {
  */
 export function insertPlainText(editor: HTMLElement, text: string): void {
   const document = editor.ownerDocument!;
-  const window = document.defaultView!;
   const nodes: Node[] = [];
   const lines = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   lines.forEach((line, index) => {
@@ -355,7 +419,7 @@ export type MentionQuery = {
   end: number;
 };
 
-const MENTION_TOKEN = /(?:^|[\s([{<"'])([@^])([^\s]*)$/u;
+const MENTION_TOKEN = /(?:^|[\s([{<"'])([@^])("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s]*)$/u;
 
 function inChip(node: Node): boolean {
   const el = isElement(node) ? node : node.parentElement;
@@ -413,7 +477,6 @@ export function mentionAtCaret(editor: HTMLElement): MentionQuery | null {
  */
 export function findMentionToken(editor: HTMLElement, query: string, trigger: "@" | "^" = "@"): MentionQuery | null {
   const document = editor.ownerDocument!;
-  const window = document.defaultView!;
   const needle = `${trigger}${query}`;
   const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
   let found: MentionQuery | null = null;
@@ -433,6 +496,19 @@ export function findMentionToken(editor: HTMLElement, query: string, trigger: "@
   return found;
 }
 
+export function clearMention(mention: MentionQuery): void {
+  const document = mention.textNode.ownerDocument!;
+  const window = document.defaultView!;
+  mention.textNode.replaceData(mention.start, mention.end - mention.start, "");
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.setStart(mention.textNode, mention.start);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 export function replaceMention(mention: MentionQuery, chipEl: HTMLSpanElement): void {
   const document = mention.textNode.ownerDocument!;
   const window = document.defaultView!;
@@ -448,7 +524,7 @@ export function replaceMention(mention: MentionQuery, chipEl: HTMLSpanElement): 
   const selection = window.getSelection();
   if (!selection) return;
   const range = document.createRange();
-  range.setStart(spacer, after.length > 0 ? 1 : 1);
+  range.setStart(spacer, 1);
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
@@ -456,4 +532,38 @@ export function replaceMention(mention: MentionQuery, chipEl: HTMLSpanElement): 
 
 export function editorIsEmpty(editor: HTMLElement): boolean {
   return readDoc(editor, new Map()).nodes.every((node) => node.type === "text" && !node.value.replace(/\u00a0/g, " ").trim());
+}
+
+/** An inline command with its exact editable range. */
+export type LineSlash = { readonly name: string; readonly args: string; readonly hasSpace: boolean; readonly node: Text; readonly start: number; readonly end: number };
+
+function startsWord(node: Node): boolean {
+  for (let previous = node.previousSibling; previous; previous = previous.previousSibling) {
+    if (previous.nodeName === "BR") return true;
+    if (previous.nodeType === Node.TEXT_NODE && (previous as Text).data.length === 0) continue;
+    if (previous.nodeType === Node.TEXT_NODE) return /\s$/u.test((previous as Text).data);
+    return previous.nodeType === Node.ELEMENT_NODE && /^(DIV|P|LI)$/u.test(previous.nodeName);
+  }
+  const parent = node.parentNode;
+  return parent !== null && parent.nodeType === Node.ELEMENT_NODE && (/^(DIV|P|LI)$/u.test(parent.nodeName) || (parent as Element).getAttribute("contenteditable") === "true");
+}
+
+/** Whitespace delimits commands. A slash inside a path or URL stays literal. */
+export function lineSlashAtCaret(editor: HTMLElement): LineSlash | null {
+  const selection = editor.ownerDocument.defaultView?.getSelection();
+  if (!selection?.isCollapsed || selection.rangeCount === 0) return null;
+  const node = selection.anchorNode;
+  if (!node || node.nodeType !== Node.TEXT_NODE || !editor.contains(node) || inChip(node)) return null;
+  const text = node as Text;
+  const offset = selection.anchorOffset;
+  const before = text.data.slice(0, offset);
+  const after = text.data.slice(offset);
+  if (after && !after.startsWith("\n")) return null;
+  const lineStart = before.lastIndexOf("\n") + 1;
+  const line = before.slice(lineStart);
+  const match = /(?:^|\s)\/([A-Za-z][\w-]*|)(\s+(.*))?$/u.exec(line);
+  if (!match) return null;
+  const start = lineStart + match.index + (match[0].startsWith("/") ? 0 : 1);
+  if (start === 0 && !startsWord(text)) return null;
+  return { name: (match[1] ?? "").toLowerCase(), args: (match[3] ?? "").trim(), hasSpace: match[2] !== undefined, node: text, start, end: offset };
 }

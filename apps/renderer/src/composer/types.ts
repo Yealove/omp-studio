@@ -1,3 +1,4 @@
+import type { RichTextAtom, RichTextPart, SecretAtom } from "@omp-studio/studio-protocol";
 import type { GitHubReferenceSnapshot } from "./githubReference";
 import type { GitCommitReferenceSnapshot } from "./gitCommitReference";
 import type { BrowserReferenceSnapshot } from "./browserReference";
@@ -19,12 +20,18 @@ export type PromptImage = {
   readonly data: string;
 };
 
-export type ComposerChipKind = "file" | "dir" | "image" | "skill" | "agent" | "model" | "mode" | "github" | "git-commit" | "browser" | "session";
+export type ComposerChipKind = "secret" | "video" | "paste" | "file" | "dir" | "image" | "skill" | "agent" | "model" | "mode" | "github" | "git-commit" | "browser" | "session";
 
 export type ComposerChip = {
   readonly id: string;
   readonly reference?: GitHubReferenceSnapshot | GitCommitReferenceSnapshot | BrowserReferenceSnapshot;
   readonly sessionReference?: SessionReference;
+  /** Atom identity belongs to a session, not a global ordinal. */
+  readonly sessionRef?: { readonly sessionId: string; readonly ref?: number | string };
+  readonly secretAtom?: SecretAtom;
+  readonly atom?: RichTextAtom;
+  /** `@browser`, `@computer` or `@int:<name>`: sending enables the capability; it never opens a panel. */
+  readonly capability?: import("@omp-studio/studio-protocol").ComposerCapabilityActivation;
   readonly kind: ComposerChipKind;
   /** Short label shown in the capsule (stem may fade; extension stays). */
   readonly label: string;
@@ -46,12 +53,21 @@ export type ComposerDoc = {
 
 export type ComposerSnapshot = {
   readonly text: string;
+  readonly richText?: readonly RichTextPart[];
   readonly images: ReadonlyArray<PromptImage>;
   readonly doc: ComposerDoc;
 };
 
 export type MentionCandidate = {
-  readonly kind: "skill" | "agent" | "model" | "file" | "dir";
+  readonly category?: import("@omp-studio/studio-protocol").ComposerMentionCategory | "skills";
+  readonly insertText?: string;
+  readonly sessionReference?: SessionReference;
+  readonly atom?: RichTextAtom;
+  readonly capability?: import("@omp-studio/studio-protocol").ComposerCapabilityActivation;
+  readonly status?: string;
+  readonly namespaceShortcut?: boolean;
+  readonly appendSpace?: boolean;
+  readonly kind: "secret" | "skill" | "agent" | "model" | "file" | "dir" | "session";
   readonly id: string;
   readonly label: string;
   readonly detail?: string;

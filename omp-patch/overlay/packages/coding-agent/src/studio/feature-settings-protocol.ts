@@ -105,7 +105,6 @@ export const FEATURE_SETTING_KEYS = [
 	"eval.tools.enabled",
 	"mcp.shared",
 	"mcp.idleStopMinutes",
-	"bash.reapBackground",
 	"pty.notify",
 	"todo.backend",
 	"binja.installDir",

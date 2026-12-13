@@ -1,41 +1,40 @@
+import { useSecondaryOwner } from "./conversationWorkspace/secondaryOwner";
+import { useOwnerState } from "./conversationWorkspace/SessionSurface";
+import { secondaryRead } from "./conversationWorkspace/projectReads";
 import { ProviderLimitField, useProviderLimits, type ProviderLimitEdit } from "./models/config/ProviderLimitField";
 import { useProviderDiscovery } from "./models/config/useProviderDiscovery";
 import "./styles/models-roles.css";
 import { useListReorder } from "./models/useListReorder";
 import { AppSelect } from "./AppSelect";
 import { PageTabBar } from "./PageTabBar";
-import { ModelCompactionPane } from "./models/ModelCompactionPane";
-import { ModelPresetsPane } from "./models/ModelPresetsPane";
-import { SessionOptionsPane } from "./models/SessionOptionsPane";
-import { AccountStatusPane } from "./models/AccountStatusPane";
 import { isOpenCodeProvider, NativeModelAccessPane } from "./models/NativeModelAccessPane";
-import { ModelSystemTemplates, ModelSystemTemplateInspector } from "./models/ModelSystemTemplates";
 import { modelServiceAvailable, useModelAuth } from "./models/useModelAuth";
+import { ProviderDeprecation } from "./models/ProviderDeprecation";
+import { ImageBudgetField } from "./models/config/ImageBudgetField";
 import { ModelAvailabilityStrip } from "./models/ModelAvailabilityStrip";
-import { previewModelAvailability } from "./preview/modelServicesPreview";
 import { loadRuntimeModels } from "./models/runtimeModels";
-import { RuntimeCredentials } from "./models/RuntimeCredentials";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { ClientBootstrap, AvailableModelRecord, ModelCatalogEntry, ConfigWriteResult, ModelConfigReadModel, ModelDiscoveryResult, ModelFallbackRevertPolicy, ModelProviderRecord, ModelRoleRecord, ModelRoleStorage, StudioClient } from "@omp-studio/client-contract";
-import { modelAcceptsRole, isModelEnvConfigName } from "@omp-studio/client-contract";
+import { modelAcceptsRole, isModelEnvConfigName, providerDraftApi } from "@omp-studio/client-contract";
 import { Brand, hasBrand } from "./brands";
+import { ProviderIcon } from "./models/providerIcon/ProviderIcon";
+import { providerIconStore } from "./models/providerIcon/providerIconStore";
+import type { ProviderIconPref } from "./models/providerIcon/providerIconModel";
 import { Icon } from "./icons";
 import { useI18n } from "./i18n";
 import { ToastHost } from "./ToastHost";
 import { hostErrorMessage, waitReceipt } from "./hostError";
 import { pageDir, pagePhaseClass, useDeferredKey, useDeferredPresence, useOverlayPresence } from "./pageTransition";
-import { extractYamlMapEntry, mergeYamlMapEntry, parseStructured, readYamlMapEntryNode, StructuredEditor } from "./structured-editor";
+import { extractYamlMapEntry, mergeYamlMapEntry, parseStructured, readYamlMapEntryNode } from "./structured-editor/parse";
+import { lazyPanel } from "./DeferredPanel";
 import { usePreviewMode } from "./preview/PreviewContext";
-import { getModelAuthTypes, createPreviewModelConfig } from "./preview/modelConfigFixtures";
+import { getModelAuthTypes } from "./models/config/modelOptions";
 import { MODEL_PURPOSES, PROVIDER_STARTERS, PURPOSE_ICON, PURPOSE_KIND, apiTypesFor, baseUrlLacksVersion, defaultApiFor, effectiveModelApi, kindFor, modelProtocolIssue, modelPurpose, providerPurpose, providerRequestLines, purposeCounts, type ModelPurpose, type ProviderStarter } from "./models/config/modelPurpose";
 import { PurposeChip, PurposeSeg, usePurposeLabel } from "./models/config/PurposeControls";
 import { motionReduced } from "./motion";
 import { draftProviderYamlNode, nestedProviderYamlNode, serializeModelsYmlNode } from "./models/providerYaml";
-import { SubagentsPanel } from "./SubagentsPanel";
-import { WebSearchPanel } from "./models/WebSearchPanel";
-import { createPreviewAgentDefinitions } from "./preview/subagentsPreview";
 import { takeModelConfigIntent as takeIntent, type McTab } from "./pageIntents";
 import { setModelConfigDirty } from "./models/modelConfigState";
 import { ROLE_ICONS, ROLE_TINTS, groupModelsByProvider, fmtK } from "./models/modelPresentation";
@@ -44,11 +43,10 @@ import { mergeProviderOrder, permuteVisible, readProviderOrder, sameOrder, sortP
 import { applyRoleSelector, assignedRoleIds, blankCustomForm, blankDraft, blankOverrideForm, draftFromPreset, draftFromProvider, draftsEqual, editorTestSecret, previewProviderFromDraft, providerUpsertFromDraft, readModelRoles, roleAssignDiff, roleAssignModCount, rolePrimaryUpdates, roleSelector, roleThinkingUi, rolesEqual, sameStringList, withPreviewLogin, withRoleModel, withRolePrimaryUpdates } from "./models/config/drafts";
 import { SOURCE_GROUP, STATUS_META, formatPresetDesc, formatPresetGroup, formatPresetName, formatProviderStatusDetail, formatRoleDesc } from "./models/config/presentation";
 import { runProbe, runTest, runWrite } from "./models/config/commands";
-import { AuthTypeSelect, BrandMark, DiscoveryResultBlock, ModelCaps, ProviderTestRow, useDiscardConfirm } from "./models/config/ProviderControls";
+import { AuthTypeSelect, DiscoveryResultBlock, ModelCaps, ProviderTestRow, useDiscardConfirm } from "./models/config/ProviderControls";
 import { FetchedModelsPanel } from "./models/config/FetchedModelsPanel";
 import { RoleAssignControl, RoleModelPicker, RoleThinkingSeg } from "./models/config/RoleControls";
-import { ModelParametersDialog } from "./models/config/ModelParametersDialog";
-import { FeatureSettingsPane } from "./settings/FeatureSettingsPane";
+import { ProviderEngineFields, ProviderEngineStatus, RuntimeProviderIcon } from "./models/config/ProviderEngineFields";
 
 export { MC_INTENT_KEY, setModelConfigIntent, type McTab } from "./pageIntents";
 
@@ -67,18 +65,28 @@ const TAB_BUTTON_ID: Record<McTab, string> = {
 };
 const mcTabRank = (tab: McTab): number => Object.keys(TAB_BUTTON_ID).indexOf(tab);
 
-export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailable = false, capabilities }: { capabilities?: ClientBootstrap["capabilityManifest"] | undefined; client: StudioClient; sessionId?: string | undefined; workspaceId?: string | undefined; runtimeAvailable?: boolean }) {
-  const { resolvedLanguage } = useI18n();
+type ModelPageProps = { capabilities?: ClientBootstrap["capabilityManifest"] | undefined; client: StudioClient; sessionId?: string | undefined; workspaceId?: string | undefined; runtimeAvailable?: boolean };
+
+type Demo = typeof import("./preview/modelPage");
+const PreviewModels = lazyPanel(async () => {
+  const demo = await import("./preview/modelPage");
+  return { default: (props: ModelPageProps) => <ModelContent {...props} demo={demo} /> };
+});
+
+export function ModelConfigPage(props: ModelPageProps) {
+  const { preview } = usePreviewMode();
+  return preview ? <PreviewModels {...props} /> : <ModelContent {...props} />;
+}
+
+function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false, capabilities, demo }: ModelPageProps & { demo?: Demo }) {
+  const { resolvedLanguage, t } = useI18n();
   const zh = resolvedLanguage === "zh";
-  const [, updatePricingClock] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => updatePricingClock(tick => tick + 1), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const { t } = useI18n();
   const { preview, marks } = usePreviewMode();
+  const [openFrontier, setOpenFrontier] = useState(false);
   const [tab, setTab] = useState<McTab>("providers");
   const { shown: shownTab, phase: tabPhase, dir: tabDir } = useDeferredKey(tab, mcTabRank);
+  const [visited, setVisited] = useState<ReadonlySet<McTab>>(() => new Set([shownTab]));
+  if (!visited.has(shownTab)) setVisited(new Set([...visited, shownTab]));
   /* First paint must not play tabpanel page-in: it stacks on the shell/page-body
      translateY and Chromium flashes native placeholder glyphs at the wrong size.
      Arm only after a real tab change, same idea as useDeferredPresence `live`.
@@ -93,9 +101,29 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   const modelContext = useMemo(() => ({ client, sessionId, available: runtimeAvailable, capabilities }), [client, sessionId, runtimeAvailable, capabilities]);
   const nativeAuth = useModelAuth(modelContext, preview, shownTab === "providers" || shownTab === "accounts" || shownTab === "roles");
   const [nativeProvider, setNativeProvider] = useState("");
-  const [runtimeModels, setRuntimeModels] = useState<AvailableModelRecord[]>([]);
-  const nativeLoad = useRef(0);
-  const [data, setData] = useState<ModelConfigReadModel | null>(preview ? createPreviewModelConfig(zh) : null);
+
+  const modelRead = useMemo(() => secondaryRead(client, "models.get", { workspaceId, sessionId, locale: resolvedLanguage, key: runtimeAvailable }, {}),
+    [client, workspaceId, sessionId, preview ? undefined : resolvedLanguage, runtimeAvailable]);
+  const owner = useSecondaryOwner(client, workspaceId, sessionId, preview);
+  const [runtimeModels, setRuntimeModels] = useOwnerState<AvailableModelRecord[]>(owner, []);
+  const [data, setData] = useOwnerState<ModelConfigReadModel | null>(owner, () => preview ? demo!.createPreviewModelConfig(zh) : modelRead.peek() ?? null);
+  const [, updatePricingClock] = useState(0);
+  const timedPricing = useMemo(() => data?.providers.some(provider => provider.models.some(model => model.pricing?.timeBased))
+    || data?.availableModels.some(model => model.pricing?.timeBased), [data]);
+  useEffect(() => {
+    if (!timedPricing) return;
+    let timer: number | undefined;
+    const sync = () => {
+      window.clearInterval(timer);
+      if (!document.hidden) timer = window.setInterval(() => updatePricingClock(tick => tick + 1), 60_000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [timedPricing]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -115,11 +143,15 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   const [editorState, setEditor] = useState<Draft | null>(null);
   const [showKey, setShowKey] = useState(false);
   const { shown: editor, phase: editorPhase, live: editorLive, dir: editorDir } = useDeferredPresence(editorState);
+  const [budgetDraft, setBudgetDraft] = useState<string | null>(null);
   const [modelsYmlDraft, setModelsYmlDraft] = useState<string | null>(null);
   const [configYmlDraft, setConfigYmlDraft] = useState<string | null>(null);
   const [providerBaseline, setProviderBaseline] = useState<Draft | null>(null);
   const [roleBaseline, setRoleBaseline] = useState<ModelRoleRecord | null>(null);
   const [editExisting, setEditExisting] = useState(false);
+  /** A new provider's icon choice waits for the first save, since its id can still change. */
+  const [pendingIcon, setPendingIcon] = useState<ProviderIconPref | null>(null);
+  const iconStore = providerIconStore(preview);
   const [presetOpen, setPresetOpen] = useState(false);
   const [presetQuery, setPresetQuery] = useState("");
   const [presetSel, setPresetSel] = useState<string | null>(null);
@@ -134,7 +166,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   const [accountPoolsDirty, setAccountPoolsDirty] = useState(false);
   const [systemTemplatesDirty, setSystemTemplatesDirty] = useState(false);
   const [webSearchDirty, setWebSearchDirty] = useState(false);
-  const [agentCount, setAgentCount] = useState(preview ? createPreviewAgentDefinitions(undefined, zh).agents.length : 0);
+  const [agentCount, setAgentCount] = useState(preview ? demo!.createPreviewAgentDefinitions(undefined, zh).agents.length : 0);
   const [testResult, setTestResult] = useState<TestResultView | null>(null);
   const [testing, setTesting] = useState<Set<string>>(() => new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -190,26 +222,36 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   const refresh = useCallback(async () => {
     const generation = ++refreshEpoch.current;
     if (preview) {
-      setData(createPreviewModelConfig(zhRef.current));
-      setAgentCount(createPreviewAgentDefinitions(undefined, zhRef.current).agents.length);
+      const fixture = demo!.createPreviewModelConfig(zhRef.current);
+      providerIconStore(true).remember(fixture.providers);
+      setData(fixture);
+      setAgentCount(demo!.createPreviewAgentDefinitions(undefined, zhRef.current).agents.length);
       setLoadError(null);
       return;
     }
     try {
-      const [next, defs] = await Promise.all([
-        client.query("models.get", {}),
-        client.query("agents.definitions.get", {}).catch(() => null),
-      ]);
+      void client.query("agents.definitions.get", {}).then(defs => {
+        if (generation === refreshEpoch.current) setAgentCount(defs.agents.length);
+      }).catch(() => { /* The badge is optional. */ });
+      const next = await modelRead.refresh();
       if (generation !== refreshEpoch.current) return;
+      providerIconStore(false).remember(next.providers);
       setData(next);
       setLoadError(next.unavailableReason ?? null);
-      setAgentCount(defs?.agents.length ?? 0);
+      // A stale display entry must not start a second legacy pagination loop.
+      if (runtimeAvailable && next.availability?.status === "unverified") {
+        const current = () => generation === refreshEpoch.current;
+        void loadRuntimeModels(client, current).then(rows => {
+          if (current()) setRuntimeModels(rows);
+        }).catch(() => { if (current()) setRuntimeModels([]); });
+      } else {
+        setRuntimeModels(rows => rows.length ? [] : rows);
+      }
     } catch (error) {
       if (generation !== refreshEpoch.current) return;
       setLoadError(hostErrorMessage(error, "models.get failed"));
-      setData(null);
     }
-  }, [client, preview, workspaceId]);
+  }, [client, preview, modelRead, demo, runtimeAvailable, owner]);
 
   // Cold-start ordering: models.get can run before the selected session or
   // the Runtime snapshot exist; the Host then answers with the honest
@@ -223,62 +265,23 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
       refreshEpoch.current += 1;
     };
   }, [refresh, sessionId, runtimeAvailable]);
+
+  useEffect(() => {
+    if (!editorState) setPendingIcon(null);
+  }, [editorState]);
+
   useEffect(() => () => {
     testEpochRef.current += 1;
   }, []);
-  useEffect(() => {
-    const generation = ++nativeLoad.current;
-    setRuntimeModels([]);
-    if (preview || (tab !== "roles" && tab !== "websearch" && tab !== "providers") || !runtimeAvailable) return;
-    void loadRuntimeModels(client, () => generation === nativeLoad.current)
-      .then(rows => { if (generation === nativeLoad.current) setRuntimeModels(rows); })
-      .catch(() => { /* Disk configuration remains usable when Runtime is unavailable. */ });
-    return () => { nativeLoad.current++; };
-  }, [client, preview, tab, data, runtimeAvailable, sessionId]);
-
-
-  const previewRef = useRef(preview);
   const previewMutatedRef = useRef(false);
   const previewZhRef = useRef(zh);
   useEffect(() => {
-    if (previewRef.current === preview) return;
-    previewRef.current = preview;
-    previewMutatedRef.current = false;
-    previewZhRef.current = zh;
-    testEpochRef.current += 1;
-    testSeqRef.current.clear();
-    probeSeqRef.current.clear();
-    setTesting(new Set());
-    setProbing(new Set());
-    setTestResult(null);
-    setWebSearchDirty(false);
-    setEditor(null);
-    setRoleDraft(null);
-    setRoleId(null);
-    setModelsYmlDraft(null);
-    setConfigYmlDraft(null);
-    setModelEdit(null);
-    setProviderBaseline(null);
-    setRoleBaseline(null);
-    setProbeResult(null);
-    setFetchDetail(null);
-    setCandidates(null);
-    setFallbackDraft(null);
-    setRevertPolicyDraft(null);
-    setCreateRoleOpen(false);
-    setOrderEdit(false);
-  }, [preview, zh]);
-
-  useEffect(() => {
-    if (!preview) {
-      previewZhRef.current = zh;
-      return;
-    }
+    if (!preview) return;
     if (previewZhRef.current === zh) return;
-    const prevLocalized = createPreviewModelConfig(previewZhRef.current);
+    const prevLocalized = demo!.createPreviewModelConfig(previewZhRef.current);
     previewZhRef.current = zh;
-    const localized = createPreviewModelConfig(zh);
-    setAgentCount(createPreviewAgentDefinitions(undefined, zh).agents.length);
+    const localized = demo!.createPreviewModelConfig(zh);
+    setAgentCount(demo!.createPreviewAgentDefinitions(undefined, zh).agents.length);
     setData((current) => {
       if (!current || !previewMutatedRef.current) return localized;
       const prevProviderById = new Map(prevLocalized.providers.map((item) => [item.id, item]));
@@ -383,7 +386,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     if (intent.tab === "subagents" || intent.agent) setTab("subagents");
     if (intent.tab === "websearch") setTab("websearch");
     if (intent.tab === "presets" || intent.tab === "accounts") setTab(intent.tab);
-    if (intent.edit) {
+    if (intent.frontier) setOpenFrontier(true);
+    if (intent.edit || intent.frontier) {
       setTab("providers");
     }
     if (intent.assign) setAssignSel(intent.assign);
@@ -411,7 +415,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     }
     return role;
   }), [data, runtimeModels]);
-  const [webSearchReadyCount, setWebSearchReadyCount] = useState(0);
+  const [credentialCount, setWebSearchReadyCount] = useState<number>();
+  const webSearchReadyCount = credentialCount ?? data?.webSearch.providers.filter(provider => provider.credentialFree || provider.hasCredential).length ?? 0;
   const presets = data?.presets ?? [];
   const modelEditListProvider = modelEditView?.providerId
     ? providers.find((item) => item.id === modelEditView.providerId)
@@ -534,7 +539,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
       || (revertPolicyDraft !== null && revertPolicyDraft !== (data?.fallbackRevertPolicy ?? "cooldown-expiry"))
     ),
   );
-  const ymlCardsDirty = providerFormDirty || roleFormDirty || modelsYmlEdited || configYmlEdited || fallbackDirty;
+  const ymlCardsDirty = budgetDraft !== null || providerFormDirty || roleFormDirty || modelsYmlEdited || configYmlEdited || fallbackDirty;
 
   useEffect(() => {
     setModelConfigDirty(ymlCardsDirty || providerLimitDirty || accountPoolsDirty || systemTemplatesDirty || webSearchDirty);
@@ -545,12 +550,45 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
 
   const mutateLocal = (recipe: (current: ModelConfigReadModel) => ModelConfigReadModel) => {
     if (preview) previewMutatedRef.current = true;
-    setData((current) => recipe(current ?? createPreviewModelConfig(zh)));
+    setData(current => current ? recipe(current) : current);
   };
 
   const mergeContentHash = (hash: string | undefined) => {
     if (!hash) return;
     mutateLocal((current) => ({ ...current, contentHash: hash }));
+  };
+
+  const saveImageBudget = async (value: number | "off" | null) => {
+    if (!data) return;
+    if (preview) {
+      mutateLocal(current => {
+        const { fallbackImageCountBudget: _, ...rest } = current;
+        const parsed = parseStructured("yaml", current.generatedModelsYml);
+        const yaml = { ...(parsed.ok ? parsed.value as Record<string, unknown> : {}) };
+        if (value === null) delete yaml.fallbackImageCountBudget;
+        else yaml.fallbackImageCountBudget = value;
+        return { ...rest, ...(value === null ? {} : { fallbackImageCountBudget: value }), generatedModelsYml: serializeModelsYmlNode(yaml) };
+      });
+      setBudgetDraft(null);
+      if (marks) toast(t("modelConfig.demoYamlUpdated"));
+      return;
+    }
+    const epoch = refreshEpoch.current;
+    setBusy(true);
+    try {
+      const result = await runWrite(client, "models.yml.write", {
+        fallbackImageCountBudget: value,
+        ...(data.contentHash ? { expectedHash: data.contentHash } : {}),
+      });
+      if (epoch !== refreshEpoch.current) return;
+      setBudgetDraft(null);
+      toast(result.message ?? t("modelConfig.modelsYmlWritten"));
+      await refresh();
+    } catch (error) {
+      if (epoch === refreshEpoch.current) toast(hostErrorMessage(error, t("modelConfig.saveFailed")));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const persistModelsYml = async (text: string, overlayForm: boolean, close: boolean): Promise<boolean> => {
@@ -584,6 +622,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
         return next;
       });
       if (overlayForm && draft) setProviderBaseline(draft);
+      if (!editExisting && overlayForm && draft && pendingIcon) iconStore.setPref(draft.id.trim(), pendingIcon);
       setModelsYmlDraft(null);
       if (close) setEditor(null);
       if (marks) toast(t("modelConfig.demoYamlUpdated"));
@@ -598,6 +637,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
         ...(overlay ? { overlay } : {}),
       });
       toast(result.message ?? t("modelConfig.modelsYmlWritten"));
+      if (!editExisting && overlayForm && draft && pendingIcon) iconStore.setPref(draft.id.trim(), pendingIcon);
       setModelsYmlDraft(null);
       if (overlayForm && draft) setProviderBaseline(draft);
       mergeContentHash(result.contentHash);
@@ -735,6 +775,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     }
     if (preview) {
       const record = previewProviderFromDraft(editorState);
+      if (!editExisting && pendingIcon) iconStore.setPref(record.id, pendingIcon);
       mutateLocal((current) => {
         const saved = withPreviewLogin(record, current);
         let next: ModelConfigReadModel = {
@@ -757,6 +798,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
         "models.provider.upsert",
         providerUpsertFromDraft(editorState, data?.contentHash),
       );
+      if (!editExisting && pendingIcon) iconStore.setPref(editorState.id.trim(), pendingIcon);
 
       await applyRolePrimaryUpdates(roleUpdates, { announce: false, refreshAfter: false });
       setRoleAssignDraft({});
@@ -1123,7 +1165,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     try {
       const result = await runProbe(client, {
         providerId,
-        ...(editorState ? { api: editorState.api, transport: editorState.transport || "direct" } : {}),
+        ...(editorState ? { api: providerDraftApi(editorState), transport: editorState.transport || "direct" } : {}),
         ...(endpointUrl !== undefined ? { endpointUrl } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(envName ? { envName } : {}),
@@ -1162,6 +1204,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
       const result = await waitReceipt<import("@omp-studio/client-contract").ModelCatalogRefreshResult>(client, handle.requestId);
       setData(current => current ? { ...current, catalog: result.catalog } : current);
       toast(result.message);
+      if ((result.backfilledModels ?? 0) > 0) void refresh();
     } catch (error) { toast(hostErrorMessage(error, t("modelConfig.toastRefreshFailed"))); }
     finally { setCatalogUpdating(false); }
   };
@@ -1413,6 +1456,18 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     for (const model of runtimeModels) if (!providers.some(provider => provider.id === model.provider && !provider.enabled)) merged.set(model.selector, { ...merged.get(model.selector), ...model });
     return [...merged.values()];
   }, [data, providers, runtimeModels, preview]);
+  const roleGroups = useMemo(() => {
+    const groups = new Map<string, ReturnType<typeof groupModelsByProvider>>();
+    return (role: string) => {
+      if (!groups.has(role)) groups.set(role, groupModelsByProvider(usable.filter(model => modelAcceptsRole(role, model)), orderedProviders));
+      return groups.get(role)!;
+    };
+  }, [usable, orderedProviders]);
+  const fallbackGroups = useMemo(() => {
+    if (!roleDraft) return [];
+    const chain = fallbackDraft ?? data?.fallbackChains[roleDraft.id] ?? data?.fallbackChains[roleDraft.primary] ?? [];
+    return groupModelsByProvider(usable.filter(model => modelAcceptsRole(roleDraft.id, model) && model.selector !== roleDraft.primary && !chain.includes(model.selector)), orderedProviders);
+  }, [usable, orderedProviders, roleDraft, fallbackDraft, data]);
   const availableBySelector = useMemo(() => {
     const map = new Map<string, AvailableModelRecord>();
     for (const model of data?.availableModels ?? []) map.set(model.selector, model);
@@ -1459,20 +1514,15 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
     return map;
   }, [data, providers, runtimeModels]);
 
-  const refreshRoleModels = async () => {
-    const current = ++nativeLoad.current;
-    const models = await loadRuntimeModels(client, () => current === nativeLoad.current);
-    if (current === nativeLoad.current) setRuntimeModels(models);
-  };
-
   const catalogStatus = preview && marks ? t("modelAdaptation.demo") : data?.catalog?.version ?? t("modelAdaptation.catalogUnknown");
 
   /* Provider editor. A provider is an endpoint (address, credentials and an
      optional chat protocol); purpose and protocol belong to each model. */
-  const editorPurposes = editor ? purposeCounts(editor.models, editor.api) : [];
+  const editorApi = editor ? providerDraftApi(editor) : "";
+  const editorPurposes = editor ? purposeCounts(editor.models, editorApi) : [];
   // A new model starts as the purpose the user started from, else as the
   // provider's most common one.
-  const addPurpose: ModelPurpose = editorStart ?? [...editorPurposes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? (editor?.api ? "chat" : "image");
+  const addPurpose: ModelPurpose = editorStart ?? [...editorPurposes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? (editorApi ? "chat" : "image");
   const starterOf = (purpose: ModelPurpose | null) => PROVIDER_STARTERS.find((item) => item.purpose === purpose);
   const pickStarter = (starter: ProviderStarter) => {
     if (!editorState) return;
@@ -1501,11 +1551,11 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   // because one bad provider fails the whole models.yml.
   const editorIssues: string[] = [];
   if (editor) {
-    if (!editor.api && editor.discoveryType) editorIssues.push(t("modelConfig.purposeUi.issueDiscovery"));
+    if (!editorApi && editor.discoveryType) editorIssues.push(t("modelConfig.purposeUi.issueDiscovery"));
     for (const model of editor.models) {
-      const issue = modelProtocolIssue(model, editor.api);
+      const issue = modelProtocolIssue(model, editorApi);
       if (issue === "missing") editorIssues.push(t("modelConfig.purposeUi.issueMissing", { id: model.id || t("modelConfig.newModel") }));
-      else if (issue === "mismatch") editorIssues.push(t("modelConfig.purposeUi.issueMismatch", { id: model.id, api: effectiveModelApi(model, editor.api) ?? "" }));
+      else if (issue === "mismatch") editorIssues.push(t("modelConfig.purposeUi.issueMismatch", { id: model.id, api: effectiveModelApi(model, editorApi) ?? "" }));
     }
   }
   const editorSteps = editor ? [
@@ -1517,23 +1567,23 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   const scrollToStep = (id: string) => {
     document.getElementById(id)?.scrollIntoView({ behavior: motionReduced() ? "auto" : "smooth", block: "start" });
   };
-  const editorRequestLines = editor ? providerRequestLines(editor.endpointUrl, editor.api, editor.models) : [];
-  const editorNeedsVersion = editor ? [editor.api, ...editor.models.map((model) => effectiveModelApi(model, editor.api) ?? "")].some((api) => baseUrlLacksVersion(editor.endpointUrl, api)) : false;
+  const editorRequestLines = editor ? providerRequestLines(editor.endpointUrl, editorApi, editor.models) : [];
+  const editorNeedsVersion = editor ? [editorApi, ...editor.models.map((model) => effectiveModelApi(model, editorApi) ?? "")].some((api) => baseUrlLacksVersion(editor.endpointUrl, api)) : false;
   const addModelDraft = (purpose: ModelPurpose = addPurpose) => {
     const draft = blankCustomForm();
     // Chat follows the provider's protocol when it has one; any other purpose
     // gets its own runner protocol, which implies the purpose without `kind:`.
-    const api = purpose === "chat" ? (editor?.api ? "inherit" : defaultApiFor("chat")) : defaultApiFor(purpose);
-    return { ...draft, api, kind: kindFor(purpose, api === "inherit" ? editor?.api : api) };
+    const api = purpose === "chat" ? (editorApi ? "inherit" : defaultApiFor("chat")) : defaultApiFor(purpose);
+    return { ...draft, api, kind: kindFor(purpose, api === "inherit" ? editorApi : api) };
   };
   /** Purpose, protocol and address tags for one model row, plus what OMP would reject. */
   const modelTags = (model: ModelCatalogEntry) => {
-    const api = effectiveModelApi(model, editor?.api);
-    const issue = modelProtocolIssue(model, editor?.api);
+    const api = effectiveModelApi(model, editorApi);
+    const issue = modelProtocolIssue(model, editorApi);
     return (
       <>
-        <PurposeChip purpose={modelPurpose(model, editor?.api)} />
-        {api && api !== editor?.api ? <span className="mc-proto-tag mono" data-tip={t("modelConfig.purposeUi.ownProtocolTip")}>{api}</span> : null}
+        <PurposeChip purpose={modelPurpose(model, editorApi)} />
+        {api && api !== editorApi ? <span className="mc-proto-tag mono" data-tip={t("modelConfig.purposeUi.ownProtocolTip")}>{api}</span> : null}
         {model.baseUrl ? <span className="mc-proto-tag is-addr" data-tip={model.baseUrl}><Icon name="globe" extra="sm" />{t("modelConfig.purposeUi.ownAddress")}</span> : null}
         {issue ? <span className="mc-proto-tag is-issue" role="note"><Icon name="alert" extra="sm" />{issue === "missing" ? t("modelConfig.purposeUi.tagMissing") : t("modelConfig.purposeUi.tagMismatch")}</span> : null}
       </>
@@ -1541,7 +1591,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
   };
   /** Models in purpose order, with a heading per purpose once there is more than one. */
   const groupedModels = (models: readonly ModelCatalogEntry[], render: (model: ModelCatalogEntry) => ReactNode) => {
-    const groups = MODEL_PURPOSES.map((purpose) => [purpose, models.filter((model) => modelPurpose(model, editor?.api) === purpose)] as const).filter(([, rows]) => rows.length > 0);
+    const groups = MODEL_PURPOSES.map((purpose) => [purpose, models.filter((model) => modelPurpose(model, editorApi) === purpose)] as const).filter(([, rows]) => rows.length > 0);
     if (groups.length < 2) return models.map(render);
     return groups.map(([purpose, rows]) => (
       <div className="mc-model-group" key={purpose} data-purpose={purpose}>
@@ -1593,22 +1643,25 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
       {!preview && loadError ? <div className="role-issue-banner mc-page-banner"><Icon name="alert" extra="sm" /><div><div className="rib-title">{t("modelConfig.loadErrorTitle")}</div><div className="rib-text">{loadError}</div></div></div> : null}
 
       <div id="mcPanels" tabIndex={-1}>
-        <section id="mcPanelPresets" role="tabpanel" aria-labelledby="mcTabPresets" hidden={shownTab !== "presets"} {...tabPanelMotion("presets")}>
+        {visited.has("presets") && (<section id="mcPanelPresets" role="tabpanel" aria-labelledby="mcTabPresets" hidden={shownTab !== "presets"} {...tabPanelMotion("presets")}>
           <ModelPresetsPane client={client} sessionId={sessionId} available={runtimeAvailable} capabilities={capabilities} visible={shownTab === "presets"} />
-        </section>
-        <section id="mcPanelAccounts" role="tabpanel" aria-labelledby="mcTabAccounts" hidden={shownTab !== "accounts"} {...tabPanelMotion("accounts")}>
+        </section>)}
+        {visited.has("accounts") && (<section id="mcPanelAccounts" role="tabpanel" aria-labelledby="mcTabAccounts" hidden={shownTab !== "accounts"} {...tabPanelMotion("accounts")}>
           <AccountStatusPane sessionId={sessionId} standalone visible={shownTab === "accounts"} client={client} available={runtimeAvailable} capabilities={capabilities} />
           <SessionOptionsPane client={client} sessionId={sessionId} available={runtimeAvailable} capabilities={capabilities} visible={shownTab === "accounts"} />
           <NativeModelAccessPane context={modelContext} auth={nativeAuth} visible={shownTab === "accounts"} accounts selected={nativeProvider} onSelect={setNativeProvider} onChanged={() => { void refresh(); }} />
-        </section>
-        <section id="mcPanelProviders" role="tabpanel" aria-labelledby="mcTabProviders" hidden={shownTab !== "providers"} {...tabPanelMotion("providers")}>
+        </section>)}
+        {visited.has("providers") && (<section id="mcPanelProviders" role="tabpanel" aria-labelledby="mcTabProviders" hidden={shownTab !== "providers"} {...tabPanelMotion("providers")}>
           <div className={editorLive ? `mc-view ${pagePhaseClass(editorPhase)}` : "mc-view"} data-page-dir={pageDir(editorDir)}>
           {editor ? (
             <>
             <form className="mp-editor" onSubmit={(event) => void saveProvider(event)}>
               <div className="mp-hero" data-purpose={addPurpose}>
                 <button type="button" className="icon-btn" aria-label={t("common.back")} onClick={closeProviderEditor}><Icon name="arrow-l" /></button>
-                <span className="mp-hero-mark" aria-hidden="true">{hasBrand(editor.id) ? <Brand id={editor.id} extra="lg" /> : <Icon name={PURPOSE_ICON[addPurpose]} extra="lg" />}</span>
+                {editor.id.trim() || editor.name.trim()
+                  ? <ProviderIcon variant="hero" id={editor.id.trim()} name={editor.name} website={editor.website} endpointUrl={editor.endpointUrl} pref={editExisting ? undefined : pendingIcon}
+                      fallback={editor.icon.trim() ? <RuntimeProviderIcon id={editor.id.trim()} icon={editor.icon} client={client} preview={preview} variant="hero" /> : undefined} />
+                  : <span className="mp-hero-mark" aria-hidden="true"><Icon name={PURPOSE_ICON[addPurpose]} extra="lg" /></span>}
                 <div className="mp-hero-title">
                   <b>{editExisting ? t("modelConfig.editProviderNamed", { name: editor.name }) : t("modelConfig.newProvider")}</b>
                   <span className="mp-hero-chips">
@@ -1717,6 +1770,15 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                   </div>
                   <div className="field"><label htmlFor="f-site">{t("modelConfig.websiteLabel")}</label><input className="input mono" id="f-site" value={editor.website} onChange={(event) => setEditor({ ...editor, website: event.target.value })} /></div>
                   <div className="field"><label htmlFor="f-note">{t("modelConfig.notesLabel")}</label><input className="input" id="f-note" value={editor.note} onChange={(event) => setEditor({ ...editor, note: event.target.value })} /></div>
+                  <div className="field prov-icon-field">
+                    <label>{t("modelConfig.providerIcon.label")}</label>
+                    <ProviderIconEditor
+                      subject={{ id: editor.id.trim(), name: editor.name, website: editor.website, endpointUrl: editor.endpointUrl }}
+                      value={pendingIcon ?? undefined} storedId={editExisting ? editor.id : undefined}
+                      onChange={(next) => editExisting ? iconStore.setPref(editor.id, next) : setPendingIcon(next)}
+                      fallback={editor.icon.trim() ? <RuntimeProviderIcon id={editor.id.trim()} icon={editor.icon} client={client} preview={preview} variant="hero" /> : undefined}
+                    />
+                  </div>
                   {editExisting && <ProviderLimitField ref={limitEdit} key={`${workspaceId}/${sessionId}/${editor.id}/${preview}`} providerId={editor.id} limits={providerLimits} onDirtyChange={setProviderLimitDirty} />}
                 </div>
 
@@ -1856,8 +1918,18 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                     <option value="">{t("modelConfig.purposeUi.noChatProtocol")}</option>
                     {apiTypesFor("chat", editor.api || undefined).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                   </AppSelect>
-                  <span className="desc">{editor.api ? t("modelConfig.purposeUi.chatProtocolDesc") : t("modelConfig.purposeUi.noChatProtocolDesc")}</span>
+                  <span className="desc">{editor.api ? t("modelConfig.purposeUi.chatProtocolDesc")
+                    : editor.type ? (zh ? "由服务引擎默认使用 OpenAI Chat Completions。" : "This engine defaults to OpenAI Chat Completions.")
+                    : t("modelConfig.purposeUi.noChatProtocolDesc")}</span>
                 </div>
+                <ProviderEngineFields
+                  client={client} preview={preview} id={editor.id} type={editor.type} icon={editor.icon}
+                  engine={providerBaseline?.id === editor.id && providerBaseline.endpointUrl === editor.endpointUrl &&
+                    providerBaseline.discoveryType === editor.discoveryType && providerBaseline.type === editor.type
+                    ? providers.find(item => item.id === editor.id)?.engine : undefined}
+                  onType={type => setEditor({ ...editor, type })}
+                  onIcon={icon => setEditor({ ...editor, icon })}
+                />
                 {editorRequestLines.length ? (
                   <div className="mp-req-preview" aria-live="polite">
                     <span className="mp-req-label">{t("modelConfig.purposeUi.requestPreview")}</span>
@@ -1884,7 +1956,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                     <button type="button" role="tab" aria-selected={modelsTab === "custom"} className={modelsTab === "custom" ? "active" : undefined} onClick={() => setModelsTab("custom")}>Custom Models</button>
                   </div>
                   {(() => {
-                    const missing = !editor.id.trim() ? t("modelConfig.fillProviderIdFirst") : !editor.endpointUrl.trim() ? t("modelConfig.fillBaseUrlFirst") : !editor.api ? t("modelConfig.purposeUi.fetchNeedsChat") : "";
+                    const missing = !editor.id.trim() ? t("modelConfig.fillProviderIdFirst") : !editor.endpointUrl.trim() ? t("modelConfig.fillBaseUrlFirst") : !editorApi ? t("modelConfig.purposeUi.fetchNeedsChat") : "";
                     return (
                       <span className="mc-fetch-group">
                         {missing ? <span className="mc-fetch-reason" role="note"><Icon name="info" extra="sm" />{t("modelConfig.purposeUi.fetchBlocked", { reason: missing })}</span> : null}
@@ -1939,7 +2011,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                           <RoleAssignControl
                             selector={sel}
                             open={assignPopSel === sel}
-                            roles={rolesForModel(model, editor.api, sel)}
+                            roles={rolesForModel(model, editorApi, sel)}
                             modCount={roleAssignModCount(roleAssignDraft[sel], roles, sel)}
                             showSave={false}
                             {...(roleAssignDraft[sel] ? { initialPicked: roleAssignDraft[sel] } : {})}
@@ -1985,7 +2057,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                     {editor.models.some((m) => m.source === "custom") ? null : (
                       <div className="mc-models-empty" data-purpose={addPurpose}>
                         <span className="mc-models-empty-ic" aria-hidden="true"><Icon name={PURPOSE_ICON[addPurpose]} /></span>
-                        <div><b>{t("modelConfig.purposeUi.emptyTitle", { purpose: purposeLabel(addPurpose) })}</b><span>{addPurpose === "chat" && editor.api ? t("modelConfig.purposeUi.emptyChat") : t("modelConfig.purposeUi.runnerNoModelList")}</span></div>
+                        <div><b>{t("modelConfig.purposeUi.emptyTitle", { purpose: purposeLabel(addPurpose) })}</b><span>{addPurpose === "chat" && editorApi ? t("modelConfig.purposeUi.emptyChat") : t("modelConfig.purposeUi.runnerNoModelList")}</span></div>
                       </div>
                     )}
                     {groupedModels(editor.models.filter((m) => m.source === "custom"), (model) => {
@@ -2002,7 +2074,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                             <RoleAssignControl
                               selector={sel}
                               open={assignPopSel === sel}
-                              roles={rolesForModel(model, editor.api, sel)}
+                              roles={rolesForModel(model, editorApi, sel)}
                               disabled={!model.id}
                               modCount={roleAssignModCount(roleAssignDraft[sel], roles, sel)}
                               showSave={false}
@@ -2113,7 +2185,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                       </div>
                     </span>
                   ) : null}
-                  <button type="button" className="btn outline" disabled={busy || testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY)} onClick={() => void onTest("editor", editExisting ? editor.id : undefined, editor.api, editor.endpointUrl, editorTestSecret(editor), editor.authType === "env" ? editor.envName.trim() || undefined : undefined)}>{testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY) ? t("modelConfig.testingConnection") : t("modelConfig.testConnection")}</button>
+                  <button type="button" className="btn outline" disabled={busy || testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY)} onClick={() => void onTest("editor", editExisting ? editor.id : undefined, editorApi, editor.endpointUrl, editorTestSecret(editor), editor.authType === "env" ? editor.envName.trim() || undefined : undefined)}>{testing.has(editExisting ? editor.id : EDITOR_PENDING_KEY) ? t("modelConfig.testingConnection") : t("modelConfig.testConnection")}</button>
                   <button type="submit" className="btn primary" disabled={busy || editorIssues.length > 0} data-tip={editorIssues[0]}><Icon name="check" extra="sm" />{editExisting ? t("modelConfig.saveChanges") : t("modelConfig.addProvider")}</button>
                 </span>
               </div>
@@ -2125,11 +2197,13 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
               {/* One refresh: the Runtime refresh re-reads local configuration afterwards, so a separate "reload" would only duplicate it. */}
               <ModelAvailabilityStrip
                 counts={t("modelConfig.providerCounts", { total: providers.length, available: availCount })}
-                availability={preview ? previewModelAvailability(data?.availableModels.length ?? 0) : data?.availability}
+                availability={preview ? demo!.previewModelAvailability(data?.availableModels.length ?? 0) : data?.availability}
                 refreshing={availabilityRefreshing} canRefresh={preview || !!data} runtimeRefresh={preview || runtimeAvailable}
                 demo={preview && marks} onRefresh={() => void refreshAvailability()}>
                 <button type="button" className="btn primary" onClick={() => { setModelEdit(null); setEditor(blankDraft()); setEditExisting(false); setPresetOpen(false); setPresetSel(null); setConfirmDelete(false); setTestResult(null); }}><Icon name="plus" extra="sm" />{t("modelConfig.addProvider")}</button>
               </ModelAvailabilityStrip>
+              {data ? <ImageBudgetField value={data.fallbackImageCountBudget} draft={budgetDraft} busy={busy}
+                onChange={setBudgetDraft} onSave={saveImageBudget} /> : null}
               <div className="mr-toolbar mc-pv-filters">
                 <input className="input" placeholder={t("modelConfig.searchProviderPlaceholder")} aria-label={t("modelConfig.searchProviderPlaceholder")} value={query} onChange={(event) => setQuery(event.target.value)} />
                 <span className="spacer" />
@@ -2188,7 +2262,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                         data-tip={t("modelConfig.drag")}
                         onPointerDown={(event) => onProviderDragPointerDown(event, provider.id)}
                       />
-                      <BrandMark id={provider.id} local={provider.local} status={provider.status} />
+                      <ProviderIcon variant="tile" id={provider.id} name={provider.name} website={provider.website} endpointUrl={provider.endpointUrl}
+                        fallback={provider.icon?.trim() ? <RuntimeProviderIcon id={provider.id} icon={provider.icon} client={client} preview={preview} /> : undefined} />
                       <div className="pv-title">
                         <div className="pv-name">
                           <span className="pv-name-text">{provider.name}</span>
@@ -2201,6 +2276,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                           <span className="pv-id">{provider.id}</span>
                           {subline ? <span className="pv-url ellipsis" data-tip={provider.endpointUrl || undefined}>{subline}</span> : null}
                         </div>
+                        {provider.engine ? <div className="pv-engine"><ProviderEngineStatus engine={provider.engine} /></div> : null}
                       </div>
                       {/* At rest the tail shows the model count; on hover or focus the row tools take its place. */}
                       <div className="pv-tail">
@@ -2238,12 +2314,13 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                         </button>
                       </div>
                     </div>
+                    <ProviderDeprecation info={provider.deprecation} />
                     {testResult && testResult.source === "list" && testResult.providerId === provider.id ? (
                       <ProviderTestRow result={testResult} />
                     ) : null}
                     <div className={`pv-models-shell${open ? " open" : ""}`} aria-hidden={!open}>
                       <div className="pv-models">
-                        {provider.models.length === 0 ? <div className="pm-empty"><Icon name="box" extra="sm" />{t("modelConfig.noModels")}</div> : provider.models.map((model, index) => (
+                        {open && (provider.models.length === 0 ? <div className="pm-empty"><Icon name="box" extra="sm" />{t("modelConfig.noModels")}</div> : <ModelRows models={provider.models}>{(model, index) => (
                           <div className={`pm-row${model.status !== "available" ? " is-off" : ""}`} key={model.selector} style={{ "--pm-i": index } as CSSProperties}>
                             <span className="pm-name"><span className={`dot ${model.status === "available" ? "green" : "amber"}`} />{model.name}</span>
                             <span className="pm-sel ellipsis">{model.selector}</span>
@@ -2276,7 +2353,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                               onError={toast}
                             />
                           </div>
-                        ))}
+                        )}</ModelRows>)}
                       </div>
                     </div>
                   </div>
@@ -2287,6 +2364,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
               )}
               {/* Native sign-in and authorized rosters are a secondary tool here (the Accounts tab owns sign-in), so they sit after the list, folded. */}
               <NativeModelAccessPane context={modelContext} auth={nativeAuth} visible={shownTab === "providers"} selected={nativeProvider} onSelect={setNativeProvider} onChanged={() => { void refresh(); }} />
+              <ModelFrontierSection providers={providers} roles={roles} initiallyOpen={openFrontier} />
               <div className="mp-sec">
                 <h3>{t("modelConfig.providerOrderTitle")} <span className="chip-code">modelProviderOrder</span></h3>
                 <p className="sec-desc">{t("modelConfig.providerOrderSubtitle")}</p>
@@ -2344,12 +2422,12 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
             </>
           )}
             {modelEditView && modelEditHost ? createPortal(
-              <ModelParametersDialog context={modelContext} availableModels={usable} modelEditLeaving={modelEditLeaving} setModelEdit={setModelEdit} modelEditView={modelEditView} t={t} client={client} preview={preview} modelEditHost={modelEditHost} data={data} editor={editor} persistProviderDraft={persistProviderDraft} setEditor={setEditor} toast={toast} setModelsTab={setModelsTab} />
+              <ModelParametersDialog context={modelContext} availableModels={usable} modelEditLeaving={modelEditLeaving} setModelEdit={setModelEdit} modelEditView={modelEditView} t={t} client={client} preview={preview} modelEditHost={modelEditHost} data={data} persistProviderDraft={persistProviderDraft} setEditor={setEditor} toast={toast} setModelsTab={setModelsTab} />
             , document.body) : null}
           </div>
-        </section>
+        </section>)}
 
-        <section id="mcPanelRoles" role="tabpanel" aria-labelledby="mcTabRoles" hidden={shownTab !== "roles"} {...tabPanelMotion("roles")}>
+        {visited.has("roles") && (<section id="mcPanelRoles" role="tabpanel" aria-labelledby="mcTabRoles" hidden={shownTab !== "roles"} {...tabPanelMotion("roles")}>
           <div className={roleLive ? `mc-view ${pagePhaseClass(rolePhase)}` : "mc-view"} data-page-dir={pageDir(roleDir)}>
           {roleDraft ? (
             <>
@@ -2409,7 +2487,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                         value={roleDraft.primary}
                         allowClear
                         unavailableReason={roleDraft.issue?.detail}
-                        groups={groupModelsByProvider(usable.filter(model => modelAcceptsRole(roleDraft.id, model)), orderedProviders)}
+                        groups={roleGroups(roleDraft.id)}
                         onChange={(primary) => setRoleDraft(withRoleModel(roleDraft, primary, availableBySelector.get(primary)))}
                       />
                     </span>
@@ -2422,7 +2500,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                   </div>
                 </div>
               </div>
-              {roleDraft.id === "judge" ? <RuntimeCredentials client={client} preview={preview} controller={nativeAuth} visible={shownTab === "roles"} onChanged={refreshRoleModels} /> : <><ModelSystemTemplateInspector context={modelContext} selector={roleDraft.primary} visible={shownTab === "roles" && !!roleDraft.primary} /><ModelCompactionPane client={client} context={{ sessionId, available: runtimeAvailable, capabilities }} visible={shownTab === "roles"} models={usable} providers={orderedProviders} initialSelector={roleDraft.primary} onSaved={refreshRoleModels} /></>}
+              {roleDraft.id === "judge" ? <RuntimeCredentials client={client} preview={preview} controller={nativeAuth} visible={shownTab === "roles"} onChanged={refresh} /> : <><ModelSystemTemplateInspector context={modelContext} selector={roleDraft.primary} visible={shownTab === "roles" && !!roleDraft.primary} /><ModelCompactionPane client={client} context={{ sessionId, available: runtimeAvailable, capabilities }} visible={shownTab === "roles"} models={usable} providers={orderedProviders} initialSelector={roleDraft.primary} onSaved={refresh} /></>}
               {roleDraft.id === "image" || roleDraft.id === "speech" ? (
                 <div className="mp-sec mc-role-tool" data-purpose={roleDraft.id === "image" ? "image" : "tts"}>
                   <h3><Icon name={roleDraft.id === "image" ? "image" : "speaker"} extra="sm" />{t("modelConfig.purposeUi.chatToolTitle")}</h3>
@@ -2463,7 +2541,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                 </div>
                 <div className="cycle-pool">
                   <span className="cycle-pool-label">{t("modelConfig.addToFallback")}</span>
-                  <RoleModelPicker ariaLabel={t("modelConfig.addToFallback")} value="" groups={groupModelsByProvider(usable.filter(model => modelAcceptsRole(roleDraft.id, model) && model.selector !== roleDraft.primary && !(fallbackDraft ?? data?.fallbackChains[roleDraft.id] ?? data?.fallbackChains[roleDraft.primary] ?? []).includes(model.selector)), orderedProviders)} onChange={selector => { if (selector) setFallbackDraft([...(fallbackDraft ?? data?.fallbackChains[roleDraft.id] ?? data?.fallbackChains[roleDraft.primary] ?? []), selector]); }} />
+                  <RoleModelPicker ariaLabel={t("modelConfig.addToFallback")} value="" groups={fallbackGroups} onChange={selector => { if (selector) setFallbackDraft([...(fallbackDraft ?? data?.fallbackChains[roleDraft.id] ?? data?.fallbackChains[roleDraft.primary] ?? []), selector]); }} />
 
                 </div>
                 <div style={{ marginTop: 10 }}>
@@ -2547,7 +2625,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                           allowClear
                           unavailableReason={role.issue?.detail}
                           disabled={busy}
-                          groups={groupModelsByProvider(usable.filter(model => modelAcceptsRole(role.id, model)), orderedProviders)}
+                          groups={roleGroups(role.id)}
                           onChange={(primary) => { void saveRole(withRoleModel(role, primary, availableBySelector.get(primary))); }}
                         />
                         <AppSelect className="effort-select" value={thinking.value} disabled={busy || thinking.disabled || Boolean(role.issue) || !role.primary} aria-label={t("modelConfig.thinkingEffort")} onChange={(event) => {
@@ -2627,7 +2705,7 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
                   </>
                 )}
               </section>
-              <ModelCompactionPane client={client} context={{ sessionId, available: runtimeAvailable, capabilities }} visible={shownTab === "roles"} models={usable} providers={orderedProviders} initialSelector={roles.find(role => role.id === "default")?.primary} onSaved={refreshRoleModels} />
+              <ModelCompactionPane client={client} context={{ sessionId, available: runtimeAvailable, capabilities }} visible={shownTab === "roles"} models={usable} providers={orderedProviders} initialSelector={roles.find(role => role.id === "default")?.primary} onSaved={refresh} />
               </div>
               {assignSel ? (
                 <div className="preset-banner">
@@ -2644,8 +2722,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
           )}
           </div>
           <ModelSystemTemplates context={modelContext} visible={shownTab === "roles" && !roleDraft} models={usable} onDirty={setSystemTemplatesDirty} onSaved={() => { void refresh(); }} />
-</section>
-        <section id="mcPanelSubagents" role="tabpanel" aria-labelledby="mcTabSubagents" hidden={shownTab !== "subagents"} {...tabPanelMotion("subagents")}>
+</section>)}
+        {visited.has("subagents") && (<section id="mcPanelSubagents" role="tabpanel" aria-labelledby="mcTabSubagents" hidden={shownTab !== "subagents"} {...tabPanelMotion("subagents")}>
           <SubagentsPanel
             client={client}
             preview={preview}
@@ -2657,8 +2735,8 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
             onManageAccounts={() => setTab("accounts")}
             {...(agentIntent === undefined ? {} : { initialAgent: agentIntent })}
           />
-</section>
-        <section id="mcPanelWebSearch" role="tabpanel" aria-labelledby="mcTabWebSearch" hidden={shownTab !== "websearch"} {...tabPanelMotion("websearch")}>
+</section>)}
+        {visited.has("websearch") && (<section id="mcPanelWebSearch" role="tabpanel" aria-labelledby="mcTabWebSearch" hidden={shownTab !== "websearch"} {...tabPanelMotion("websearch")}>
           {data?.webSearch ? (
             <WebSearchPanel
               models={usable}
@@ -2678,8 +2756,48 @@ export function ModelConfigPage({ client, sessionId, workspaceId, runtimeAvailab
           ) : (
             <div className="wsx-empty wsx-empty-page">{t("modelConfig.loadErrorTitle")}</div>
           )}
-        </section>
+        </section>)}
       </div>
     </div>
   );
 }
+
+
+function ModelRows({ models, children }: {
+  models: ModelProviderRecord["models"];
+  children: (model: ModelProviderRecord["models"][number], index: number) => ReactNode;
+}) {
+  const [limit, setLimit] = useState(80);
+  useEffect(() => {
+    if (limit >= models.length) return;
+    const frame = requestAnimationFrame(() => setLimit(current => current + 80));
+    return () => cancelAnimationFrame(frame);
+  }, [limit, models.length]);
+  return models.slice(0, limit).map(children);
+}
+
+const ModelCompactionPane = lazyPanel(() => import("./models/ModelCompactionPane").then(module => ({ default: module.ModelCompactionPane })));
+
+const ModelPresetsPane = lazyPanel(() => import("./models/ModelPresetsPane").then(module => ({ default: module.ModelPresetsPane })));
+
+const SessionOptionsPane = lazyPanel(() => import("./models/SessionOptionsPane").then(module => ({ default: module.SessionOptionsPane })));
+
+const AccountStatusPane = lazyPanel(() => import("./models/AccountStatusPane").then(module => ({ default: module.AccountStatusPane })));
+
+const ModelFrontierSection = lazyPanel(() => import("./models/ModelFrontierChart").then(module => ({ default: module.ModelFrontierSection })));
+const ModelSystemTemplates = lazyPanel(() => import("./models/ModelSystemTemplates").then(module => ({ default: module.ModelSystemTemplates })));
+const ModelSystemTemplateInspector = lazyPanel(() => import("./models/ModelSystemTemplates").then(module => ({ default: module.ModelSystemTemplateInspector })));
+
+const RuntimeCredentials = lazyPanel(() => import("./models/RuntimeCredentials").then(module => ({ default: module.RuntimeCredentials })));
+
+const SubagentsPanel = lazyPanel(() => import("./SubagentsPanel").then(module => ({ default: module.SubagentsPanel })));
+
+const WebSearchPanel = lazyPanel(() => import("./models/WebSearchPanel").then(module => ({ default: module.WebSearchPanel })));
+
+const FeatureSettingsPane = lazyPanel(() => import("./settings/FeatureSettingsPane").then(module => ({ default: module.FeatureSettingsPane })));
+
+const ModelParametersDialog = lazyPanel(() => import("./models/config/ModelParametersDialog").then(module => ({ default: module.ModelParametersDialog })));
+
+const ProviderIconEditor = lazyPanel(() => import("./models/providerIcon/ProviderIconEditor").then(module => ({ default: module.ProviderIconEditor })));
+
+const StructuredEditor = lazyPanel(() => import("./structured-editor/StructuredEditor").then(module => ({ default: module.StructuredEditor })));

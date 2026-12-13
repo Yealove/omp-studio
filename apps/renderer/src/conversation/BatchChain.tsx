@@ -4,7 +4,7 @@ import { Icon } from "../icons";
 import { AgentAvatar, avatarTone } from "../agents/AgentAvatar";
 import { ToolBody, TruncationMark } from "./ToolBody";
 import { ToolCardScroll } from "./useToolCardFollowScroll";
-import { ChunkedText } from "./textChunks";
+import { MarkdownText } from "./markdown";
 import { usePreviewMode } from "../preview/PreviewContext";
 import { previewAgentDisplay } from "../preview/agentDockPreview";
 import { useI18n } from "../i18n";
@@ -12,6 +12,8 @@ import { jsonString, type ToolView } from "./conversationViewModel";
 import { applyLiveSubagentRoster, resolveSubagentMetrics, SubagentMetrics } from "./SubagentMetrics";
 import { useSubagentHoverPreview } from "./SubagentHoverContext";
 import { MOTION_MS, MOTION_SLACK_MS } from "../motion";
+import { useToolFileLink } from "../files/fileLinks";
+import { ToolImageThumbs, type ToolImageEntry } from "./ToolImageThumbs";
 import {
   batchSummary,
   chainItemDetail,
@@ -19,12 +21,14 @@ import {
   resolveSubagentHubTarget,
   subagentCardKey,
   isAskPending,
-  toolHeaderFileMeta,
+  toolHeaderFileTarget,
   saPill,
   statusLabel,
+  stripMarkdownForSummary,
   toolDiffStats,
   toolFields,
   toolIcon,
+  toolImages,
   toolKind,
   toolLabel,
   type SubagentHubTarget,
@@ -142,6 +146,30 @@ function SubagentCard({ source, onInspectSubagent }: {
   </div>;
 }
 
+function pathBaseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1) || path;
+}
+
+/**
+ * 一张工具卡里模型看过的图，带上显示名。多张时按 `图N` / `ImgN` 编号（只是显示标签）。
+ * `file` 打开对应文件；`other` 给没有内联字节的帧 / 省略项一个去处（摘要行用它展开所在卡片）。
+ */
+function toolImageEntries(tool: ToolView, base: string, zh: boolean, actions: { readonly file?: () => void; readonly other?: () => void } = {}): ToolImageEntry[] {
+  const { items } = toolImages(tool);
+  const numbered = items.filter((image) => image.kind !== "omitted").length > 1;
+  let ordinal = 0;
+  return items.map((image) => {
+    const label = image.kind === "file"
+      ? pathBaseName(image.path)
+      : image.kind !== "omitted" && numbered
+        ? `${base} · ${zh ? "图" : "Img"}${(ordinal += 1)}`
+        : base;
+    const activate = image.kind === "file" ? actions.file ?? actions.other : image.kind === "inline" ? undefined : actions.other;
+    return { image: { ...image, key: `${tool.toolCallId}:${image.key}` }, label, ...(activate === undefined ? {} : { activate }) };
+  });
+}
+
 /** 收起过渡（`.tl-card` / `.batch-chain`，--dur-slow）跑完之后再卸载正文。 */
 const COLLAPSE_UNMOUNT_MS = MOTION_MS.slow + MOTION_SLACK_MS;
 
@@ -200,33 +228,30 @@ function useLazyExpand(open: boolean, instant = false): { readonly mounted: bool
  * 一张思考卡。`memo` 是必需的而不是优化：流式期间链尾那条 assistant 行每帧换对
  * 象，整条链会跟着重渲染，而卡片自己的 `think` 在绝大多数帧里没变。
  */
-const ThinkCard = memo(function ThinkCard({ preview, full, truncated, open, follow = false, instant = false, onToggle, slot, itemKey }: {
+const ThinkCard = memo(function ThinkCard({ preview, full, truncated, open, streaming = false, follow = false, instant = false, onToggle, slot, itemKey, band = 0 }: {
   preview?: string;
   full: string;
   truncated?: boolean;
   open: boolean;
+  streaming?: boolean;
   follow?: boolean;
   instant?: boolean;
   onToggle: (slot: string) => void;
   slot: string;
   itemKey: string;
+  band?: RailBand;
 }) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const { mounted, expanded } = useLazyExpand(open, instant);
-  // 摘要行是整段思考压成的一行。`trim().replace(/\s+/g, " ")` 要扫一遍全文，放在父
-  // 组件里算意味着每次链重渲染都对每张卡重扫一次。
-  const summary = useMemo(() => preview ?? full.trim().replace(/\s+/g, " "), [full, preview]);
+  // 只在正文变化时清理 Markdown 摘要，避免链内其他卡流式更新时重扫全文。
+  const summary = useMemo(() => preview ?? stripMarkdownForSummary(full), [full, preview]);
   const aria = zh
     ? `Think${summary ? ` · ${summary.slice(0, 48)}` : ""}，${open ? "收起" : "展开"}详情`
     : `Think${summary ? ` · ${summary.slice(0, 48)}` : ""}, ${open ? "collapse" : "expand"} details`;
-  // `.think-scroll.convo-plain` 是 `white-space: pre-wrap`：短正文仍是单个文本节点
-  // （此前那套 `split("\n")` + `<span><br/>` 只是同样换行铺成几千个 DOM 节点）；长正文
-  // 经 `ChunkedText` 按 64 行分块、块上 `content-visibility: auto`，流式期间每帧只为
-  // 尾部一两个块付布局，而不是整段思考。
-  const body = mounted ? <ChunkedText text={full} /> : null;
+  const body = mounted ? <MarkdownText text={full} streaming={streaming} /> : null;
   return (
-    <div className={`tl-item${expanded ? " open" : ""}`} data-kind="think" data-item-key={itemKey}>
+    <div className={`tl-item${expanded ? " open" : ""}`} data-kind="think" data-item-key={itemKey} data-band={band}>
       <button type="button" className="tl-row" aria-expanded={open} aria-label={aria} onClick={() => onToggle(slot)}>
         <span className="tl-icon"><Icon name="brain" extra="sm" /></span>
         <span className="tl-name">Think</span>
@@ -240,7 +265,7 @@ const ThinkCard = memo(function ThinkCard({ preview, full, truncated, open, foll
       </button>
       <div className="tl-card think-card">
         <div className="tl-card-motion-inner">
-          <ToolCardScroll follow={follow} className="think-scroll convo-plain">
+          <ToolCardScroll follow={follow} className="think-scroll">
             {truncated === true ? <TruncationMark /> : null}
             {body}
           </ToolCardScroll>
@@ -254,7 +279,7 @@ const ThinkCard = memo(function ThinkCard({ preview, full, truncated, open, foll
  * 一张工具卡。同样 `memo`：`toolLabel` / `chainItemDetail` / `toolDiffStats` 都要走
  * 一遍参数与 diff（编辑卡是逐行正则），没有它，链里每张卡每帧都要重算一次。
  */
-const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail = true }: { tool: ToolView; open: boolean; onToggle: (slot: string) => void; slot: string; showDetail?: boolean }) {
+const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail = true, band = 0 }: { tool: ToolView; open: boolean; onToggle: (slot: string) => void; slot: string; showDetail?: boolean; band?: RailBand }) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   // 「仍在运行」的卡片只在收起时放弃动画：它的正文每个发布帧都在变，收起过渡期间
@@ -264,7 +289,7 @@ const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail
   const kind = toolKind(tool);
   if (kind === "think") {
     const fields = toolFields(tool);
-    const full = jsonString(fields.full) ?? tool.output ?? "";
+    const full = jsonString(fields.full) ?? jsonString(fields.thoughts) ?? tool.output ?? "";
     const preview = jsonString(fields.preview);
     return (
       <ThinkCard
@@ -274,15 +299,23 @@ const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail
         full={full}
         {...(tool.truncated === true ? { truncated: true } : {})}
         open={open}
+        streaming={tool.status === "running"}
         follow={open && tool.status === "running"}
         instant={instant}
         onToggle={onToggle}
+        band={band}
       />
     );
   }
   const label = toolLabel(tool);
   const detail = showDetail ? chainItemDetail(tool, zh) : undefined;
-  const fileMeta = showDetail ? toolHeaderFileMeta(tool) : undefined;
+  const fileTarget = showDetail ? toolHeaderFileTarget(tool) : undefined;
+  const fileMeta = fileTarget?.meta;
+  const fileLink = useToolFileLink({
+    path: fileTarget?.openablePath,
+    line: fileTarget?.line,
+    defaultRegion: "right",
+  });
   const running = tool.status === "running";
   const queued = tool.status === "queued";
   const failed = tool.status === "failed";
@@ -294,41 +327,109 @@ const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail
   const aria = zh
     ? `${label}${detail ? ` · ${detail}` : ""}${diffLabel ? `，${diffLabel}` : ""}，${statusLabel(tool.status, zh)}，${open ? "收起" : "展开"}详情`
     : `${label}${detail ? ` · ${detail}` : ""}${diffLabel ? `, ${diffLabel}` : ""}, ${statusLabel(tool.status, zh)}, ${open ? "collapse" : "expand"} details`;
-  return (
-    <div className={`tl-item${expanded ? " open" : ""}${running ? " is-running" : ""}`} data-kind={kind} data-status={tool.status} data-tool-call-id={tool.toolCallId} data-parent-tool-call-id={tool.parentToolCallId}>
-      <button
-        type="button"
-        className={`tl-row${failed ? " is-error" : ""}${running ? " is-running" : ""}`}
-        data-ftype={fileMeta?.ftype ?? undefined}
-        data-secret={fileMeta?.secret || undefined}
-        aria-expanded={open}
-        aria-label={aria}
-        onClick={() => onToggle(slot)}
-      >
-        <span className="tl-icon">
-          {running ? <span className="spinner" /> : <Icon name={queued ? "clock" : toolIcon(kind)} extra="sm" />}
+  const imageEntries = toolImageEntries(tool, detail || label, zh, fileLink.openable ? { file: () => void fileLink.activate() } : {});
+  // 行上有缩略图按钮时，行本身不能再是 <button>（按钮不能嵌按钮），与可打开文件的标题行走同一个 div 分支。
+  const rowAsDiv = fileLink.openable || imageEntries.length > 0;
+  const rowClassName = `tl-row${failed ? " is-error" : ""}${running ? " is-running" : ""}`;
+  const isPath = fileMeta !== undefined || kind === "glob";
+  const detailText = <span className={`tl-detail${isPath ? " is-path" : ""}`}>
+    {isPath ? <>
+      <span className="tl-path-sizer" aria-hidden="true">{detail}</span>
+      <span className="tl-path-clip"><span className="tl-path-scroll">{detail}</span></span>
+    </> : detail}
+  </span>;
+  const detailNode = detail ? (
+    <>
+      <span className="tl-sep">·</span>
+      {fileLink.openable ? (
+        <button
+          type="button"
+          className={`tl-file-link${fileLink.kind === "directory" ? " is-directory" : ""}`}
+          data-tip={fileLink.tip}
+          aria-busy={fileLink.opening || undefined}
+          onMouseEnter={fileLink.refresh}
+          onFocus={fileLink.refresh}
+          onContextMenu={fileLink.onContextMenu}
+          onClick={(event) => {
+            event.stopPropagation();
+            void fileLink.activate();
+          }}
+        >
+          {fileMeta ? (
+            <span className="tl-file-icon" aria-hidden="true">
+              <Icon name={fileMeta.icon} extra="sm" />
+            </span>
+          ) : null}
+          {detailText}
+        </button>
+      ) : (
+        <>
+          {fileMeta ? (
+            <span className="tl-file-icon" aria-hidden="true">
+              <Icon name={fileMeta.icon} extra="sm" />
+            </span>
+          ) : null}
+          {detailText}
+        </>
+      )}
+    </>
+  ) : null;
+  const rowContent = (
+    <>
+      <span className="tl-icon">
+        {running ? <span className="spinner" /> : <Icon name={queued ? "clock" : toolIcon(kind)} extra="sm" />}
+      </span>
+      <span className="tl-name">{label}</span>
+      {tool.parentToolCallId ? <span className="chip gray xs" data-tip={`${zh ? "由工具调用" : "Called by tool"} ${tool.parentToolCallId}`}>{zh ? "嵌套" : "Nested"}</span> : null}
+      {detailNode}
+      {diff.add || diff.del ? (
+        <span className="tl-diff" aria-hidden="true">
+          {diff.add ? <span className="add">+{diff.add}</span> : null}
+          {diff.del ? <span className="del">−{diff.del}</span> : null}
         </span>
-        <span className="tl-name">{label}</span>
-        {tool.parentToolCallId ? <span className="chip gray xs" data-tip={`${zh ? "由工具调用" : "Called by tool"} ${tool.parentToolCallId}`}>{zh ? "嵌套" : "Nested"}</span> : null}
-        {detail ? (
-          <>
-            <span className="tl-sep">·</span>
-            {fileMeta ? (
-              <span className="tl-file-icon" aria-hidden="true">
-                <Icon name={fileMeta.icon} extra="sm" />
-              </span>
-            ) : null}
-            <span className={`tl-detail${fileMeta !== undefined || kind === "glob" ? " is-path" : ""}`}>{detail}</span>
-          </>
-        ) : null}
-        {diff.add || diff.del ? (
-          <span className="tl-diff" aria-hidden="true">
-            {diff.add ? <span className="add">+{diff.add}</span> : null}
-            {diff.del ? <span className="del">−{diff.del}</span> : null}
-          </span>
-        ) : null}
-        <Icon name="chevron-d" extra="sm tl-chev" />
-      </button>
+      ) : null}
+      {imageEntries.length > 0 ? <ToolImageThumbs entries={imageEntries} variant="row" /> : null}
+      <Icon name="chevron-d" extra="sm tl-chev" />
+    </>
+  );
+  return (
+    <div className={`tl-item${expanded ? " open" : ""}${running ? " is-running" : ""}`} data-kind={kind} data-status={tool.status} data-band={band} data-tool-call-id={tool.toolCallId} data-parent-tool-call-id={tool.parentToolCallId}>
+      {rowAsDiv ? (
+        <div
+          role="button"
+          tabIndex={0}
+          className={rowClassName}
+          data-ftype={fileMeta?.ftype ?? undefined}
+          data-secret={fileMeta?.secret || undefined}
+          aria-expanded={open}
+          aria-label={aria}
+          onMouseEnter={!fileLink.openable && fileTarget?.openablePath ? fileLink.refresh : undefined}
+          onClick={() => onToggle(slot)}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onToggle(slot);
+            }
+          }}
+        >
+          {rowContent}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={rowClassName}
+          data-ftype={fileMeta?.ftype ?? undefined}
+          data-secret={fileMeta?.secret || undefined}
+          aria-expanded={open}
+          aria-label={aria}
+          onMouseEnter={fileTarget?.openablePath ? fileLink.refresh : undefined}
+          onClick={() => onToggle(slot)}
+        >
+          {rowContent}
+        </button>
+      )}
+      {fileLink.menu}
       <div className="tl-card">
         <div className="tl-card-motion-inner">
           <div className="tc-body">
@@ -340,10 +441,46 @@ const ToolItem = memo(function ToolItem({ tool, open, onToggle, slot, showDetail
   );
 });
 
-/** 一条工具链里的单个条目，顺序即模型产出顺序。 */
+/**
+ * 一条工具链里的单个条目，顺序即模型产出顺序。`round` 是工具所属的模型响应（一轮）
+ * 序号，只用于比较相邻条目是否同轮；缺省视为同一轮。
+ */
 export type ChainItem =
   | { readonly kind: "think"; readonly think: ThinkView }
-  | { readonly kind: "tool"; readonly tool: ToolView };
+  | { readonly kind: "tool"; readonly tool: ToolView; readonly round?: number };
+
+/** 左侧竖线的轮次色带：0 = 灰，1 = 主色。只做奇偶交替，不承担计数。 */
+type RailBand = 0 | 1;
+
+/**
+ * 按可见轮次的奇偶给每张卡分配色带。思考卡归入其后第一张工具卡的轮次（同一次响应里
+ * 先思考后调用工具）；链尾没有工具跟随的思考沿用前一轮。从 0（灰）起算，只有一轮的链
+ * 整条是灰线，多轮时第二轮起才出现主色。
+ */
+function railBands(chain: readonly { readonly item: ChainItem }[]): readonly RailBand[] {
+  const bands: RailBand[] = chain.map(() => 0);
+  let ordinal = -1;
+  let current: number | undefined;
+  let pendingThinks: number[] = [];
+  chain.forEach(({ item }, index) => {
+    if (item.kind === "think") {
+      pendingThinks.push(index);
+      return;
+    }
+    const round = item.round ?? current ?? 0;
+    if (ordinal < 0 || round !== current) {
+      ordinal += 1;
+      current = round;
+    }
+    const band: RailBand = ordinal % 2 === 0 ? 0 : 1;
+    bands[index] = band;
+    for (const think of pendingThinks) bands[think] = band;
+    pendingThinks = [];
+  });
+  const tailBand: RailBand = ordinal > 0 && ordinal % 2 === 1 ? 1 : 0;
+  for (const think of pendingThinks) bands[think] = tailBand;
+  return bands;
+}
 
 export function BatchChain({
   items,
@@ -411,30 +548,39 @@ export function BatchChain({
   const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [overrides, setOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const open = manualOpen ?? (running || liveTail || askOnly || expandAll);
-  const itemOpen = (slot: string) => overrides[slot] ?? (slot === activeKey || expandAll || askOnly);
+  const runningIds = new Set(visible.filter(tool => tool.status === "running").map(tool => tool.toolCallId));
+  const itemOpen = (slot: string) => overrides[slot] ?? (runningIds.has(slot) || slot === activeKey || expandAll || askOnly);
   const bodyId = useId();
   // 默认展开态取决于「点击那一刻」的 activeKey/expandAll/askOnly，但 handler 必须保
   // 持同一身份，否则每帧新建的 `() => toggleItem(slot)` 会让每张卡的 memo 全部失效。
-  const itemDefaults = useRef({ activeKey, expandAll, askOnly });
-  itemDefaults.current = { activeKey, expandAll, askOnly };
+  const itemDefaults = useRef({ activeKey, runningIds, expandAll, askOnly });
+  itemDefaults.current = { activeKey, runningIds, expandAll, askOnly };
   const toggleItem = useCallback((slot: string) => {
     const defaults = itemDefaults.current;
     setOverrides((previous) => ({
       ...previous,
-      [slot]: !(previous[slot] ?? (slot === defaults.activeKey || defaults.expandAll || defaults.askOnly)),
+      [slot]: !(previous[slot] ?? (defaults.runningIds.has(slot) || slot === defaults.activeKey || defaults.expandAll || defaults.askOnly)),
     }));
   }, []);
   const toggleOpen = () => setManualOpen(!open);
+  // 摘要行上的帧 / 省略项没有可直接打开的字节：点它展开整链并打开所在卡片。
+  const revealItem = useCallback((slot: string) => {
+    setManualOpen(true);
+    setOverrides((previous) => ({ ...previous, [slot]: true }));
+  }, []);
   if (chain.length === 0) return null;
-  const cards: ReactNode[] = chain.map(({ slot, item }) =>
+  const bands = railBands(chain);
+  const cards: ReactNode[] = chain.map(({ slot, item }, index) =>
     item.kind === "think" ? (
       <ThinkCard
         key={slot}
         slot={slot}
+        band={bands[index] ?? 0}
         itemKey={item.think.key}
         full={item.think.text}
         {...(item.think.truncated === true ? { truncated: true } : {})}
         open={itemOpen(slot)}
+        streaming={liveTail && slot === activeKey}
         follow={itemOpen(slot) && liveTail && slot === activeKey}
         onToggle={toggleItem}
       />
@@ -442,6 +588,7 @@ export function BatchChain({
       <ToolItem
         key={slot}
         slot={slot}
+        band={bands[index] ?? 0}
         tool={item.tool}
         open={itemOpen(slot)}
         onToggle={toggleItem}
@@ -456,6 +603,13 @@ export function BatchChain({
   const single = cards.length === 1;
   const batchOpen = open || single;
   const summary = batchSummary(thinking, visible, zh);
+  // 链折叠时（翻历史的常态）摘要行是唯一看得见的地方，把整链看过的图叠在行尾；
+  // 链展开后每张卡的行上已有自己的缩略图，摘要行不再重复。
+  const summaryImages: ToolImageEntry[] = single || open
+    ? []
+    : chain.flatMap(({ slot, item }) => item.kind === "tool" && toolImages(item.tool).count > 0
+      ? toolImageEntries(item.tool, chainItemDetail(item.tool, zh) || toolLabel(item.tool), zh, { other: () => revealItem(slot) })
+      : []);
   return (
     <div
       className={`${standalone ? "ev " : ""}ev-batch${single ? " is-single" : ""}${batchOpen ? " open" : ""}${running ? " is-running" : ""}`}
@@ -467,21 +621,24 @@ export function BatchChain({
         {...(onInspectSubagent === undefined ? {} : { onInspectSubagent })}
       />
       {single ? null : (
-        <button
-          type="button"
-          className="batch-sum"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={toggleOpen}
-        >
-          <span className="batch-text">{summary.text}</span>
-          {summary.add || summary.del ? (
-            <span className="batch-diff">
-              {summary.add ? <span className="add">+{summary.add}</span> : null}
-              {summary.del ? <span className="del">−{summary.del}</span> : null}
-            </span>
-          ) : null}
-        </button>
+        <div className="batch-sum-line">
+          <button
+            type="button"
+            className="batch-sum"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            onClick={toggleOpen}
+          >
+            <span className="batch-text">{summary.text}</span>
+            {summary.add || summary.del ? (
+              <span className="batch-diff">
+                {summary.add ? <span className="add">+{summary.add}</span> : null}
+                {summary.del ? <span className="del">−{summary.del}</span> : null}
+              </span>
+            ) : null}
+          </button>
+          {summaryImages.length > 0 ? <ToolImageThumbs entries={summaryImages} variant="summary" /> : null}
+        </div>
       )}
       <div className="batch-chain" id={bodyId}>
         {/* 仍在跑的链被手动收起时同步卸载全部卡片：链里的运行卡每帧都在发布，动画

@@ -6,8 +6,12 @@
  * 预览模式不写入，避免演示 fixture 污染真实工作区记忆。
  */
 
-const EXPANDED_PROJECTS_KEY = "omp.sidebar.expandedProjects.v1";
-const LEGACY_EXPANDED_PROJECTS_KEY = "omp.sidebar.expandedProjects";
+import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
+import { unifiedProjectKey } from "../workspaces/unifiedProjects";
+
+const EXPANDED_PROJECTS_KEY = "omp.sidebar.expandedProjects";
+/** 旧版按执行环境分桶的记忆；读取时并入统一键空间。 */
+const PER_TARGET_EXPANDED_PROJECTS_KEY = "omp.sidebar.expandedProjects.v1";
 const EXPLORER_EXPANSION_KEY = "omp.sidebar.explorerExpansion";
 
 /* 上限只防存储无限膨胀；正常使用远达不到。 */
@@ -45,53 +49,104 @@ function stringArray(value: unknown, cap: number): string[] | undefined {
   return items;
 }
 
+/** 旧版按执行环境分桶的裸 id → 统一键（`<target>:<workspace>`）。 */
+function migratePerTarget(map: Record<string, unknown>): { ids: Set<string>; chatExpanded: boolean } {
+  const ids = new Set<string>();
+  let chatExpanded = false;
+  for (const [targetKey, value] of Object.entries(map)) {
+    const list = stringArray(value, MAX_PROJECTS);
+    if (list === undefined) continue;
+    for (const id of list) {
+      if (id === CHAT_WORKSPACE_ID) { chatExpanded = true; continue; }
+      ids.add(id.includes(":") ? id : unifiedProjectKey(targetKey === "local" ? null : targetKey, id));
+    }
+  }
+  return { ids, chatExpanded };
+}
+
 /**
- * 读取某个执行环境下侧栏项目的展开记忆。该环境从未写过返回
- * `{ restored: false }`，调用方据此保留「首启默认展开活动项目」的旧行为；
- * 写过（哪怕为空数组，即用户收起了所有项目）返回 `{ restored: true }`。
- *
- * 旧版全局键迁移到本地环境，避免升级后本地项目突然折叠；
- * 其他环境从空记忆开始，首次进入仍展开活动项目。
+ * 读取存储里的统一展开集合。项目键带上执行环境前缀，因此一份记忆同时服务
+ * 所有环境；Chat 不是真实工作区，只用一个布尔位记录它是否展开。
  */
-export function readExpandedProjects(targetKey = "local"): ExpandedProjectsMemory {
+function readStoredProjects(): { ids: Set<string>; chatExpanded: boolean } | undefined {
   const raw = readStorage(EXPANDED_PROJECTS_KEY);
   if (raw !== null) {
     try {
-      const value = JSON.parse(raw) as Record<string, unknown>;
-      const ids = stringArray(value[targetKey], MAX_PROJECTS);
-      return ids === undefined ? { restored: false } : { restored: true, ids: new Set(ids) };
+      const stored = JSON.parse(raw) as Record<string, unknown>;
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined;
+      if (typeof stored.expandedProjects !== "object") {
+        // `{ local: [...], "ssh-1": [...] }`：旧版分桶记忆。
+        return migratePerTarget(stored);
+      }
+      const ids = stringArray(stored.expandedProjects, MAX_PROJECTS);
+      if (ids === undefined) return undefined;
+      const expanded = new Set(ids.map(id => id.includes(":") ? id : unifiedProjectKey(null, id)));
+      // Older saved lists have no explicit Chat expansion preference.
+      const chatExpanded = stored.chatExpanded !== false;
+      if (chatExpanded) expanded.add(CHAT_WORKSPACE_ID);
+      return { ids: expanded, chatExpanded };
     } catch {
-      return { restored: false };
+      return undefined;
     }
   }
-  if (targetKey !== "local") return { restored: false };
-  const legacy = readStorage(LEGACY_EXPANDED_PROJECTS_KEY);
-  if (legacy === null) return { restored: false };
+  const legacy = readStorage(PER_TARGET_EXPANDED_PROJECTS_KEY);
+  if (legacy === null) return undefined;
   try {
-    const ids = stringArray((JSON.parse(legacy) as Record<string, unknown>).expandedProjects, MAX_PROJECTS);
-    if (ids === undefined) return { restored: false };
-    writeStorage(EXPANDED_PROJECTS_KEY, JSON.stringify({ local: ids }));
-    return { restored: true, ids: new Set(ids) };
+    const map = JSON.parse(legacy) as Record<string, unknown>;
+    if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+    return migratePerTarget(map);
   } catch {
-    return { restored: false };
+    return undefined;
   }
 }
 
-export function writeExpandedProjects(targetKey: string, ids: ReadonlySet<string>): void {
-  let stored: Record<string, unknown> = {};
-  try {
-    const raw = readStorage(EXPANDED_PROJECTS_KEY);
-    if (raw !== null) {
-      const value = JSON.parse(raw) as unknown;
-      if (value && typeof value === "object" && !Array.isArray(value)) stored = value as Record<string, unknown>;
-    }
-  } catch {
-    /* 损坏内容从空重建。 */
+function writeStoredProjects(ids: ReadonlySet<string>, chatExpanded: boolean): void {
+  const expandedProjects = [...ids].filter(id => id !== CHAT_WORKSPACE_ID).slice(0, MAX_PROJECTS);
+  writeStorage(EXPANDED_PROJECTS_KEY, JSON.stringify({ expandedProjects, chatExpanded }));
+}
+
+/**
+ * 读取侧栏项目的展开记忆。不传执行环境时返回完整集合（含各环境的统一键）；
+ * 传执行环境时只返回该环境的项目，并去掉前缀，供按环境分组的侧栏使用。
+ *
+ * 旧版全局键里的裸 id 迁移为本地环境键；完全没有记忆返回 `{ restored: false }`，
+ * 调用方据此保留「首启默认展开活动项目」的行为。
+ */
+export function readExpandedProjects(targetKey?: string | null): ExpandedProjectsMemory {
+  const stored = readStoredProjects();
+  if (stored === undefined) return { restored: false };
+  if (targetKey === undefined || targetKey === null) return { restored: true, ids: stored.ids };
+  const prefix = `${targetKey}:`;
+  const ids = new Set<string>();
+  for (const id of stored.ids) {
+    if (id.startsWith(prefix)) ids.add(id.slice(prefix.length));
+    else if (!id.includes(":") && targetKey === "local") ids.add(id);
   }
-  stored[targetKey] = [...ids].slice(0, MAX_PROJECTS);
-  const keys = Object.keys(stored);
-  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_WORKSPACES))) delete stored[key];
-  writeStorage(EXPANDED_PROJECTS_KEY, JSON.stringify(stored));
+  if (targetKey === "local" && stored.chatExpanded) ids.add(CHAT_WORKSPACE_ID);
+  return { restored: true, ids };
+}
+
+/** 写入完整展开集合（统一键）。 */
+export function writeExpandedProjects(ids: ReadonlySet<string>): void;
+/** 只替换一个执行环境的记忆，其它环境保持不变。 */
+export function writeExpandedProjects(targetKey: string, ids: ReadonlySet<string>): void;
+export function writeExpandedProjects(keyOrIds: string | ReadonlySet<string>, maybeIds?: ReadonlySet<string>): void {
+  if (typeof keyOrIds !== "string") {
+    writeStoredProjects(keyOrIds, keyOrIds.has(CHAT_WORKSPACE_ID));
+    return;
+  }
+  if (maybeIds === undefined) return;
+  const targetKey = keyOrIds;
+  const current = readStoredProjects();
+  const prefix = `${targetKey}:`;
+  const next = new Set([...(current?.ids ?? [])].filter(id => !id.startsWith(prefix)));
+  let chatExpanded = current?.chatExpanded ?? false;
+  if (targetKey === "local") chatExpanded = maybeIds.has(CHAT_WORKSPACE_ID);
+  for (const id of maybeIds) {
+    if (id === CHAT_WORKSPACE_ID) continue;
+    next.add(id.includes(":") ? id : unifiedProjectKey(targetKey === "local" ? null : targetKey, id));
+  }
+  writeStoredProjects(next, chatExpanded);
 }
 
 /** 读取一个工作区记忆的 Explorer 展开目录路径（工作区相对路径）。 */
@@ -129,17 +184,22 @@ export function writeExplorerExpansion(workspaceId: string, paths: ReadonlySet<s
 export function __resetExpandMemoryForTests(): void {
   try {
     globalThis.localStorage?.removeItem(EXPANDED_PROJECTS_KEY);
-    globalThis.localStorage?.removeItem(LEGACY_EXPANDED_PROJECTS_KEY);
+    globalThis.localStorage?.removeItem(PER_TARGET_EXPANDED_PROJECTS_KEY);
     globalThis.localStorage?.removeItem(EXPLORER_EXPANSION_KEY);
   } catch {
     /* ignore */
   }
 }
 
-/** The sidebar follows the active conversation document. Its project list belongs to the target. */
+/**
+ * 项目展开与分页记忆，供侧栏与工作区共享。
+ *
+ * 展开集合按执行环境统一存储；构造时传入 `targetKey` 的实例只投影该环境
+ * （按环境分组的面板用），写回时只替换自己的桶，不影响其它环境。
+ */
 export class SidebarProjectList {
   readonly memory: ExpandedProjectsMemory;
-  private readonly targetKey: string;
+  private readonly targetKey: string | null;
   private readonly persist: boolean;
   private state: {
     expanded: ReadonlySet<string>;
@@ -148,30 +208,70 @@ export class SidebarProjectList {
     remembered: boolean;
   };
   private listeners = new Set<() => void>();
-  constructor(targetKey = "local", options: { persist?: boolean } = {}) {
+  constructor(targetKey: string | null = null, options: { persist?: boolean } = {}) {
     this.targetKey = targetKey;
     this.persist = options.persist !== false;
-    this.memory = readExpandedProjects(targetKey);
+    this.memory = readExpandedProjects(targetKey ?? undefined);
+    const fallback = targetKey === null || targetKey === "local" ? CHAT_WORKSPACE_ID : undefined;
     this.state = {
-      expanded: this.memory.restored ? this.memory.ids : new Set<string>(),
+      expanded: this.memory.restored ? this.memory.ids : new Set<string>(fallback ? [fallback] : []),
       limits: {},
       remembered: this.memory.restored,
     };
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.state;
-  setExpanded = (update: (value: ReadonlySet<string>) => ReadonlySet<string>) => {
+
+  /** 首启默认展开活动项目；一旦有记忆或用户操作过就不再介入。 */
+  expandInitially(key: string) {
+    if (!this.state.remembered) this.expand(key);
+  }
+
+  expand(key: string) {
+    if (!this.state.expanded.has(key)) this.update(new Set(this.state.expanded).add(key), this.state.limits);
+  }
+
+  collapse(key: string) {
+    const { expanded, limits } = this.state;
+    const nextExpanded = expanded.has(key) ? new Set([...expanded].filter(id => id !== key)) : expanded;
+    const { [key]: removed, ...remaining } = limits;
+    this.update(nextExpanded, removed === undefined ? limits : remaining);
+  }
+
+  toggle(key: string) {
+    if (this.state.expanded.has(key)) this.collapse(key);
+    else this.expand(key);
+  }
+
+  setLimit(key: string, limit: number) {
+    if (this.state.limits[key] !== limit) this.update(this.state.expanded, { ...this.state.limits, [key]: limit });
+  }
+
+  setExpanded(update: (value: ReadonlySet<string>) => ReadonlySet<string>) {
     const expanded = update(this.state.expanded);
     if (expanded === this.state.expanded) return;
-    this.state = { ...this.state, expanded, remembered: true };
-    // 预览 fixture 不写真实记忆；真实环境按执行目标分别保存，切换环境后恢复。
-    if (this.persist) writeExpandedProjects(this.targetKey, expanded);
-    for (const notify of this.listeners) notify();
-  };
-  setLimits = (update: (value: Record<string, number>) => Record<string, number>) => {
+    this.update(expanded, this.state.limits);
+  }
+
+  setLimits(update: (value: Record<string, number>) => Record<string, number>) {
     const limits = update(this.state.limits);
     if (limits === this.state.limits) return;
     this.state = { ...this.state, limits };
     for (const notify of this.listeners) notify();
-  };
+  }
+
+  private update(expanded: ReadonlySet<string>, limits: Record<string, number>) {
+    if (expanded === this.state.expanded && limits === this.state.limits) return;
+    if (expanded !== this.state.expanded) {
+      this.state = { expanded, limits, remembered: true };
+      // 预览 fixture 不写真实记忆；真实环境按执行目标分别保存，切换环境后恢复。
+      if (this.persist) {
+        if (this.targetKey === null) writeExpandedProjects(expanded);
+        else writeExpandedProjects(this.targetKey, expanded);
+      }
+    } else {
+      this.state = { ...this.state, limits };
+    }
+    for (const notify of this.listeners) notify();
+  }
 }

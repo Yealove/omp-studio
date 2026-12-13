@@ -73,11 +73,23 @@ export function previewEvaluationPlan(spec: EvaluationSpec): EvaluationPlan {
       ],
       notes: [],
     };
+  if (spec.kind === "wm-bench" || spec.kind === "size-bench") {
+    const requests = spec.kind === "wm-bench"
+      ? Math.max(0, Math.ceil(Math.log2((spec.max ?? 128) / (spec.start ?? 8)))) + 1 + (spec.refine ?? 2)
+      : 2 * (spec.probes ?? 12);
+    return {
+      spec,
+      requests: requests * spec.models.length,
+      upperBound: spec.kind === "wm-bench",
+      phases: [{ name: spec.kind, requests, concurrency: spec.kind === "wm-bench" ? spec.concurrency ?? 4 : spec.probeConcurrency ?? 12 }],
+      notes: [],
+    };
+  }
   return { spec, requests: null, upperBound: true, phases: [], notes: [] };
 }
 export const EVALUATION_PREVIEW_CONTEXT: EvaluationContext = {
   available: true,
-  runtimeVersion: "18.13.2",
+  runtimeVersion: "19.4.3",
   models: PREVIEW_BENCHMARK.run.spec.models.map((selector) => ({
     selector,
     name: selector.split("/").at(-1)!,
@@ -99,7 +111,7 @@ export function previewEvaluation(
     plan: previewEvaluationPlan(spec),
     createdAt: "2026-11-01T02:30:00Z",
     updatedAt: "2026-11-01T02:31:22Z",
-    runtimeVersion: "18.13.2",
+    runtimeVersion: "19.4.3",
     revision: 1,
     cost: 0.024,
     failed: 0,
@@ -168,6 +180,22 @@ export function previewEvaluation(
         detail: i ? { failure: { kind: "array", turn: 13 } } : {},
       })),
     };
+  if (spec.kind === "wm-bench" || spec.kind === "size-bench") {
+    const perModel = base.plan.phases[0]!.requests;
+    const completed = spec.kind === "wm-bench" ? Math.min(3, perModel) : perModel;
+    return {
+      ...base,
+      state: "completed",
+      total: perModel * spec.models.length,
+      completed: completed * spec.models.length,
+      metrics: spec.models.map((model, i) => ({
+        id: model, label: model, state: "completed", completed, total: perModel, failed: 0,
+        metrics: spec.kind === "wm-bench"
+          ? { span: 46 - i * 8, lowerBound: 40 - i * 8, upperBound: 54 - i * 8, cost: 0.008 }
+          : { totalB: 81 - i * 15, pi90LowB: 36 - i * 7, pi90HighB: 182 - i * 20, cost: 0.012 },
+      })),
+    };
+  }
   if (spec.kind === "judgment")
     return {
       ...base,
@@ -227,6 +255,16 @@ export function previewEvaluationRecords(zh = isZh()): EvaluationRecord[] {
       "10f1e6e2-bcef-4acf-8756-48ed87f2a002",
     ),
     previewEvaluation(
+      { kind: "wm-bench", models },
+      zh ? "名单筛选跨度" : "List retrieval span",
+      "10f1e6e2-bcef-4acf-8756-48ed87f2a005",
+    ),
+    previewEvaluation(
+      { kind: "size-bench", models },
+      zh ? "参数量校准估算" : "Calibrated parameter estimate",
+      "10f1e6e2-bcef-4acf-8756-48ed87f2a006",
+    ),
+    previewEvaluation(
       { kind: "judgment", ...(zh ? getPreviewJudgmentSpec(true) : getPreviewJudgmentSpec(false)) },
       zh ? "支持工单分类" : "Support ticket classification",
       "10f1e6e2-bcef-4acf-8756-48ed87f2a003",
@@ -266,18 +304,31 @@ export function previewEvaluationRecords(zh = isZh()): EvaluationRecord[] {
       ...record,
       state: "failed",
       failed: record.total,
-      error: "Provider request failed. Review the configuration before retrying.",
+      error: zh ? "服务商请求失败。重试前请检查配置。" : "Provider request failed. Review the configuration before retrying.",
     }));
   if (scenario === "interrupted")
     return records.map((record) => ({
       ...record,
       state: "interrupted",
-      error: "Runtime disconnected. Recorded results are retained.",
+      error: zh ? "Runtime 已断开连接。已记录的结果予以保留。" : "Runtime disconnected. Recorded results are retained.",
     }));
   return records;
 }
 export function previewEvaluationRows(record: EvaluationRecord): EvaluationResultRow[] {
   const spec = record.spec;
+  if (spec.kind === "wm-bench" || spec.kind === "size-bench") {
+    return record.metrics.flatMap(({ label, completed }) =>
+      Array.from({ length: completed }, (_, i) => spec.kind === "wm-bench"
+        ? {
+            key: `${label}:${i + 1}`, model: label, phase: "double",
+            data: { size: (spec.start ?? 8) * 2 ** i, result: { status: i < 2 ? "pass" : "order" } },
+          }
+        : {
+            key: `${label}:${i + 1}`, model: label, phase: i % 2 ? "verbatim" : "fact",
+            data: { index: i + 1, status: i % 4 ? "correct" : "wrong" },
+          }),
+    );
+  }
   if (spec.kind === "judgment")
     return spec.items.map((item, i) => ({
       key: String(item.key),

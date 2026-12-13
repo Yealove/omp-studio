@@ -57,6 +57,13 @@ type EvaluationCommand =
   | "evaluations.openWorkspace";
 type ViewRecord = EvaluationRecord & { clientInteraction?: ClientInteraction };
 
+const EVALUATION_ERRORS = {
+  context: ["评测工作区不可用", "Evaluation workspace unavailable"],
+  read: ["无法读取评测", "Cannot read evaluation"],
+  history: ["无法读取历史记录", "Cannot read history"],
+  reconnect: ["无法重新连接", "Cannot reconnect"],
+} satisfies Readonly<Record<string, readonly [string, string]>>;
+
 function LazyJsonDetails({
   summary,
   getValue,
@@ -124,7 +131,7 @@ export function EvaluationPage({
   const [revising, setRevising] = useState(false),
     [plan, setPlan] = useState<EvaluationPlan>();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useState<string | { cause: unknown; kind: keyof typeof EVALUATION_ERRORS }>(""),
     [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0),
     [filter, setFilter] = useState("");
@@ -168,7 +175,11 @@ export function EvaluationPage({
       pendingIntentRef.current !== undefined;
     prevScopeRef.current = { client, workspaceId, preview };
     if (isPreviewLocaleOnly) {
-      previewRecords.current = previewEvaluationRecords(zh);
+      const titles = new Map(previewEvaluationRecords(zh).map(row => [row.id, row.title]));
+      previewRecords.current = previewRecords.current.map(row => {
+        const title = titles.get(row.id);
+        return title === undefined ? row : { ...row, title };
+      });
       setRecords(previewRecords.current);
       return;
     }
@@ -200,7 +211,7 @@ export function EvaluationPage({
         })
         .catch((cause) => {
           if (current === epoch.current)
-            setError(hostErrorMessage(cause, "Evaluation workspace unavailable"));
+            setError({ cause, kind: "context" });
         });
     return () => {
       epoch.current++;
@@ -280,7 +291,7 @@ export function EvaluationPage({
           : await client.query("evaluations.rows", { id, offset, limit: 30 });
         if (active) setPage(result);
       } catch (cause) {
-        if (active) setError(hostErrorMessage(cause, "Cannot read evaluation"));
+        if (active) setError({ cause, kind: "read" });
       }
     };
     let stop: (() => void) | undefined;
@@ -321,7 +332,7 @@ export function EvaluationPage({
           setHistoryTotal(result.total);
         }
       } catch (cause) {
-        if (active) setError(hostErrorMessage(cause, "Cannot read history"));
+        if (active) setError({ cause, kind: "history" });
       }
     };
     const stop = startEvaluationPolling({ client, load });
@@ -398,7 +409,7 @@ export function EvaluationPage({
   const review = () =>
     void action(async () => {
       if (!draft) return;
-      if ((draft.kind === "benchmark" || draft.kind === "instruction") && !draft.models.length)
+      if ("models" in draft && !draft.models.length)
         throw new Error(t("请选择至少一个模型。", "Select at least one model."));
       if (revising && draft.kind === "ratchet" && record) {
         if (preview)
@@ -599,17 +610,19 @@ export function EvaluationPage({
         {archiveActivity ? <section className="eval-archive-activity" aria-label={t("归档调用分析", "Archive call analysis")}><header><strong>{t("归档调用分析", "Archive call analysis")}</strong><span>{t("当前工作区已归档会话中的工具调用、错误与转录搜索。", "Tool calls, errors and transcript search across archived sessions in this workspace.")}</span></header><ArchiveActivityPane client={client} sessionId={sessionId} scope="workspace" active available={context?.available === true} /></section> : null}
         {error ? (
           <div className="eval-message error" role="alert">
-            {error}
+            {typeof error === "string" ? error : hostErrorMessage(error.cause, t(...EVALUATION_ERRORS[error.kind]))}
             <button
               className="btn small"
               onClick={() => {
                 setError("");
                 setRefresh((n) => n + 1);
-                if (!preview && workspaceId && !context?.available)
+                if (!preview && workspaceId && !context?.available) {
+                  const current = epoch.current;
                   void client
                     .query("evaluations.context", { workspaceId })
-                    .then(setContext)
-                    .catch((cause) => setError(hostErrorMessage(cause, "Cannot reconnect")));
+                    .then(value => { if (current === epoch.current) setContext(value); })
+                    .catch(cause => { if (current === epoch.current) setError({ cause, kind: "reconnect" }); });
+                }
               }}
             >
               {t("重新读取", "Refresh")}

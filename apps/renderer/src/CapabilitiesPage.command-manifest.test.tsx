@@ -75,7 +75,7 @@ function createClient(commandManifest: OperatorCommandManifest) {
 
 function executor(client: StudioClient, onPinCompleted: () => Promise<void> = async () => undefined) {
   const context: SlashExecution = {
-    client, preview: false,
+    client, preview: false, sessionId: contractFixtures.bootstrap.snapshot?.sessionId, zh: true,
     onConfirmDestructive: () => true,
     onUnavailable: () => undefined,
     onNativeUi: () => undefined,
@@ -118,8 +118,9 @@ describe("CapabilitiesPage command manifest", () => {
   it("renders only Runtime manifest commands and executes dynamic commands through the shared executor", async () => {
     const harness = createClient(manifest([entry(), entry({ id: "extension.review", name: "review", source: "extension", description: "Extension command" })]));
     renderPage(false, harness.client, executor(harness.client));
-    await waitFor(() => expect(harness.query).toHaveBeenCalledWith({ queryName: "commands.getManifest", input: {} }));
+    expect(harness.query).not.toHaveBeenCalledWith({ queryName: "commands.getManifest", input: {} });
     await runRow("only");
+    expect(harness.query).toHaveBeenCalledWith({ queryName: "commands.getManifest", input: {} });
     expect(screen.getByText("/review")).toBeTruthy();
     expect(screen.queryByText("/compact")).toBeNull();
     await waitFor(() => expect(harness.calls).toHaveLength(1));
@@ -156,7 +157,10 @@ describe("CapabilitiesPage command manifest", () => {
     await act(async () => { harness.complete(); });
     expect(harness.calls.map(request => [request.commandName, request.input]))
       .toEqual([["operator.invoke", { commandId: "builtin.compact" }], ["operator.invoke", { commandId: "builtin.commit" }]]);
-    for (const name of ["move", "session-title.ensure", "review"]) {
+    // Move can now run without a path and opens the native directory picker.
+    const move = document.querySelector<HTMLElement>('[data-name="/move"]')!;
+    expect(within(move).getByRole<HTMLButtonElement>("button", { name: "执行" }).disabled).toBe(false);
+    for (const name of ["session-title.ensure", "review"]) {
       const row = document.querySelector<HTMLElement>(`[data-name="/${name}"]`)!;
       const run = within(row).getByRole<HTMLButtonElement>("button", { name: "执行" });
       expect(run.disabled).toBe(true);
@@ -172,5 +176,48 @@ describe("CapabilitiesPage command manifest", () => {
     expect(screen.getByText("/compact")).toBeTruthy();
     expect(harness.query).not.toHaveBeenCalled();
     expect(harness.calls).toHaveLength(0);
+  });
+
+  it("prepares a cold session only when a Runtime-backed slash command actually runs", async () => {
+    const { visibleSlashCatalog } = await import("./composer/commands");
+    const catalog = visibleSlashCatalog(false);
+    const byName = (name: string) => catalog.find(item => item.name === name)!;
+    const harness = createClient(manifest([]));
+    const prepareSession = vi.fn(async () => undefined);
+    let confirmed = false;
+    const context: SlashExecution = {
+      client: harness.client,
+      preview: false,
+      prepareSession,
+      zh: false,
+      onConfirmDestructive: () => confirmed,
+      onUnavailable: () => undefined,
+      onNativeUi: () => undefined,
+      onBtw: async () => true,
+      onPreview: () => false,
+      onTyped: async () => true,
+      onCommit: () => undefined,
+      onPinCompleted: async () => undefined,
+      onCompactPending: () => undefined,
+      isCompactCancelled: () => false,
+      onCompactCancelled: () => undefined,
+      onCompactComplete: () => undefined,
+      onInvokeOutcome: () => true,
+      onInvokeError: () => undefined,
+      onBindError: () => undefined,
+    };
+
+    expect(await executeSlashCommand(byName("clear"), "", context)).toBe(false);
+    expect(await executeSlashCommand(byName("delete"), "", context)).toBe(false);
+    expect(await executeSlashCommand(byName("new"), "", context)).toBe(true);
+    expect(await executeSlashCommand(byName("btw"), "", context)).toBe(true);
+    expect(prepareSession).not.toHaveBeenCalled();
+
+    expect(await executeSlashCommand(byName("btw"), "what changed?", context)).toBe(true);
+    expect(prepareSession).toHaveBeenCalledTimes(1);
+
+    confirmed = true;
+    expect(await executeSlashCommand(byName("clear"), "", context)).toBe(true);
+    expect(prepareSession).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { NamedSecretsPane } from "./NamedSecretsPane";
 import { AppSelect } from "../AppSelect";
 import { useI18n } from "../i18n";
 import { SettingRow, SettingSection, Switch } from "./SettingRow";
@@ -27,7 +28,7 @@ export function InteractionTab({ ctl, demo, prediction }: { ctl: SettingsCtl; de
   );
 }
 
-export function PermissionsTab({ ctl, demo }: { ctl: SettingsCtl; demo?: RuntimeDemoApi | undefined }) {
+export function PermissionsTab({ ctl, demo, runtime, registry = false }: { ctl: SettingsCtl; demo?: RuntimeDemoApi | undefined; runtime?: RuntimeSettingsCtl | undefined; registry?: boolean }) {
   const { t } = useI18n();
   const { approvalMode, setApprovalMode, forgetApprovals } = ctl;
   const [forgetState, setForgetState] = useState<"idle" | "busy" | "done" | "failed">("idle");
@@ -88,7 +89,22 @@ export function PermissionsTab({ ctl, demo }: { ctl: SettingsCtl; demo?: Runtime
           </button>
         </SettingRow>
       </SettingSection>
-
+      <NamedSecretsPane />
+      {!registry ? <SettingSection title={t("settings.permissions.sectionPrivacy")}>
+        <RuntimeScalarRow
+          runtime={runtime}
+          demo={demo}
+          keyName="secrets.enabled"
+          label={t("settings.permissions.hideSecrets")}
+          desc={t("settings.permissions.hideSecretsDesc")}
+          fallback="auto"
+          options={[
+            ["auto", t("settings.permissions.hideSecretsAuto")],
+            ["on", t("settings.permissions.hideSecretsOn")],
+            ["off", t("settings.permissions.hideSecretsOff")],
+          ]}
+        />
+      </SettingSection> : null}
     </>
   );
 }
@@ -149,7 +165,19 @@ export function FilesTab({ demo, runtime }: { demo?: RuntimeDemoApi | undefined;
 
       </SettingSection>
       <SettingSection title={t("settings.files.sectionRead")}>
-        <RuntimeBooleanRow runtime={runtime} demo={demo} keyName="tools.speculativeExecution.enabled" label={t("runtimeUpgrade.speculative")} desc={t("runtimeUpgrade.speculativeDesc")} />
+        <RuntimeScalarRow
+          runtime={runtime}
+          demo={demo}
+          keyName="providers.fetch"
+          label={t("settings.files.fetchProvider")}
+          desc={t("settings.files.fetchProviderDesc")}
+          fallback="auto"
+          options={[
+            ["auto", t("settings.files.fetchProviderAuto")],
+            ["local", t("settings.files.fetchProviderLocal")],
+            ["parallel", "Parallel"], ["firecrawl", "Firecrawl"], ["jina", "Jina"],
+          ]}
+        />
 
       </SettingSection>
 

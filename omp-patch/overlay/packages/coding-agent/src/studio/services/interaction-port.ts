@@ -1,3 +1,4 @@
+import { StudioDomainError } from "../domain-error";
 import type {
 	StudioInteractionRequiredEvent,
 	StudioInteractionResolvedEvent,
@@ -7,15 +8,42 @@ import type {
 } from "../bridge-protocol";
 import type { StudioRuntimeCommandArbiter } from "../command-arbiter";
 import type { CfgApproval } from "../../internal-urls/cfg-protocol";
-import type { ExtensionApprovalAnswer, ExtensionApprovalGrant } from "../../extensibility/extensions/types";
-import { fieldError, isArrayChoice, textValue, type HtmlFormValue, type OptionNote } from "../../tools/html-form/data";
+import type {
+	ExtensionApprovalAnswer,
+	ExtensionApprovalGrant,
+	ExtensionFormDismissal,
+} from "../../extensibility/extensions/types";
+import { fieldError, isArrayChoice, textValue, type HtmlFormValue } from "../../tools/html-form/data";
 import { spansText, type ChoiceOption } from "../../tools/html-form/parse";
 import { isRecord } from "@oh-my-pi/pi-utils";
-import type { FormSubmitValue, InteractionForm, InteractionFormField } from "../form-protocol";
+import type { FormOptionNote, FormSubmitValue, InteractionForm, InteractionFormField } from "../form-protocol";
 import { validateAskImages } from "../ask-attachments-protocol";
+import { runtimeText } from "../locale";
 import { truncateUtf8 } from "./conversation-sanitizer";
 
 const FORM_SUMMARY_MAX_BYTES = 480;
+/** Private cancellation cause; external answers settle the broker, not the Studio dialog. */
+type CancellationOutcome = "aborted" | "expired" | "external";
+export interface StudioExternalApprovalResolution {
+	by: "extension";
+	toolCallId: string;
+	parentToolCallId?: string;
+	toolName?: string;
+	approved: boolean;
+	reason?: string;
+}
+export type StudioApprovalResolutionNotice = StudioExternalApprovalResolution & {
+	interactionId?: string;
+	commandId: string;
+	leaseGeneration?: number;
+	closedPending?: boolean;
+};
+export type StudioInteractionResolution = StudioInteractionResolvedEvent & {
+	resolutionSource?: "extension";
+	toolCallId?: string;
+	parentToolCallId?: string;
+	approved?: boolean;
+};
 type InteractionInput<T = StudioRemoteInteractionRequest> = T extends StudioRemoteInteractionRequest
 	? Omit<T, "interactionId">
 	: never;
@@ -24,6 +52,7 @@ export interface StudioFormInput {
 	commandId: string;
 	title: string;
 	form: InteractionForm;
+	declinable?: boolean;
 	timeoutMs?: number;
 	/** Local native cancellation only; never projected into the pending request or Bridge DTO. */
 	signal?: AbortSignal;
@@ -103,6 +132,7 @@ export interface StudioInteractionPort {
 		}>;
 	}): Promise<unknown>;
 	form(input: StudioFormInput): Promise<FormSubmitValue | undefined>;
+	declinableFormDialog(input: StudioFormInput): Promise<FormSubmitValue | ExtensionFormDismissal>;
 }
 
 /** One executing-service check, before resolving the interaction; a failed submission leaves the card open. */
@@ -118,9 +148,12 @@ export function formResultFromValue(value: unknown, form: InteractionForm, aband
 		fields.push(field);
 		byName.set(field.name, fields);
 	}
+	const cards = new Map((form.cards ?? []).filter(card => card.name).map(card => [card.name, card]));
 	const timedOut = value.timedOut === true;
 	for (const [name, fields] of byName) {
 		const raw = Object.hasOwn(value.data, name) ? value.data[name] : undefined;
+		// Native card answers are applied after field answers and may overwrite a shared name.
+		if (typeof raw === "boolean" && cards.has(name)) continue;
 		if (raw === undefined) {
 			const error = !timedOut && !abandoned && fields.length === 1 ? fieldError(fields[0]!, undefined) : undefined;
 			if (error) throw new StudioInteractionError("INVALID_ARGUMENT", `${fields[0]!.question}: ${error}`);
@@ -162,18 +195,91 @@ export function formResultFromValue(value: unknown, form: InteractionForm, aband
 		if (error) throw new StudioInteractionError("INVALID_ARGUMENT", `${fields[0]!.question}: ${error}`);
 		Object.defineProperty(data, name, { value: normalized, enumerable: true, configurable: true, writable: true });
 	}
-	const notes: OptionNote[] = [];
+	for (const [name, card] of cards) {
+		const verdict = Object.hasOwn(value.data, name) ? value.data[name] : undefined;
+		if (verdict === undefined) continue;
+		if (typeof verdict === "boolean") {
+			Object.defineProperty(data, name, { value: verdict, enumerable: true, configurable: true, writable: true });
+		} else if (!byName.has(name) && !(Object.hasOwn(data, name) && data[name] === verdict)) {
+			throw new StudioInteractionError(
+				"INVALID_ARGUMENT",
+				runtimeText(
+					`请选择“${card.yes}”或“${card.no}”，也可以跳过：${card.question}`,
+					`Choose “${card.yes}” or “${card.no}”, or skip: ${card.question}`,
+				),
+			);
+		}
+	}
+	const notes: FormOptionNote[] = [];
 	let imageCount = 0;
 	let imageBytes = 0;
+	function readImages(raw: unknown) {
+		if (raw === undefined) return undefined;
+		if (!form.acceptImages)
+			throw new StudioInteractionError(
+				"INVALID_ARGUMENT",
+				runtimeText("此表单不接受图片", "This form does not accept images"),
+			);
+		try {
+			validateAskImages(raw);
+		} catch (error) {
+			throw new StudioInteractionError("INVALID_ARGUMENT", error instanceof Error ? error.message : String(error));
+		}
+		imageCount += raw.length;
+		imageBytes += raw.reduce((sum, image) => sum + image.data.length, 0);
+		if (imageCount > 8 || imageBytes > 512 * 1024)
+			throw new StudioInteractionError(
+				"INVALID_ARGUMENT",
+				runtimeText("表单附件超出大小限制", "Form attachments exceed the response budget"),
+			);
+		return raw;
+	}
+	const images: NonNullable<FormSubmitValue["images"]> = Object.create(null);
+	if (value.images !== undefined) {
+		if (!isRecord(value.images))
+			throw new StudioInteractionError("INVALID_ARGUMENT", runtimeText("表单图片格式无效", "Invalid form images"));
+		for (const [name, raw] of Object.entries(value.images)) {
+			const answer = data[name];
+			const fields = byName.get(name) ?? [];
+			const acceptsFieldImages = fields.some(
+				field =>
+					field.kind === "text" ||
+					(field.other &&
+						(typeof answer === "string" || Array.isArray(answer)) &&
+						(Array.isArray(answer) ? answer : [answer]).some(
+							pick => !field.options.some(option => option.value === pick),
+						)),
+			);
+			if (!acceptsFieldImages || !Object.hasOwn(data, name))
+				throw new StudioInteractionError(
+					"INVALID_ARGUMENT",
+					runtimeText("图片必须对应自由文本答案", "Form images require a free-text answer"),
+				);
+			const accepted = readImages(raw);
+			if (accepted?.length) images[name] = accepted;
+		}
+	}
 	if (Array.isArray(value.notes)) {
 		for (const note of value.notes) {
-			if (
-				!isRecord(note) ||
-				typeof note.name !== "string" ||
-				typeof note.value !== "string" ||
-				typeof note.text !== "string"
-			)
+			if (!isRecord(note) || typeof note.name !== "string" || typeof note.text !== "string") continue;
+			const card = cards.get(note.name);
+			const text = note.text.trim();
+			if (card && (note.value === undefined || typeof note.value === "boolean")) {
+				const picked = Object.hasOwn(data, card.name) ? data[card.name] : undefined;
+				if (picked !== note.value) continue;
+				const attachments = readImages(note.images);
+				if (text || attachments?.length)
+					notes.push({
+						name: card.name,
+						question: card.question,
+						option: picked === undefined ? "Skip" : picked ? card.yes : card.no,
+						...(note.value === undefined ? {} : { value: note.value }),
+						text,
+						...(attachments?.length ? { images: attachments } : {}),
+					});
 				continue;
+			}
+			if (typeof note.value !== "string") continue;
 			const fields = byName.get(note.name) ?? [];
 			const matchesOption = (option: ChoiceOption) =>
 				!option.disabled &&
@@ -189,40 +295,23 @@ export function formResultFromValue(value: unknown, form: InteractionForm, aband
 			if (field?.kind !== "choice") continue;
 			const option = field.options.find(matchesOption)!;
 			const picked = data[field.name];
-			if (
-				(fields.length === 1 && !(Array.isArray(picked) ? picked.includes(note.value) : picked === note.value)) ||
-				!note.text.trim()
-			)
+			if (fields.length === 1 && !(Array.isArray(picked) ? picked.includes(note.value) : picked === note.value))
 				continue;
-			const images = note.images;
-			if (images !== undefined) {
-				if (!form.acceptImages)
-					throw new StudioInteractionError("INVALID_ARGUMENT", "This form does not accept images");
-				try {
-					validateAskImages(images);
-				} catch (error) {
-					throw new StudioInteractionError(
-						"INVALID_ARGUMENT",
-						error instanceof Error ? error.message : String(error),
-					);
-				}
-				imageCount += images.length;
-				imageBytes += images.reduce((sum, image) => sum + image.data.length, 0);
-				if (imageCount > 8 || imageBytes > 512 * 1024)
-					throw new StudioInteractionError("INVALID_ARGUMENT", "Form attachments exceed the response budget");
-			}
-			notes.push({
-				name: field.name,
-				question: field.question,
-				option: spansText(option.label).replace(/\s+/g, " ").trim() || option.value,
-				value: option.value,
-				text: note.text.trim(),
-				...(images?.length ? { images } : {}),
-			});
+			const attachments = readImages(note.images);
+			if (text || attachments?.length)
+				notes.push({
+					name: field.name,
+					question: field.question,
+					option: spansText(option.label).replace(/\s+/g, " ").trim() || option.value,
+					value: option.value,
+					text,
+					...(attachments?.length ? { images: attachments } : {}),
+				});
 		}
 	}
 	return {
 		data,
+		...(Object.keys(images).length ? { images } : {}),
 		...(notes.length ? { notes } : {}),
 		...(timedOut ? { timedOut: true } : {}),
 		...(abandoned ? { abandoned: true } : {}),
@@ -245,12 +334,13 @@ interface WaitingInteraction {
 	deferred: PromiseWithResolvers<unknown>;
 }
 
-export class StudioInteractionError extends Error {
+export class StudioInteractionError extends StudioDomainError {
 	constructor(
 		readonly code: "INTERACTION_STALE" | "NOT_OWNER" | "INVALID_ARGUMENT",
 		message: string,
+		readonly resolutionSource?: "extension",
 	) {
-		super(message);
+		super(code, message);
 		this.name = "StudioInteractionError";
 	}
 }
@@ -258,19 +348,38 @@ export class StudioInteractionError extends Error {
 /** Late-bound bridge between the Runtime-owned TUI and the active bridge dispatcher. */
 export class StudioInteractionGateway implements StudioInteractionPort {
 	#port: StudioRemoteInteractionPort | undefined;
+	#onBoundExternalResolution: ((resolution: StudioApprovalResolutionNotice) => void) | undefined;
 	#generation = 0;
 
 	get generation(): number {
 		return this.#generation;
 	}
 
-	constructor(readonly onNotice?: (message: string, level: "info" | "warning" | "error") => void) {}
+	constructor(
+		readonly onNotice?: (message: string, level: "info" | "warning" | "error") => void,
+		readonly onExternalApprovalResolution?: (resolution: StudioApprovalResolutionNotice) => void,
+	) {}
+
+	/** Fed by the native typed tool_approval_resolved event, never inferred from UI text. */
+	notifyExternalApprovalResolution(
+		input: StudioExternalApprovalResolution,
+	): StudioApprovalResolutionNotice | undefined {
+		const resolution = this.#port?.notifyExternalApprovalResolution(input);
+		if (resolution) {
+			this.onExternalApprovalResolution?.(resolution);
+			this.#onBoundExternalResolution?.(resolution);
+		}
+		return resolution;
+	}
 
 	notify(message: string, level: "info" | "warning" | "error" = "info"): void {
 		this.onNotice?.(message, level);
 	}
 
-	bind(port: StudioRemoteInteractionPort): void {
+	bind(
+		port: StudioRemoteInteractionPort,
+		onExternalResolution?: (resolution: StudioApprovalResolutionNotice) => void,
+	): void {
 		if (this.#port !== undefined && this.#port !== port) {
 			throw new StudioInteractionError("INTERACTION_STALE", "Another interaction bridge is already bound");
 		}
@@ -278,12 +387,14 @@ export class StudioInteractionGateway implements StudioInteractionPort {
 			this.#port = port;
 			this.#generation++;
 		}
+		this.#onBoundExternalResolution = onExternalResolution;
 	}
 
 	unbind(port: StudioRemoteInteractionPort): void {
 		if (this.#port !== port) return;
 		port.cancel("Interaction bridge generation ended");
 		this.#port = undefined;
+		this.#onBoundExternalResolution = undefined;
 		this.#generation++;
 	}
 
@@ -359,6 +470,10 @@ export class StudioInteractionGateway implements StudioInteractionPort {
 		return this.#requirePort().form(input);
 	}
 
+	declinableFormDialog(input: StudioFormInput): Promise<FormSubmitValue | ExtensionFormDismissal> {
+		return this.#requirePort().declinableFormDialog(input);
+	}
+
 	readForm(interactionId: string, leaseGeneration: number): { form: InteractionForm } {
 		return this.#requirePort().readForm(interactionId, leaseGeneration);
 	}
@@ -371,7 +486,7 @@ export class StudioInteractionGateway implements StudioInteractionPort {
 	cancelCommand(
 		commandId: string,
 		reason = "Runtime interaction was cancelled",
-		outcome: "aborted" | "expired" = "aborted",
+		outcome: CancellationOutcome = "aborted",
 	): void {
 		this.#port?.cancelCommand(commandId, reason, outcome);
 	}
@@ -392,11 +507,17 @@ export class StudioInteractionGateway implements StudioInteractionPort {
 export class StudioRemoteInteractionPort implements StudioInteractionPort {
 	#pending: PendingInteraction | undefined;
 	#waiting: WaitingInteraction[] = [];
+	// The broker closes its dialog before publishing the typed resolution. Keep
+	// only its cancelled identity briefly; never retain prompt text or form data.
+	readonly #abortedApprovals = new Map<
+		string,
+		{ commandId: string; interactionId?: string; leaseGeneration?: number; parentToolCallId?: string }
+	>();
 
 	constructor(
 		private readonly arbiter: StudioRuntimeCommandArbiter,
 		private readonly onOpen: (pending: StudioPendingInteraction, event: StudioInteractionRequiredEvent) => void,
-		private readonly onClose: (event: StudioInteractionResolvedEvent) => void,
+		private readonly onClose: (event: StudioInteractionResolution) => void,
 	) {}
 
 	pending(): StudioPendingInteraction | undefined {
@@ -497,10 +618,31 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 	}
 
 	async form(input: StudioFormInput): Promise<FormSubmitValue | undefined> {
+		const value = await this.#formRequest(input);
+		return typeof value === "string" ? undefined : value;
+	}
+
+	async declinableFormDialog(input: StudioFormInput): Promise<FormSubmitValue | ExtensionFormDismissal> {
+		try {
+			return (
+				(await this.#formRequest({ ...input, declinable: true, form: { ...input.form, declinable: true } })) ??
+				"cancel"
+			);
+		} catch (error) {
+			if (input.signal?.aborted || (error instanceof StudioInteractionError && error.code === "INTERACTION_STALE"))
+				return "cancel";
+			throw error;
+		}
+	}
+
+	async #formRequest(input: StudioFormInput): Promise<FormSubmitValue | ExtensionFormDismissal | undefined> {
 		const { form, signal, ...base } = input;
 		signal?.throwIfAborted();
 		const intro = form.sections.flatMap(section => section.blocks).find(block => block.kind === "text");
-		const caption = intro?.kind === "text" ? spansText(intro.spans) : (form.fields[0]?.question ?? base.title);
+		const caption =
+			intro?.kind === "text"
+				? spansText(intro.spans)
+				: (form.fields[0]?.question ?? form.cards?.[0]?.question ?? base.title);
 		const short = truncateUtf8(caption.replace(/\s+/g, " ").trim(), FORM_SUMMARY_MAX_BYTES);
 		const summary = short.text + (short.truncated ? "…" : "");
 		const cancel = () => this.cancelCommand(base.commandId, "Form was aborted");
@@ -511,12 +653,13 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 					kind: "form",
 					...base,
 					summary,
-					fieldCount: form.fields.length,
-					sectionCount: form.sections.filter(section => section.blocks.some(block => block.kind === "field"))
-						.length,
+					fieldCount: form.fields.length + (form.cards?.length ?? 0),
+					sectionCount:
+						form.sections.filter(section => section.blocks.some(block => block.kind === "field")).length +
+						(form.cards?.length ?? 0),
 				},
 				form,
-			)) as FormSubmitValue | undefined;
+			)) as FormSubmitValue | ExtensionFormDismissal | undefined;
 			signal?.throwIfAborted();
 			return value;
 		} finally {
@@ -546,8 +689,17 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 		if (operation.leaseGeneration !== undefined && operation.leaseGeneration !== pending.leaseGeneration) {
 			throw new StudioInteractionError("INTERACTION_STALE", "Interaction lease is stale");
 		}
-		const value =
-			pending.request.kind === "form" && operation.value !== undefined
+		const elicitation = pending.request.kind === "form" && pending.form?.declinable === true;
+		const formValue = operation.value as { action?: string; timedOut?: boolean; abandoned?: boolean } | undefined;
+		// A timeout/abandon is never consent, even if an old client sends a submit with data.
+		const dismissed =
+			elicitation &&
+			(operation.decision === "cancel" || formValue?.timedOut === true || formValue?.abandoned === true);
+		const value = dismissed
+			? formValue?.timedOut !== true && (operation.value === "decline" || formValue?.action === "decline")
+				? "decline"
+				: "cancel"
+			: pending.request.kind === "form" && operation.value !== undefined
 				? formResultFromValue(operation.value, pending.form!, operation.decision === "cancel")
 				: operation.decision === "cancel" && pending.request.kind !== "ask"
 					? undefined
@@ -560,7 +712,7 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 			interactionId: pending.request.interactionId,
 			commandId: pending.request.commandId,
 			leaseGeneration: pending.leaseGeneration,
-			outcome: operation.decision === "cancel" ? "cancelled" : "submitted",
+			outcome: operation.decision === "cancel" || dismissed ? "cancelled" : "submitted",
 		});
 		pending.resolve(value);
 		this.#drain();
@@ -599,25 +751,78 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 			queued.deferred.reject(new StudioInteractionError("INTERACTION_STALE", reason));
 		this.#waiting = [];
 		this.#cancelPending(reason, outcome);
+		this.#abortedApprovals.clear();
+	}
+
+	/** Close only this native approval; a late or duplicate answer cannot close the next card. */
+	notifyExternalApprovalResolution(
+		input: StudioExternalApprovalResolution,
+	): StudioApprovalResolutionNotice | undefined {
+		const pending = this.#pending;
+		const detail =
+			pending?.request.kind === "approval" ? (pending.request.details as { toolCallId?: string }) : undefined;
+		const queued = this.#waiting.find(
+			item =>
+				item.input.kind === "approval" &&
+				(item.input.details as { toolCallId?: string } | undefined)?.toolCallId === input.toolCallId,
+		);
+		let emittedClose = false;
+		if (detail?.toolCallId === input.toolCallId && pending) {
+			this.#rememberAbortedApproval(pending.request, pending);
+			this.#cancelPending("Approval resolved by extension", "external", input);
+			this.#drain();
+			emittedClose = true;
+		} else if (queued) {
+			this.#rememberAbortedApproval(queued.input);
+			this.cancelCommand(queued.input.commandId, "Approval resolved by extension", "external");
+		}
+		const identity = this.#abortedApprovals.get(input.toolCallId);
+		if (!identity) return undefined;
+		this.#abortedApprovals.delete(input.toolCallId);
+		const notice: StudioApprovalResolutionNotice = {
+			...identity,
+			...input,
+			...(emittedClose ? { closedPending: true } : {}),
+			...(input.parentToolCallId === undefined && identity.parentToolCallId
+				? { parentToolCallId: identity.parentToolCallId }
+				: {}),
+		};
+		return notice;
+	}
+
+	#rememberAbortedApproval(request: InteractionInput, pending?: PendingInteraction): void {
+		if (request.kind !== "approval") return;
+		const detail = request.details as { toolCallId?: string; parentToolCallId?: string } | undefined;
+		if (!detail?.toolCallId) return;
+		this.#abortedApprovals.set(detail.toolCallId, {
+			commandId: request.commandId,
+			...(pending ? { interactionId: pending.request.interactionId, leaseGeneration: pending.leaseGeneration } : {}),
+			...(detail.parentToolCallId === undefined ? {} : { parentToolCallId: detail.parentToolCallId }),
+		});
+		if (this.#abortedApprovals.size > 256) this.#abortedApprovals.delete(this.#abortedApprovals.keys().next().value!);
 	}
 
 	cancelCommand(
 		commandId: string,
 		reason = "Runtime interaction was cancelled",
-		outcome: "aborted" | "expired" = "aborted",
+		outcome: CancellationOutcome = "aborted",
 	): void {
 		this.#waiting = this.#waiting.filter(queued => {
 			if (queued.input.commandId !== commandId) return true;
-			queued.deferred.reject(new StudioInteractionError("INTERACTION_STALE", reason));
+			if (outcome === "aborted") this.#rememberAbortedApproval(queued.input);
+			queued.deferred.reject(
+				new StudioInteractionError("INTERACTION_STALE", reason, outcome === "external" ? "extension" : undefined),
+			);
 			return false;
 		});
 		if (this.#pending?.request.commandId === commandId) this.#cancelPending(reason, outcome);
 		this.#drain();
 	}
 
-	#cancelPending(reason: string, outcome: "aborted" | "expired"): void {
+	#cancelPending(reason: string, outcome: CancellationOutcome, external?: StudioExternalApprovalResolution): void {
 		const pending = this.#pending;
 		if (pending === undefined) return;
+		if (outcome === "aborted") this.#rememberAbortedApproval(pending.request, pending);
 		this.arbiter.completeInteraction(
 			pending.request.interactionId,
 			pending.request.commandId,
@@ -626,14 +831,37 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 		);
 		delete pending.form;
 		this.#pending = undefined;
+		const detail =
+			pending.request.kind === "approval"
+				? (pending.request.details as { toolCallId?: string; parentToolCallId?: string })
+				: undefined;
 		this.onClose({
 			kind: "interaction.resolved",
 			interactionId: pending.request.interactionId,
 			commandId: pending.request.commandId,
 			leaseGeneration: pending.leaseGeneration,
-			outcome,
+			outcome: outcome === "external" ? "submitted" : outcome,
+			...(outcome === "external"
+				? {
+						resolutionSource: "extension" as const,
+						...(external?.toolCallId !== undefined
+							? { toolCallId: external.toolCallId }
+							: detail?.toolCallId === undefined
+								? {}
+								: { toolCallId: detail.toolCallId }),
+						...(external?.parentToolCallId !== undefined
+							? { parentToolCallId: external.parentToolCallId }
+							: detail?.parentToolCallId === undefined
+								? {}
+								: { parentToolCallId: detail.parentToolCallId }),
+						...(external?.toolName === undefined ? {} : { toolName: external.toolName }),
+						...(external?.approved === undefined ? {} : { approved: external.approved }),
+					}
+				: {}),
 		});
-		pending.reject(new StudioInteractionError("INTERACTION_STALE", reason));
+		pending.reject(
+			new StudioInteractionError("INTERACTION_STALE", reason, outcome === "external" ? "extension" : undefined),
+		);
 	}
 
 	async #stringRequest(
@@ -700,7 +928,7 @@ export class StudioRemoteInteractionPort implements StudioInteractionPort {
 				owner: lease.owner,
 				leaseGeneration: lease.generation,
 			});
-		} catch (error) {
+		} catch (_error) {
 			this.#cancelPending("Interaction publication failed", "aborted");
 			this.#drain();
 		}
@@ -767,5 +995,11 @@ export class StudioScriptedInteractionPort implements StudioInteractionPort {
 		input.signal?.throwIfAborted();
 		const value = this.responses.shift();
 		return Promise.resolve(value === undefined ? undefined : formResultFromValue(value, input.form));
+	}
+	declinableFormDialog(input: StudioFormInput): Promise<FormSubmitValue | ExtensionFormDismissal> {
+		const value = this.responses.shift() as FormSubmitValue | ExtensionFormDismissal | undefined;
+		if (input.signal?.aborted || value === undefined || value === "cancel") return Promise.resolve("cancel");
+		if (value === "decline") return Promise.resolve("decline");
+		return Promise.resolve(value.timedOut || value.abandoned ? "cancel" : formResultFromValue(value, input.form));
 	}
 }

@@ -1,16 +1,9 @@
-import { TodoBackendSettings } from "./settings/TodoBackendSettings";
+import { lazyPanel } from "./DeferredPanel";
 import { TimeTravelSettings } from "./settings/TimeTravelSettings";
-import { FileViewerSettings, OfficeComponentSettings } from "./files/FileViewerSettings";
-import { SessionWorktreesPane } from "./workspaces/SessionWorktreesPane";
-import { BackgroundSettingsPane } from "./settings/BackgroundSettingsPane";
-import { FeatureSettingsPane } from "./settings/FeatureSettingsPane";
 import { FeatureSettingsProvider } from "./settings/useFeatureSettings";
 import { motionReduced } from "./motion";
-import { DictationSettingsPane } from "./settings/DictationSettingsPane";
-import { PredictionSettingsPane } from "./settings/PredictionSettingsPane";
 import "./composer/prediction.css";
-import { NativePreferencesPane, type NativePreferencesContext } from "./settings/NativePreferencesPane";
-import { ArtifactStorageSettings } from "./media/ArtifactLibraryPane";
+import type { NativePreferencesContext } from "./settings/NativePreferencesPane";
 /**
  * 设置页：按用途分类、搜索和定位具体设置。
  *
@@ -21,25 +14,15 @@ import { ArtifactStorageSettings } from "./media/ArtifactLibraryPane";
  * 数据面：真实模式读取本机偏好与 Host / Runtime 设置；预览控件只改演示状态。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { tabPaneClass, tabPaneRole, useOverlappingTabs } from "./pageTransition";
 import { useI18n } from "./i18n";
 import { usePreviewMode } from "./preview/PreviewContext";
 import { isEmbedMode } from "./embed/websiteEmbed";
-import { PREVIEW_APP_SETTINGS, PREVIEW_APPROVAL_MODE, usePreviewAppSettings, useRuntimeDemo } from "./preview/settingsPreview";
 import { type AppSettings, useAppSettings } from "./settings/appSettings";
 import { ConversationWidthProvider, useConversationWidth } from "./settings/ConversationWidthContext";
 import { SlidingTabs } from "./SlidingTabs";
 import type { IconName } from "./icons";
-import {
-  ContextTab,
-  FilesTab,
-  InteractionTab,
-  PermissionsTab,
-  TasksTab,
-} from "./settings/SettingsPanels";
-import { AdvancedTab } from "./settings/UpdateSettings";
-import { Runtime1830Rows, RuntimeUpgradeRows } from "./settings/ModelServicesSettings";
 import type {
   ApprovalModeId,
   RuntimeDemoApi,
@@ -54,13 +37,11 @@ import type {
   StudioRuntimeSettingsActivation,
 } from "@omp-studio/client-contract";
 import { LocalSettings } from "./settings/LocalSettings";
-import { Runtime1844Rows } from "./settings/Runtime1844Rows";
+import { SettingsRegistryProvider, SettingsRegistryPane, useSettingsRegistry } from "./settings/registry/SettingsRegistryPane";
 import { AppSelect } from "./AppSelect";
 import { SettingsScopeProvider, useSettingsScope } from "./settings/SettingsScope";
-import { UnsupportedSettings } from "./settings/UnsupportedSettings";
-import { GUI_GROUPS, SETTINGS_CATALOG, SETTINGS_GROUPS, resolveSettingsGroup, type ActiveSettingsGroup } from "./settings/catalog";
+import { GUI_GROUPS, SETTINGS_CATALOG, buildSettingsCatalog, SETTINGS_GROUPS, resolveSettingsGroup, type ActiveSettingsGroup } from "./settings/catalog";
 import { GUI_SETTING_DEFINITIONS } from "@omp-studio/studio-protocol";
-import { MemoryCredentialPane } from "./settings/MemoryCredentialPane";
 
 import { takeSettingsIntent } from "./pageIntents";
 export { SETTINGS_INTENT_KEY, setSettingsIntent, type SettingsGroupId } from "./pageIntents";
@@ -71,6 +52,7 @@ const FEATURE_SETTINGS_GROUPS: ReadonlySet<GroupId> = new Set([
   "interaction",
   "voice",
   "context",
+  "files",
   "tasks",
   "models",
   "permissions",
@@ -100,11 +82,30 @@ function extractEmbedLivePatch(patch: Partial<AppSettings>): Partial<AppSettings
 }
 
 /** Reuse the global provider; standalone settings surfaces keep a local demo boundary. */
-export function SettingsPage(props: Parameters<typeof SettingsPageContent>[0]) {
-  return <SettingsScopeProvider><ConversationWidthProvider><SettingsPageContent {...props} /></ConversationWidthProvider></SettingsScopeProvider>;
+type SettingsDemo = typeof import("./preview/settingsPreview");
+type DemoState = {
+  app: ReturnType<SettingsDemo["usePreviewAppSettings"]>;
+  runtime: RuntimeDemoApi;
+  defaults: AppSettings;
+  approval: ApprovalModeId;
+};
+type SettingsProps = Parameters<typeof SettingsPageContent>[0];
+const PreviewSettings = lazyPanel(async () => {
+  const demo = await import("./preview/settingsPreview");
+  return { default: function Preview(props: SettingsProps) {
+    const app = demo.usePreviewAppSettings();
+    const runtime = demo.useRuntimeDemo();
+    return <SettingsPageContent {...props} demo={{ app, runtime, defaults: demo.PREVIEW_APP_SETTINGS, approval: demo.PREVIEW_APPROVAL_MODE }} />;
+  } };
+});
+
+export function SettingsPage(props: SettingsProps) {
+  const { preview } = usePreviewMode();
+  return <SettingsScopeProvider><ConversationWidthProvider><SettingsRegistryProvider workspaceId={props.workspaceId} client={props.client} context={props.nativeContext}>{preview ? <PreviewSettings {...props} /> : <SettingsPageContent {...props} />}</SettingsRegistryProvider></ConversationWidthProvider></SettingsScopeProvider>;
 }
 
 function SettingsPageContent({
+  demo,
   client,
   approvalMode,
   onSetApprovalMode,
@@ -120,6 +121,8 @@ function SettingsPageContent({
   onOpenModels,
   memoryTargetId = null,
 }: {
+  workspaceId?: string | undefined;
+  demo?: DemoState;
   client?: import("@omp-studio/client-contract").StudioClient;
   /** 当前 Runtime 审批模式；undefined = 无 Runtime 快照。 */
   approvalMode?: ApprovalModeId;
@@ -160,8 +163,7 @@ function SettingsPageContent({
 
   const real = useAppSettings();
   const conversationWidth = useConversationWidth();
-  const previewApp = usePreviewAppSettings();
-  const rawRuntimeDemo = useRuntimeDemo();
+
   const [flash, setFlash] = useState<string | null>(null);
   const [runtimePendingKey, setRuntimePendingKey] = useState<StudioRuntimeSettingKey | undefined>(undefined);
   const [runtimeWriteError, setRuntimeWriteError] = useState<string | undefined>(undefined);
@@ -192,14 +194,14 @@ function SettingsPageContent({
 
   const demoRuntime: RuntimeDemoApi | undefined = preview
     ? {
-      value: rawRuntimeDemo.value,
+      value: demo!.runtime.value,
       setValue: (key, value) => {
-        rawRuntimeDemo.setValue(key, value);
+        demo!.runtime.setValue(key, value);
         flashDemo();
       },
-      flag: rawRuntimeDemo.flag,
+      flag: demo!.runtime.flag,
       toggle: (key) => {
-        rawRuntimeDemo.toggle(key);
+        demo!.runtime.toggle(key);
         flashDemo();
       },
     }
@@ -238,7 +240,7 @@ function SettingsPageContent({
     ? {
       preview: true,
       app: {
-        ...previewApp.app,
+        ...demo!.app.app,
         ...(embed ? {
           theme: real.settings.theme,
           density: real.settings.density,
@@ -249,7 +251,7 @@ function SettingsPageContent({
         conversationCustomWidth: conversationWidth.customWidth,
       },
       updateApp: (patch) => {
-        previewApp.patch(patch);
+        demo!.app.patch(patch);
         conversationWidth.update(patch);
         if (embed) {
           const livePatch = extractEmbedLivePatch(patch);
@@ -260,9 +262,9 @@ function SettingsPageContent({
       resetApp: (keys) => {
         const patch: Partial<AppSettings> = {};
         for (const key of keys) {
-          (patch as Record<string, unknown>)[key] = PREVIEW_APP_SETTINGS[key];
+          (patch as Record<string, unknown>)[key] = demo!.defaults[key];
         }
-        previewApp.patch(patch);
+        demo!.app.patch(patch);
         conversationWidth.update(patch);
         if (embed) {
           const livePatch = extractEmbedLivePatch(patch);
@@ -270,7 +272,7 @@ function SettingsPageContent({
         }
         flashDemo();
       },
-      approvalMode: PREVIEW_APPROVAL_MODE,
+      approvalMode: demo!.approval,
       setApprovalMode: () => flashDemo(),
       forgetApprovals: async () => flashDemo(),
     }
@@ -305,13 +307,20 @@ function SettingsPageContent({
     }
   }
 
+  const registry = useSettingsRegistry();
+  const catalog = useMemo(() => registry.modern && registry.items.length ? buildSettingsCatalog(registry.items) : SETTINGS_CATALOG, [registry.modern, registry.items]);
+  const registryRuntime = useMemo<RuntimeSettingsCtl>(() => {
+    const registrySnapshot = Object.fromEntries(registry.items.map(item => [item.id, item.effectiveValue])) as unknown as RuntimeSettingsReadModel;
+    const registryCredential = registry.items.find(item => item.id === "hindsight.apiToken");
+    return { preview, snapshot: registrySnapshot, previewValues: registrySnapshot, activation: { configured: {}, restartRequired: [], ...(registryCredential ? { hindsightCredential: { configured: registryCredential.configured === true, source: registryCredential.source } } : {}) } };
+  }, [registry.items, preview]);
   const searchText = query.trim().toLocaleLowerCase();
-  const results = searchText ? SETTINGS_CATALOG.filter(entry => [entry.zh, entry.en, entry.id, entry.keywords].some(value => value?.toLocaleLowerCase().includes(searchText)))
+  const results = searchText ? catalog.filter(entry => [entry.zh, entry.en, entry.id, entry.keywords].some(value => value?.toLocaleLowerCase().includes(searchText)))
     .filter((entry, index, items) => items.findIndex(other => other.group === entry.group && other.zh === entry.zh && other.en === entry.en) === index) : [];
 
   useEffect(() => {
     if (!target || query.trim()) return;
-    const entry = SETTINGS_CATALOG.find(item => item.id === target);
+    const entry = catalog.find(item => item.id === target);
     if (!entry || entry.group !== group) return;
     let frame = 0;
     let attempts = 0;
@@ -325,7 +334,7 @@ function SettingsPageContent({
           || candidate.dataset.settingLabel?.toLocaleLowerCase() === lower
           || candidate.textContent?.trim().startsWith(label)
           || candidate.textContent?.trim().toLocaleLowerCase().startsWith(lower));
-      if (!element && panel && attempts >= 12) {
+      if (!element && panel && !panel.querySelector(".spinner") && attempts >= 12) {
         element = panel.querySelector<HTMLElement>("h3") ?? undefined;
       }
       if (element) {
@@ -334,19 +343,19 @@ function SettingsPageContent({
         const control = element.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex='0']");
         if (control) control.focus({ preventScroll: true });
         else { element.tabIndex = -1; element.focus({ preventScroll: true }); }
-      } else if (++attempts < (panel ? 12 : 60)) {
+      } else if (++attempts < 240) {
         frame = requestAnimationFrame(find);
       }
     };
     frame = requestAnimationFrame(find);
     const timer = window.setTimeout(() => { element?.classList.remove("settings-search-highlight"); setTarget(undefined); }, 4500);
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); element?.classList.remove("settings-search-highlight"); };
-  }, [target, group, query, zh, incoming]);
+  }, [target, group, query, zh, incoming, catalog]);
 
   const featureSettingsActive = FEATURE_SETTINGS_GROUPS.has(group)
     || Array.from(visited).some(id => FEATURE_SETTINGS_GROUPS.has(id));
 
-  const groupContent = (id: GroupId) => {
+  const legacyGroupContent = (id: GroupId) => {
     const visible = group === id;
     switch (id) {
       case "general": return <><LocalSettings ctl={ctl} section="general" /><TimeTravelSettings client={client} visible={visible} /></>;
@@ -354,10 +363,10 @@ function SettingsPageContent({
       case "interaction": return <>
         <LocalSettings ctl={ctl} section="interaction" />
         <InteractionTab ctl={ctl} prediction={undefined} />
-        <Runtime1844Rows runtime={runtime} names={GUI_GROUPS.interaction} title={zh ? "消息与回答" : "Messages and responses"} />
+        <LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.interaction} title={zh ? "消息与回答" : "Messages and responses"} />
         {preview || nativeContext?.capabilities?.capabilities.some(item => item.id === "prediction.status" && item.grade !== "unavailable")
           ? <PredictionSettingsPane client={client} context={nativeContext} visible={visible} />
-          : <><Runtime1844Rows runtime={runtime} names={["spelling.autocomplete"]} title={zh ? "预测输入" : "Predictive input"} />{predictionAvailable ? <PredictionSettings client={client} sessionId={predictionSessionId} available={predictionAvailable} /> : null}</>}
+          : <><LegacyRuntimeRows runtime={runtime} names={["spelling.autocomplete"]} title={zh ? "预测输入" : "Predictive input"} />{predictionAvailable ? <PredictionSettings client={client} sessionId={predictionSessionId} available={predictionAvailable} /> : null}</>}
         <FeatureSettingsPane group="interaction" client={client} context={nativeContext} visible={visible} />
         <NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["titles"]} />
       </>;
@@ -365,18 +374,37 @@ function SettingsPageContent({
         const voiceClient = dictationClient ?? client, voiceContext = dictationContext ?? nativeContext;
         return <><DictationSettingsPane client={voiceClient} context={voiceContext} localRecognition={dictationContext !== undefined} visible={visible} {...(onDictationModels ? { onModels: onDictationModels } : {})} /><FeatureSettingsPane group="voice" client={voiceClient} context={voiceContext} visible={visible} /></>;
       }
-      case "context": return <><ContextTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.context} inspectBackend={inspectBackend} title={zh ? "压缩与记忆" : "Compaction and memory"} /><MemoryCredentialPane runtime={runtime} targetId={memoryTargetId} client={client} inspect={inspectBackend === "hindsight"} /><p className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型专属压缩阈值" : "Manage per-model compaction thresholds"}</button></p><FeatureSettingsPane group="context" excludeKeys={["retry.fallbackOn"]} client={client} context={nativeContext} visible={visible} /></>;
-      case "files": return <><FileViewerSettings /><FilesTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.files} title={zh ? "编辑、诊断与 Shell" : "Editing, diagnostics and shell"} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["tools"]} /><TodoBackendSettings client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="files" client={client} context={nativeContext} visible={visible} /></>;
-      case "tasks": return <><TasksTab demo={demoRuntime} runtime={runtime} /><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.tasks} title={zh ? "子任务与代理" : "Subagents and tasks"} /><SessionBudgetPane client={client} sessionId={nativeContext?.sessionId} available={nativeContext?.available === true} visible={visible} capabilities={nativeContext?.capabilities} /><FeatureSettingsPane group="tasks" excludeKeys={["bash.gitGuard"]} client={client} context={nativeContext} visible={visible} /><SessionWorktreesPane client={client} context={nativeContext} visible={visible} onOpenWorkspace={onOpenWorktree} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["advisor"]} /><AdvisorConfigPane client={client} context={nativeContext} visible={visible} /></>;
-      case "models": return <><div className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("providers")}>{zh ? "管理 Provider" : "Manage providers"}</button><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型角色" : "Manage model roles"}</button></div><Runtime1844Rows runtime={runtime} names={GUI_GROUPS.models} title={zh ? "模型服务与重试" : "Model services and retries"} /><Runtime1830Rows runtime={runtime} demo={demoRuntime} /><RuntimeUpgradeRows runtime={runtime} demo={demoRuntime} /><FeatureSettingsPane group="models" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="auxiliary" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="context" keys={["retry.fallbackOn"]} client={client} context={nativeContext} visible={visible} /></>;
-      case "permissions": return <><PermissionsTab ctl={ctl} /><FeatureSettingsPane group="permissions" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="tasks" keys={["bash.gitGuard"]} client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="shell" client={client} context={nativeContext} visible={visible} /></>;
+      case "context": return <><ContextTab demo={demoRuntime} runtime={runtime} /><LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.context} inspectBackend={inspectBackend} title={zh ? "压缩与记忆" : "Compaction and memory"} /><MemoryCredentialPane runtime={runtime} targetId={memoryTargetId} client={client} inspect={inspectBackend === "hindsight"} /><p className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型专属压缩阈值" : "Manage per-model compaction thresholds"}</button></p><FeatureSettingsPane group="context" excludeKeys={["retry.fallbackOn"]} client={client} context={nativeContext} visible={visible} /></>;
+      case "files": return <><TerminalSettings ctl={ctl} /><FileViewerSettings /><FilesTab demo={demoRuntime} runtime={runtime} /><LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.files} title={zh ? "编辑、诊断与 Shell" : "Editing, diagnostics and shell"} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["tools"]} /><TodoBackendSettings client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="files" client={client} context={nativeContext} visible={visible} /></>;
+      case "tasks": return <><TasksTab demo={demoRuntime} runtime={runtime} /><LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.tasks} title={zh ? "子任务与代理" : "Subagents and tasks"} /><SessionBudgetPane client={client} sessionId={nativeContext?.sessionId} available={nativeContext?.available === true} visible={visible} capabilities={nativeContext?.capabilities} /><FeatureSettingsPane group="tasks" excludeKeys={["bash.gitGuard"]} client={client} context={nativeContext} visible={visible} /><SessionWorktreesPane client={client} context={nativeContext} visible={visible} onOpenWorkspace={onOpenWorktree} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["advisor"]} /><AdvisorConfigPane client={client} context={nativeContext} visible={visible} /></>;
+      case "models": return <><div className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("providers")}>{zh ? "管理 Provider" : "Manage providers"}</button><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型角色" : "Manage model roles"}</button></div><LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.models} title={zh ? "模型服务与重试" : "Model services and retries"} /><Runtime1830Rows runtime={runtime} demo={demoRuntime} /><RuntimeUpgradeRows runtime={runtime} demo={demoRuntime} /><FeatureSettingsPane group="models" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="auxiliary" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="context" keys={["retry.fallbackOn"]} client={client} context={nativeContext} visible={visible} /></>;
+      case "permissions": return <><PermissionsTab ctl={ctl} demo={demoRuntime} runtime={runtime} /><FeatureSettingsPane group="permissions" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="tasks" keys={["bash.gitGuard"]} client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="shell" client={client} context={nativeContext} visible={visible} /></>;
       case "maintenance": return <><OfficeComponentSettings /><LocalSettings ctl={ctl} section="maintenance" /><AdvancedTab demo={demoRuntime} runtime={runtime} /><FeatureSettingsPane group="experimental" client={client} context={nativeContext} visible={visible} /><FeatureSettingsPane group="maintenance" client={client} context={nativeContext} visible={visible} /><ArtifactStorageSettings client={client} /><NativePreferencesPane client={client} context={nativeContext} visible={visible} groups={["diagnostics"]} /></>;
       case "unsupported": return <UnsupportedSettings />;
     }
   };
 
+  const groupContent = (id: GroupId) => {
+    if (!registry.modern || id === "unsupported") return legacyGroupContent(id);
+    const visible = group === id;
+    const settings = <SettingsRegistryPane group={id} inspectBackend={inspectBackend} />;
+    const custom = <RegistryCustomControls group={id} items={registry.items} client={client} context={nativeContext} visible={visible} disabled={registry.busy || registry.loading || !registry.supports("settings.value.set")} runtime={registryRuntime} memoryTargetId={memoryTargetId} onSaved={() => { void registry.refresh(); }} save={registry.save} clear={registry.clear} onDictationModels={onDictationModels} />;
+    switch (id) {
+      case "general": return <><LocalSettings ctl={ctl} section="general" /><TimeTravelSettings client={client} visible={visible} />{settings}</>;
+      case "appearance": return <><LocalSettings ctl={ctl} section="appearance" /><BackgroundSettingsPane ctl={ctl} visible={visible} onDemoAction={flashDemo} />{settings}</>;
+      case "interaction": return <><LocalSettings ctl={ctl} section="interaction" /><InteractionTab ctl={ctl} prediction={undefined} /><PredictionSettingsPane client={client} context={nativeContext} visible={visible} />{settings}</>;
+      case "voice": return <>{custom}{settings}</>;
+      case "context": return <>{settings}{custom}<p className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型专属压缩阈值" : "Manage per-model compaction thresholds"}</button></p></>;
+      case "files": return <><TerminalSettings ctl={ctl} /><FileViewerSettings />{settings}{custom}</>;
+      case "tasks": return <><SessionBudgetPane client={client} sessionId={nativeContext?.sessionId} available={nativeContext?.available === true} visible={visible} capabilities={nativeContext?.capabilities} />{settings}{custom}<SessionWorktreesPane client={client} context={nativeContext} visible={visible} onOpenWorkspace={onOpenWorktree} /><AdvisorConfigPane client={client} context={nativeContext} visible={visible} /></>;
+      case "models": return <><div className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("providers")}>{zh ? "管理 Provider" : "Manage providers"}</button><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型角色" : "Manage model roles"}</button></div>{settings}</>;
+      case "permissions": return <><PermissionsTab ctl={ctl} demo={demoRuntime} runtime={runtime} registry />{settings}</>;
+      case "maintenance": return <><OfficeComponentSettings /><LocalSettings ctl={ctl} section="maintenance" /><AdvancedTab demo={demoRuntime} runtime={runtime} />{settings}<ArtifactStorageSettings client={client} /></>;
+    }
+  };
+
   return (
-    <FeatureSettingsProvider client={client} context={nativeContext} active={featureSettingsActive}>
+    <FeatureSettingsProvider client={client} context={nativeContext} active={!registry.modern && featureSettingsActive}>
     <div className="page-wide set-layout">
       <aside className="settings-sidebar">
         <label className="settings-search-label" htmlFor="settings-search">{zh ? "搜索设置" : "Search settings"}</label>
@@ -401,7 +429,7 @@ function SettingsPageContent({
               id={`set-${id}`} key={id} role="tabpanel" aria-labelledby={`setTab-${id}`} tabIndex={0}>
               {id !== "unsupported" ? <><h3>{label}{preview && marks ? <span className="chip amber xs demo-chip">{t("common.demo")}</span> : null}</h3>
                 <p className="desc">{zh ? "本机外观和应用偏好保存在此设备；运行设置可选择用户配置或当前会话。" : "Appearance and app preferences are stored on this device; Runtime settings can target user configuration or the current session."}</p></> : null}
-              {id !== "general" && id !== "appearance" && id !== "unsupported" ? <label className="settings-scope small muted">{zh ? "运行设置保存到" : "Save Runtime settings to"}<AppSelect className="select" aria-label={zh ? "运行设置保存范围" : "Runtime setting scope"} value={scope} onChange={event => setScope(event.target.value as "global" | "session")}><option value="global">{zh ? "用户配置" : "User configuration"}</option><option value="session">{zh ? "仅当前会话" : "Current session only"}</option></AppSelect></label> : null}
+              {id !== "unsupported" && (registry.modern || id !== "general" && id !== "appearance") ? <label className="settings-scope small muted">{zh ? "运行设置保存到" : "Save Runtime settings to"}<AppSelect className="select" aria-label={zh ? "运行设置保存范围" : "Runtime setting scope"} value={scope} onChange={event => setScope(event.target.value as "global" | "session")}><option value="global">{zh ? "用户配置" : "User configuration"}</option><option value="session">{zh ? "仅当前会话" : "Current session only"}</option></AppSelect></label> : null}
               {groupContent(id)}
             </div>)}
         </div>
@@ -410,6 +438,48 @@ function SettingsPageContent({
     </FeatureSettingsProvider>
   );
 }
-import { PredictionSettings } from "./settings/PredictionSettings";
-import { AdvisorConfigPane } from "./settings/AdvisorConfigPane";
-import { SessionBudgetPane } from "./models/SessionBudgetPane";
+
+const TodoBackendSettings = lazyPanel(() => import("./settings/TodoBackendSettings").then(module => ({ default: module.TodoBackendSettings })));
+
+const FileViewerSettings = lazyPanel(() => import("./files/FileViewerSettings").then(module => ({ default: module.FileViewerSettings })));
+const OfficeComponentSettings = lazyPanel(() => import("./files/FileViewerSettings").then(module => ({ default: module.OfficeComponentSettings })));
+
+const TerminalSettings = lazyPanel(() => import("./settings/TerminalSettings").then(module => ({ default: module.TerminalSettings })));
+
+const SessionWorktreesPane = lazyPanel(() => import("./workspaces/SessionWorktreesPane").then(module => ({ default: module.SessionWorktreesPane })));
+
+const BackgroundSettingsPane = lazyPanel(() => import("./settings/BackgroundSettingsPane").then(module => ({ default: module.BackgroundSettingsPane })));
+
+const FeatureSettingsPane = lazyPanel(() => import("./settings/FeatureSettingsPane").then(module => ({ default: module.FeatureSettingsPane })));
+
+const DictationSettingsPane = lazyPanel(() => import("./settings/DictationSettingsPane").then(module => ({ default: module.DictationSettingsPane })));
+
+const PredictionSettingsPane = lazyPanel(() => import("./settings/PredictionSettingsPane").then(module => ({ default: module.PredictionSettingsPane })));
+
+const NativePreferencesPane = lazyPanel(() => import("./settings/NativePreferencesPane").then(module => ({ default: module.NativePreferencesPane })));
+
+const ArtifactStorageSettings = lazyPanel(() => import("./media/ArtifactLibraryPane").then(module => ({ default: module.ArtifactStorageSettings })));
+
+const PredictionSettings = lazyPanel(() => import("./settings/PredictionSettings").then(module => ({ default: module.PredictionSettings })));
+
+const AdvisorConfigPane = lazyPanel(() => import("./settings/AdvisorConfigPane").then(module => ({ default: module.AdvisorConfigPane })));
+
+const SessionBudgetPane = lazyPanel(() => import("./models/SessionBudgetPane").then(module => ({ default: module.SessionBudgetPane })));
+
+const ContextTab = lazyPanel(() => import("./settings/SettingsPanels").then(module => ({ default: module.ContextTab })));
+const FilesTab = lazyPanel(() => import("./settings/SettingsPanels").then(module => ({ default: module.FilesTab })));
+const InteractionTab = lazyPanel(() => import("./settings/SettingsPanels").then(module => ({ default: module.InteractionTab })));
+const PermissionsTab = lazyPanel(() => import("./settings/SettingsPanels").then(module => ({ default: module.PermissionsTab })));
+const TasksTab = lazyPanel(() => import("./settings/SettingsPanels").then(module => ({ default: module.TasksTab })));
+
+const AdvancedTab = lazyPanel(() => import("./settings/UpdateSettings").then(module => ({ default: module.AdvancedTab })));
+
+const Runtime1830Rows = lazyPanel(() => import("./settings/ModelServicesSettings").then(module => ({ default: module.Runtime1830Rows })));
+const RuntimeUpgradeRows = lazyPanel(() => import("./settings/ModelServicesSettings").then(module => ({ default: module.RuntimeUpgradeRows })));
+
+const LegacyRuntimeRows = lazyPanel(() => import("./settings/registry/customControls").then(module => ({ default: module.LegacyRuntimeRows })));
+const RegistryCustomControls = lazyPanel(() => import("./settings/registry/customControls").then(module => ({ default: module.RegistryCustomControls })));
+
+const UnsupportedSettings = lazyPanel(() => import("./settings/UnsupportedSettings").then(module => ({ default: module.UnsupportedSettings })));
+
+const MemoryCredentialPane = lazyPanel(() => import("./settings/MemoryCredentialPane").then(module => ({ default: module.MemoryCredentialPane })));

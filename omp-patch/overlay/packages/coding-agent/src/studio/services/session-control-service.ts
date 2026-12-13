@@ -1,3 +1,5 @@
+import { StudioDomainError } from "../domain-error";
+import type { RichTextPart } from "@oh-my-pi/pi-wire";
 import { AgentBusyError } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { rasterizeSvg } from "@oh-my-pi/pi-natives";
@@ -28,6 +30,7 @@ export interface SessionControlSession {
 		text: string,
 		options?: {
 			images?: ImageContent[];
+			richText?: readonly RichTextPart[];
 			prependMessages?: CustomMessage[];
 			/** Deliver as a hidden `developer` message instead of a visible user turn. */
 			synthetic?: boolean;
@@ -37,8 +40,16 @@ export interface SessionControlSession {
 			onPromptStarted?: () => void;
 		},
 	): Promise<boolean>;
-	steer(text: string, images?: ImageContent[], options?: { prependMessages?: CustomMessage[] }): Promise<void>;
-	followUp(text: string, images?: ImageContent[], options?: { prependMessages?: CustomMessage[] }): Promise<void>;
+	steer(
+		text: string,
+		images?: ImageContent[],
+		options?: { prependMessages?: CustomMessage[]; richText?: readonly RichTextPart[] },
+	): Promise<void>;
+	followUp(
+		text: string,
+		images?: ImageContent[],
+		options?: { prependMessages?: CustomMessage[]; richText?: readonly RichTextPart[] },
+	): Promise<void>;
 	promptCustomMessage?(
 		message: SessionControlPrelude,
 		options?: { streamingBehavior?: "steer" | "followUp"; queueOnly?: boolean },
@@ -65,7 +76,7 @@ export interface ContinueTurnOutcome {
 	readonly mode: "restored" | "continue" | "none";
 }
 
-export class SessionControlError extends Error {
+export class SessionControlError extends StudioDomainError {
 	constructor(
 		readonly code:
 			| "BUSY_STREAMING"
@@ -75,10 +86,10 @@ export class SessionControlError extends Error {
 			| "INTERACTION_REQUIRED"
 			| "INVALID_ARGUMENT",
 		message: string,
-		readonly retryable = false,
-		readonly details?: Record<string, unknown>,
+		retryable = false,
+		details?: Record<string, unknown>,
 	) {
-		super(message);
+		super(code, message, retryable, details);
 		this.name = "SessionControlError";
 	}
 }
@@ -340,11 +351,12 @@ export class SessionControlService {
 		text: string,
 		images?: readonly unknown[],
 		preludes?: readonly CustomMessage[],
+		richText?: readonly RichTextPart[],
 	): Promise<{ started: boolean }> {
 		const checkOwner = captureStudioSessionInput(this.#session);
 		this.#assertNotCompacting("send a prompt");
 		if (this.#session.isStreaming) {
-			await this.followUp(text, images, preludes);
+			await this.followUp(text, images, preludes, richText);
 			return { started: false };
 		}
 		this.#maybeStartTitleGeneration(text);
@@ -353,13 +365,14 @@ export class SessionControlService {
 			checkOwner();
 			const started = await this.#session.prompt(text, {
 				images: preparedImages,
+				...(richText ? { richText } : {}),
 				...(preludes !== undefined && preludes.length > 0 ? { prependMessages: [...preludes] } : {}),
 			});
 			return { started };
 		} catch (error) {
 			if (error instanceof AgentBusyError) {
 				checkOwner();
-				await this.followUp(text, images, preludes);
+				await this.followUp(text, images, preludes, richText);
 				return { started: false };
 			}
 			throw this.#mapBusy(error);
@@ -371,6 +384,7 @@ export class SessionControlService {
 		text: string,
 		images?: readonly unknown[],
 		preludes?: readonly SessionControlPrelude[],
+		richText?: readonly RichTextPart[],
 	): Promise<{ queued: true; pendingMessages: number }> {
 		const checkOwner = captureStudioSessionInput(this.#session);
 		this.#assertNotCompacting("steer the session");
@@ -379,10 +393,9 @@ export class SessionControlService {
 			await this.#beforeQueuedUserTurn?.();
 			const preparedImages = await this.#prepareImages(images);
 			checkOwner();
-			await this.#session.steer(
-				text,
-				preparedImages,
-				preludes?.length
+			await this.#session.steer(text, preparedImages, {
+				...(richText ? { richText } : {}),
+				...(preludes?.length
 					? {
 							prependMessages: preludes.map(prelude => ({
 								role: "custom" as const,
@@ -390,8 +403,8 @@ export class SessionControlService {
 								...prelude,
 							})),
 						}
-					: undefined,
-			);
+					: {}),
+			});
 		} catch (error) {
 			throw this.#mapBusy(error);
 		}
@@ -403,6 +416,7 @@ export class SessionControlService {
 		text: string,
 		images?: readonly unknown[],
 		preludes?: readonly SessionControlPrelude[],
+		richText?: readonly RichTextPart[],
 	): Promise<{ queued: true; pendingMessages: number }> {
 		const checkOwner = captureStudioSessionInput(this.#session);
 		this.#assertNotCompacting("queue a follow-up");
@@ -411,10 +425,9 @@ export class SessionControlService {
 			if (!this.#session.isStreaming) await this.#beforeQueuedUserTurn?.();
 			const preparedImages = await this.#prepareImages(images);
 			checkOwner();
-			await this.#session.followUp(
-				text,
-				preparedImages,
-				preludes?.length
+			await this.#session.followUp(text, preparedImages, {
+				...(richText ? { richText } : {}),
+				...(preludes?.length
 					? {
 							prependMessages: preludes.map(prelude => ({
 								role: "custom" as const,
@@ -422,8 +435,8 @@ export class SessionControlService {
 								...prelude,
 							})),
 						}
-					: undefined,
-			);
+					: {}),
+			});
 		} catch (error) {
 			throw this.#mapBusy(error);
 		}

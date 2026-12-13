@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web 访问新增可选访问密码：在桌面端设置后，浏览器可直接用密码登录，配对码仍可用；密码只保存 scrypt 哈希，失败尝试按来源退避，修改或清除会断开密码登录的设备。
 - The Web workbench can open the desktop's connected SSH / WSL / container targets while the desktop app is running, forwarding their projects, conversations, files and remote terminals; without the desktop it still shows only this Host's local projects.
 - Web access now supports an optional long-lived password alongside one-time pairing codes. Only an scrypt hash is stored, failed attempts back off per source, and changing or clearing the password signs out password-created sessions.
+- 侧栏把分叉出的对话收在来源会话下，用连线标出来路，可整支折叠；分叉行的右键菜单可把它移出所在分支，之后也能移回。
 
 ### Fixed
 
@@ -210,34 +211,127 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 修复从上游仓库迁到 `Yealove/omp-studio` 后「检查更新」报「更新状态损坏」的问题：旧更新日志里的签名清单属于另一个发布仓库，验证必然失败；现在识别发布仓库不一致后清空旧日志与序号水位（fork 目录从 sequence 2 重新计数），自动更新恢复正常。
 - Fix "update state is corrupted" after moving to the `Yealove/omp-studio` release feed: the old journal's signed manifests belong to the previous repository and can never verify again; a journal from another release repository is now discarded together with its sequence watermarks (the fork catalog restarts at sequence 2), so automatic updates recover.
 
-## [0.2.16] - 2026-12-08
+## [0.2.16] - 2026-12-11
+
+### Added
+
+- Composer 未发送草稿支持重启恢复，侧栏标记有草稿的会话；支持的附件与引用独立保存，不持久化临时秘密值和进程内引用。
+  Restore unsent Composer drafts after restart and show draft indicators in the sidebar; persist supported attachments/references separately, but not ephemeral secrets or process-only references.
+- 新增会话引用、活动中心与生成速度图表，便于定位相关会话、查看后台活动和检查请求/生成过程。
+  Add session references, an Activity Center and generation-speed charts for locating conversations, reviewing background activity and inspecting request/generation intervals.
+- 兼容 Runtime 支持对话回退与撤销、已保存分支导航，以及不打断原会话的分叉；文件恢复仅针对 Runtime 跟踪且通过安全检查的变更。
+  Add compatible-Runtime rewind/undo, saved-branch navigation and forks that leave the source conversation running; file restoration is limited to safe, Runtime-tracked changes.
+- 终端新增可配置的右键菜单，支持剪贴板操作、全选、清屏与终端 URL；保留 TUI 鼠标上报的普通右键行为。
+  Add a configurable terminal context menu for clipboard actions, select all, clear and terminal URLs while preserving ordinary right-click for TUI mouse reporting.
+- macOS 本地源码打包可在 Intel Mac 上原生构建 darwin-x64 应用、DMG 与更新 ZIP；交叉构建仍被拒绝，官方发布仍仅提供 Apple Silicon。
+  Build local darwin-x64 apps, DMGs and update ZIPs natively from source on Intel Macs; cross-builds remain refused and official downloads remain Apple Silicon only.
 
 ### Changed
 
+- 切换对话时保留工作台状态、草稿与阅读位置，大型对话记录分段准备。Windows x64 正式包同机对照中，暖切正文就绪中位数从 v0.2.15 的 517.5 ms 降至 189.1 ms，冷切中位数从 931.3 ms 降至 572.9 ms。
+  Preserve workbench state, drafts and reading position across conversation switches and prepare large transcripts in stages. In matched Windows x64 release builds, median warm transcript readiness fell from 517.5 ms in v0.2.15 to 189.1 ms. Median cold readiness fell from 931.3 ms to 572.9 ms. [双语实测图表 / Benchmark charts](docs/releases/v0.2.16.md)
+- Runtime patchset 更新至 `19.4.3-studio.6`；恢复时优先尝试复用现有 Bridge，并限制自动恢复与启动错误摘要。
+  Update the Runtime patchset to `19.4.3-studio.6`; recovery prefers an existing Bridge where possible and bounds automatic retries and startup error summaries.
+- 更多 Runtime 设置现在有简体中文名称、说明和选项。切换语言时保留正在编辑的设置。
+  More Runtime settings now have Simplified Chinese names, descriptions and options. Switching languages preserves edits in progress.
 - 远程工作区可直接使用本机麦克风：语音由本机 Runtime 识别，只把文字填入当前草稿，音频不经过 Bridge、远端无需安装语音模型；内存恢复仍归属原远端会话。
 - Use the local microphone in remote workspaces: the local Runtime transcribes, only text enters the current draft, audio never crosses the bridge, and the remote host needs no speech model. In-memory recovery still belongs to the original remote conversation.
 
 ### Fixed
 
+- 修复分支回退/分叉、会话切换和过期读取可能导致的旧内容或错误工作区状态；保留来源会话流式任务。
+  Fix stale content or workspace state around branch rewind/fork, conversation switching and delayed reads; preserve streaming work in the source conversation.
+- 修复同名技能的身份混淆，并改进 Runtime 启动失败诊断与桌面活动提醒。
+  Prevent same-named skills from being confused and improve Runtime startup diagnostics and desktop activity notifications.
+- 修复长回复流式显示和切换会话时旧内容持续占用内存的问题。桌面工作台崩溃后会尝试重新加载窗口并连接原有后台会话，多次失败后可手动重试。
+  Release memory held by earlier renders during long replies and conversation switches. If the desktop workbench crashes, Studio tries to reload the window and reconnect to existing background sessions, then offers a manual retry if recovery keeps failing.
 - 修复工作区注册表里存过空名称（例如以 `/` 作为工作区）时整个注册表校验失败、远端 Host 无法启动，进而把启动错误误报为「容器内缺少 `/bin/sh`」的问题；启动失败现在会带上 `server.log` 的末尾原因。
 - Fix a remote Host that failed to start when the workspace registry contained an empty display name (for example a workspace at `/`), which used to be misreported as a missing container `/bin/sh`; startup failures now include the tail of `server.log`.
 - 容器与 SSH 连接失败时，错误信息会指出实际缺失的命令（如 `tar`）或容器用户、工作目录问题，原始诊断写入 Host 日志（诊断中心 → 打开日志目录），不再只提示「缺少 /bin/sh 或所需命令」。
 - Container and SSH failures now name the missing command (for example `tar`), user, or working directory, and write raw diagnostics to the Host log (Diagnostics → Open Logs Directory) instead of only reporting a missing `/bin/sh`.
 
-## [0.2.15] - 2026-12-07
+## [0.2.15] - 2026-12-08
 
 ### Added
 
+- Composer 引用菜单接入原生分类搜索，支持目录连续补全、命名空间与内部 URI；主输入框可将开头的可用本地子代理地址作为消息收件人。
+  Add categorized native Composer references with directory continuation, namespaces and internal URIs, and allow an eligible local subagent at the start of the main Composer to become the recipient.
+- 大段粘贴提供包裹块、折叠芯片、展开编辑和会话文件四种方式；媒体导入显示进度并支持取消，单附件上限 64 MiB。
+  Add wrapped-block, collapsed-chip, expanded-edit and session-file choices for large pastes, plus cancellable media imports with progress and a 64 MiB per-attachment limit.
+- 接入秘密粘贴检测、会话锁芯片、显式授权的命名秘密元数据和加密保存；秘密值使用私有输入通道，含秘密的长文本不保存为普通文件。
+  Add secret-paste detection, session-bound lock chips, explicit access to named-secret metadata and encrypted storage; values use the private input channel, and detected secret content cannot become an ordinary paste file.
+- 新增会话定时提示的添加、查看与取消，支持相对时长、本地时间和可用的额度恢复时间；待发提示阻止空闲回收，退出时提醒。
+  Add session scheduled prompts with relative/local/reset times, listing and cancellation. Pending prompts prevent idle recycling and appear in exit confirmation; delivery requires the session to remain running.
+- 支持会话 temperature、topP、topK 覆盖与恢复继承，以及当前服务商 OAuth 账户固定/取消固定，并区分手动固定和自动亲和。
+  Add per-session temperature/topP/topK overrides and inheritance reset, plus OAuth account pinning/unpinning that distinguishes explicit selection from automatic affinity.
+- 接入原生严格审批快捷键、清空/中断/退出确认和粘贴阈值偏好，冷草稿与应用退出无需启动 Runtime 即可读取全局/项目配置。
+  Respect native strict approval keys, clear/interrupt/exit confirmation and large-paste preferences, including global/project reads for cold drafts and app exit without starting a Runtime.
+- 自定义模型和目录覆盖补齐请求兼容开关、thinking 格式、会话/缓存请求头、音色和语音格式，支持显式关闭及恢复继承。
+  Extend custom models and catalog overrides with request compatibility switches, thinking formats, session/cache headers, voices and speech formats, including explicit false and inheritance reset.
+- 模型供应商支持品牌标识、网站图标、本地上传和自定义字母图标，选择保存在本机。
+  Model providers support brand marks, site icons, local uploads and custom monograms, with preferences stored locally.
+- 工具调用行与折叠摘要展示模型查看过的图片，支持大图预览和截图跳转；连续工具链按响应轮次交替显示色带。
+  Show viewed images in tool rows and collapsed summaries, with full-size previews and frame links, and alternate rail colors by response round.
+- MCP 支持当前进程内动态挂载、卸载、重启与信息请求的接受/拒绝/取消；已学习技能可查看来源及授权历史关联，并可忘记后刷新。
+  Add process-scoped MCP mounting, unmounting, restart and elicitation accept/decline/cancel; inspect learned-skill provenance and authorized history links, or forget a skill and refresh it.
+- 新增 GitLab Issues/MR、讨论、文件差异和流水线读取面板，以及协调原生会话记录的项目迁移。GitLab 读取需要已登录的 glab。
+  Add GitLab issue/MR, discussion, diff and pipeline reading with authenticated glab, plus project relocation coordinated with native session records.
+- 新增 Working Memory/Model Size 评测入口（参数量为估算）、进程报告/内存/可用 CPU profile 采集、凭据加密诊断和预测统计；Live 适配原生 26 个音色。
+  Add Working Memory/Model Size evaluation with estimated parameter counts, process/memory/available CPU-profile capture, auth-encryption diagnostics and prediction statistics; expose the native set of 26 Live voices.
 - 新增「容器」工作位置：附加到已运行的 Linux Dev Container，在容器内运行 Agent、Git、文件和终端；当前版本不读取 `devcontainer.json`，也不会启动或重建容器。[使用说明](docs/devcontainer-workspaces.md)
 - Add a Container execution target that attaches to an existing running Linux Dev Container and runs the Agent, Git, files and terminals inside it. This version does not read `devcontainer.json` or start/rebuild containers. [Guide](docs/devcontainer-workspaces.md)
 
 ### Changed
 
+- 内置 Runtime 从 19.2.1 升级到 OMP 19.4.3，正式身份为 19.4.3-studio.1；审批、并发工具、Browser Relay v2、Jinja2 模板和焦点子代理命令使用原生语义。
+  Upgrade the bundled Runtime from 19.2.1 to OMP 19.4.3, released as 19.4.3-studio.1, using native approval, concurrent-tool, Browser Relay v2, Jinja2 and focused-subagent semantics.
+- 新对话先建立草稿，按需启动 Runtime；复用常驻工作台壳和环境读取，隔离各目标草稿、模型/预设与 thinking 选择。
+  Stage new conversations as drafts and start the Runtime on demand; reuse the persistent workbench and environment reads while isolating draft/model/preset/thinking choices by target.
+- 模型目录增加 models.dev、OpenRouter、Studio CDN 和 GitHub 回退与过期更新，补齐缺失的图像/工具/费用/上下文/thinking 信息，同时保留手动配置。
+  Refresh model catalogs through models.dev, OpenRouter, Studio CDN and GitHub fallbacks, enriching missing vision/tools/pricing/context/thinking metadata while preserving manual configuration.
+- 统一设置按原生目录分组、搜索和显示六类来源；敏感值只返回配置状态，预览数据按需加载，中英文实时切换保留编辑状态。
+  Group and search settings from the native registry with six source types; return only sensitive-setting status, load fixtures on demand and preserve editing state during live language changes.
+- 模型配置使用 YAML 文档节点写入，Provider 草稿与保存共用映射，保留配置注释、未知字段、换行格式和既有凭据；拆分 Runtime 服务组装、Host 领域路由及桌面单 Worker 生命周期。
+  Use YAML document edits and one provider mapping for previews and saves, preserving comments, unknown fields, line endings and stored credentials; separate Runtime service assembly, Host domain routing and desktop single-worker lifecycle.
+- 将队列富文本对账移至 Runtime overlay；统计数据库解除循环依赖并在独立 Worker 中聚合，反汇编 Worker 共用分页与备份逻辑。
+  Move queued rich-text reconciliation into the Runtime overlay, remove the stats database cycle and aggregate usage in a Worker, and share disassembler paging/backup logic.
+- 图片窗口缩放控件移到标题行，编辑工具采用浮窗；支持旋转、翻转、比例裁剪、画笔/矩形/箭头/文字、撤销及复制/另存副本。JPEG 保持 JPEG，其余导出 PNG，不覆盖原文件。
+  Move image zoom into the title row and editing tools into an overlay; support rotation, flips, aspect crops, pen/rectangle/arrow/text, undo and copy/save of edited copies. Keep JPEG output for JPEG sources and use PNG otherwise, without overwriting the source.
+- 思考与工具叙述使用 Markdown；长工具正文限高滚动，Grep 命中突出显示，长路径可展开；浏览器画面支持 screencast 并减少过期帧积压。
+  Render thinking/tool narratives as Markdown, constrain long tool bodies, highlight grep matches and reveal full paths; use browser screencast where available and avoid stale-frame buildup.
+- 服务商错误可折叠或关闭，侧栏失败状态随后续成功清除；画布节点显示生成时刻与耗时。
+  Make provider errors collapsible/dismissible and clear sidebar failure status after later success; show generation time and duration on Canvas nodes.
 - 桌面安装包、Runtime 更新、远端运行环境与模型目录的下载地址改由 `Yealove/omp-studio` 发布；Fork 发布流程会重新签名更新目录与远端运行环境。
 - Desktop installers, Runtime updates, remote environments and the model catalog now download from `Yealove/omp-studio`; the fork release flow re-signs update catalogs and remote environments.
 
 ### Fixed
 
+- 修复 Host 遗漏引用查询/附件导入转发，以及显式子代理失效后 Enter/Ctrl+Enter 误发主对话；保持失效收件人、正文和可取消状态。
+  Fix missing Host forwarding for Composer references/attachment imports and Enter/Ctrl+Enter falling back to the main conversation after an explicit subagent becomes unavailable; preserve the recipient and draft until it is removed.
+- 修复冷草稿粘贴和富文本丢失、模型思考档位越界、懒启动命令重复准备，以及发送回执清掉等待期间新编辑的内容。
+  Fix cold-draft paste/rich-content loss, invalid draft thinking levels, duplicate lazy command preparation and receipts clearing content edited while waiting.
+- 修复秘密粘贴与保存、数字 slash 绑定、工具拦截规则草稿、资源领域错误和活跃 Worker 回收；断连时清除秘密描述，Ask/BTW 纯文本回答框关闭秘密芯片。
+  Fix secret paste/save, numbered slash bindings, tool-rule drafts, resource domain errors and active-worker recycling; clear secret descriptors on disconnect and disable secret chips in plain-text Ask/BTW inputs.
+- 修复空或缺失配置段上的模型角色与 Web Search 保存、多工具拦截规则序列化、小写环境变量凭据保存及认证类型切换后的旧引用残留。
+  Fix model-role/Web Search saves with missing or null sections, multi-tool rule serialization, lowercase environment credentials and stale credential references after changing authentication type.
+- OAuth 本地注销后保留服务商撤销失败警告，自动刷新不再清掉警告；改进模型前缀匹配和 OpenRouter thinking 元数据，忽略伪造的 0.9×上下文输出占位上限。
+  Retain provider revocation warnings after local OAuth logout and refresh; improve prefixed model matching and OpenRouter thinking metadata, ignoring synthetic 0.9×context output-cap placeholders.
+- 修复自动压缩后轮次变更丢失、嵌套失败工具的文件变更归属，以及展开 diff 的鼠标/键盘交互；截断说明跟随当前语言。
+  Preserve turn changes across automatic compaction and parent attribution for failed nested-tool file changes; restore expanded-diff mouse/keyboard interaction and localize truncation notices.
+- 修复 Skills 与同类长工具正文无限撑高，保留 Markdown 和缺少 MIME 信息的技能正文解析；任务 Dock 保留文件名并缩短路径显示。
+  Cap Skills and similar long tool content while retaining Markdown and parsing skill bodies without MIME metadata; preserve task Dock filenames while shortening displayed paths.
+- 对空 assistant 消息、空白文本和协议占位符合并相邻工具调用；实际文字与思考内容仍分段显示。
+  Merge adjacent tool calls across empty assistant messages, blank text and protocol placeholders; preserve boundaries for meaningful text and thinking.
+- 修复浏览器下载覆盖、命名和通知语言、GitLab 审批与分页、项目迁移部分成功状态，以及正式 Runtime 重编号后的项目迁移兼容判断。
+  Fix browser download overwrite/naming/notification locale, GitLab approval/pagination, partially completed project-move state and project-migration compatibility after the stable Runtime renumbering.
+- 修复统一设置作用域、只读与忙态控制、MCP 预览重连和无标记预览提示；切换语言时保留账户、MCP、表单、Composer 及配置草稿。
+  Fix settings scope/read-only/busy behavior, MCP preview reconnects and unmarked-preview hints; preserve account, MCP, form, Composer and configuration drafts across language changes.
+- 修复诊断采集跨会话锁与安装回执后的写锁竞态；保留预测失败、未知查询和评测领域错误，统一 Forge 写操作刷新，并修复浏览器注册表探测和图形缓存重复释放。
+  Fix diagnostic capture locks across sessions and install receipt/write-lock races; preserve prediction, unknown-query and evaluation errors, unify Forge mutation refreshes, and fix browser registry probing and repeated graphic-cache release.
+- 修复 Windows 大体积 Runtime 冷启动时 daemon 在首个认证客户端连接前过早退出；用量缓存随 WAL 和本地日期变化失效，并兼容数字字符串及损坏数据行。
+  Fix premature daemon exit before the first authenticated client during Windows cold starts; invalidate usage caches for WAL/local-date changes and handle numeric strings or malformed database rows.
+- 历史批量取消归档保留失败项目以便重试，避免成功与失败结果被一起清空。
+  Retain failed entries after bulk unarchive so they can be retried instead of clearing successful and failed results together.
 - 修复模型连接测试与模型扫描把含下划线的混合大小写 API Key 当作环境变量名、导致 `401 Invalid Authorization header` 的问题；显式环境变量认证缺少变量时会直接提示。
 - Fix connection tests and model discovery treating mixed-case API keys with underscores as environment variable names, which caused `401 Invalid Authorization header`; explicit env auth now reports a missing variable directly.
 
@@ -1030,7 +1124,9 @@ Agent 改代码改嗨了、或者聊到第五轮发现方向歪了，以前想�
 
 - 初始正式版本发布，提供 OMP Studio 桌面工作台、Session 管理、审批模式与工具链集成。
 
-[Unreleased]: https://github.com/the-snowpear/omp-studio/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/the-snowpear/omp-studio/compare/v0.2.16...HEAD
+[0.2.16]: https://github.com/the-snowpear/omp-studio/compare/v0.2.15...v0.2.16
+[0.2.15]: https://github.com/the-snowpear/omp-studio/compare/v0.2.14...v0.2.15
 [0.2.10]: https://github.com/the-snowpear/omp-studio/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/the-snowpear/omp-studio/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/the-snowpear/omp-studio/compare/v0.2.7...v0.2.8

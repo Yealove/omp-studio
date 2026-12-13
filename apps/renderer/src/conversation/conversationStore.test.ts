@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { tailUtf8, type ConversationMessageItem, type ConversationRuntimeEvent, type SessionId } from "@omp-studio/client-contract";
 import { ConversationStore } from "./conversationStore";
+import { turnChangeBinds } from "./ConvoTranscript";
 import { subagentTurnRunning } from "./subagentComposerGate";
 import { timelineStructureToken, tailInterrupted } from "./conversationViewModel";
+import { sessionChangeScope, sessionTaskProgress } from "./toolMeta";
 
 function item(id: string, role: "user" | "assistant", text: string): ConversationMessageItem {
   return { kind: "message", itemId: id, parentId: null, createdAt: id, role, content: [{ type: "text", text }] };
@@ -26,6 +28,30 @@ function create(session = "session") {
   return { sessionId, frames, store: new ConversationStore({ target: { sessionId }, identity: { sessionId }, generation: 1, scheduler: frames.frame }) };
 }
 
+it.each(["result", "nested call", "oversized latest", "aborted owner"] as const)("enforces the history budget when folding a %s", scenario => {
+  const frames = scheduler(), sessionId = "session" as SessionId, turnId = "turn";
+  const store = new ConversationStore({ target: { sessionId }, identity: { sessionId }, generation: 1, scheduler: frames.frame, maxBytes: 8192 });
+  const owner = { ...item("owner", "assistant", ""), content: [{ type: "toolCall" as const, toolCallId: "parent", toolName: "bash" }] };
+  const other = item("other", "user", "a".repeat(2500));
+  const aborted = scenario === "aborted owner";
+  store.hydrate({ items: aborted ? [owner, other] : [other, owner], headCursor: "h" as never, hasMoreBefore: false });
+  if (aborted) store.applyEvent(started(sessionId, "owner"));
+  const nested = scenario === "nested call";
+  const toolCallId = nested ? "nested" : "parent";
+  store.applyEvent({ kind: "conversation.tool.started", sessionId, messageId: "owner", turnId, toolCallId, toolName: "bash", startedAt: "now",
+    ...(nested ? { parentToolCallId: "parent", arguments: { command: "x".repeat(2400) } } : {}) });
+  if (!nested) store.applyEvent({ kind: "conversation.tool.completed", sessionId, turnId, toolCallId, completedAt: "now",
+    result: { type: "toolResult", toolCallId, isError: false, output: "x".repeat(scenario === "oversized latest" ? 8000 : 2400) } });
+  store.applyEvent({ kind: aborted ? "conversation.turn.aborted" : "conversation.turn.completed", sessionId, turnId });
+  frames.flush();
+  const state = store.getSnapshot().state;
+  expect(state.items.map(row => row.itemId)).toEqual([aborted ? "other" : "owner"]);
+  expect(state.hasMoreBefore).toBe(true);
+  if (aborted) expect(state.liveTools.parent?.result?.output).toHaveLength(2400);
+  else expect(state.items[0]).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: nested ? "toolCall" : "toolResult", toolCallId })]) });
+  store.dispose();
+});
+
 it("keeps extension notifications distinct from assistant replies when the live message is reloaded", () => {
   const { store, sessionId, frames } = create();
   const extension: ConversationMessageItem = { ...item("extension", "assistant", "扩展已准备"), role: "extension" };
@@ -34,6 +60,7 @@ it("keeps extension notifications distinct from assistant replies when the live 
   store.applyEvent({ kind: "conversation.message.completed", sessionId, turnId: "turn", messageId: "extension", item: extension }, 2);
   frames.flush();
   expect(store.getSnapshot().rows).toMatchObject([{ type: "extension", text: "扩展已准备" }]);
+  expect(store.getSnapshot().state.openTurnItems).toEqual({});
   store.hydrate({ items: [extension], headCursor: "h2" as never, hasMoreBefore: false });
   expect(store.getSnapshot().rows).toMatchObject([{ type: "extension", text: "扩展已准备" }]);
   store.dispose();
@@ -82,21 +109,170 @@ it("keeps intermediate replies as prose through streaming, completion and histor
   expect(prose()).toEqual(["中途回复", "继续处理", "Shell 中途回复"]);
 });
 
-it("keeps a background tool live across the parent turn and applies its final cancellation after hydration", () => {
+it.each([
+  ["running", "completed", "succeeded"],
+  ["unknown", "failed", "failed"],
+  ["running", "cancelled", "aborted"],
+  ["unknown", "cancelled", "aborted"],
+])("settles a hydrated %s background tool as %s after its turn closes", (initial, final, status) => {
   const { store, sessionId, frames } = create();
-  const owner: ConversationMessageItem = { kind: "message", itemId: "owner", parentId: null, createdAt: "now", role: "assistant", content: [{ type: "toolCall", toolCallId: "background", toolName: "bash" }, { type: "toolResult", toolCallId: "background", isError: false, output: "started", data: { async: { state: "running", jobId: "job" } } }] };
+  const call = { type: "toolCall" as const, toolCallId: "background", toolName: "bash" };
+  const placeholder = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false, output: "started", data: { async: { state: initial, jobId: "job" } } };
+  const owner: ConversationMessageItem = { ...item("owner", "assistant", ""), content: [call, placeholder] };
   store.hydrate({ items: [owner], headCursor: "head" as never, hasMoreBefore: false });
-  store.applyEvent({ kind: "conversation.tool.updated", sessionId, turnId: "old-turn", toolCallId: "background", output: "build progress", updateMode: "replace" }, 1);
+  const target = { sessionId, turnId: "old-turn", toolCallId: call.toolCallId };
+  store.applyEvent({ kind: "conversation.tool.updated", ...target, output: "build progress", updateMode: "replace" }, 1);
+  frames.flush();
+  expect(store.getSnapshot().state.liveTools.background?.output).toBe("build progress");
   store.applyEvent({ kind: "conversation.turn.completed", sessionId, turnId: "old-turn" }, 2);
+  const result = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: final === "failed",
+    ...(final === "cancelled" ? {} : { output: "final output" }), data: { async: { state: final, jobId: "job" } } };
+  const completion = { kind: "conversation.tool.completed" as const, ...target, result, completedAt: "later" };
+  store.applyEvent(completion, 3);
   frames.flush();
-  expect(store.getSnapshot().state.liveTools.background).toMatchObject({ status: "running", output: "build progress" });
-  store.applyEvent({ kind: "conversation.tool.completed", sessionId, turnId: "old-turn", toolCallId: "background", completedAt: "later", result: { type: "toolResult", toolCallId: "background", isError: false, output: "cancelled output", data: { async: { state: "cancelled", jobId: "job" } } } }, 3);
+  expect(store.getSnapshot().state.liveTools).toEqual({});
+  store.applyEvent(completion, 4);
+  store.settleOpenTurns();
   frames.flush();
-  expect(store.getSnapshot().state.liveTools.background).toMatchObject({ status: "aborted", output: "cancelled output" });
+  const expected = { ...result, output: result.output ?? "build progress" };
+  expect(store.getSnapshot().state.items).toEqual([{ ...owner, content: [call, expected] }]);
+  expect(store.getSnapshot().rows).toMatchObject([{ segments: [{ tools: [{ status, result: expected }] }] }]);
+  store.dispose();
+});
+
+it("keeps the last persisted output when a background job finishes without another update", () => {
+  const { store, sessionId, frames } = create();
+  const call = { type: "toolCall" as const, toolCallId: "build", toolName: "bash" };
+  const placeholder = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false,
+    output: "build log", truncated: true, data: { async: { state: "running", jobId: "job" } } };
+  const owner = { ...item("owner", "assistant", ""), content: [call, placeholder] };
+  store.hydrate({ items: [owner], headCursor: "head" as never, hasMoreBefore: false });
+  store.applyEvent({ kind: "conversation.tool.completed", sessionId, turnId: "turn", toolCallId: call.toolCallId, completedAt: "later",
+    result: { type: "toolResult", toolCallId: call.toolCallId, isError: false, data: { async: { state: "cancelled", jobId: "job" } } } });
+  frames.flush();
+  expect(store.getSnapshot().rows).toMatchObject([{ segments: [{ tools: [
+    { status: "aborted", result: { output: "build log", truncated: true } },
+  ] }] }]);
+  store.dispose();
+});
+
+it("settles only the matching background job when history reuses a call ID", () => {
+  const { store, sessionId, frames } = create();
+  const call = { type: "toolCall" as const, toolCallId: "reused", toolName: "bash" };
+  const owner = (jobId: string) => ({ ...item(jobId, "assistant", ""), content: [call,
+    { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false, data: { async: { state: "unknown", jobId } } },
+  ] });
+  const older = owner("older"), newer = owner("newer");
+  store.hydrate({ items: [older, newer], headCursor: "head" as never, hasMoreBefore: false });
+  store.applyEvent({ kind: "conversation.tool.updated", sessionId, turnId: "turn", toolCallId: call.toolCallId,
+    updateMode: "replace", output: "unattributed progress" });
+  frames.flush();
+  expect(store.getSnapshot().state.liveTools).toEqual({});
+  const result = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false, output: "new output",
+    data: { async: { state: "completed", jobId: "newer" } } };
+  const completion = { kind: "conversation.tool.completed" as const, sessionId, turnId: "turn", toolCallId: call.toolCallId, completedAt: "later", result };
+  store.applyEvent(completion);
+  store.applyEvent(completion);
+  frames.flush();
+  expect(store.getSnapshot().state.items).toEqual([older, { ...newer, content: [call, result] }]);
+  expect(store.getSnapshot().state.liveTools).toEqual({});
+  store.dispose();
+});
+
+it.each(["before", "after"])("charges the final background output to history when it arrives %s turn completion", timing => {
+  const frames = scheduler(), sessionId = "session" as SessionId;
+  const store = new ConversationStore({ target: { sessionId }, identity: { sessionId }, generation: 1, scheduler: frames.frame, maxBytes: 8192 });
+  const call = { type: "toolCall" as const, toolCallId: "job", toolName: "bash" };
+  const running = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false, output: "started", data: { async: { state: "running" } } };
+  const owner: ConversationMessageItem = { ...item("owner", "assistant", ""), content: [call, running] };
+  store.hydrate({ items: [item("older", "user", "x".repeat(2500)), owner], headCursor: "head" as never, hasMoreBefore: false });
+  const target = { sessionId, turnId: "turn", toolCallId: call.toolCallId };
+  store.applyEvent({ kind: "conversation.tool.started", ...target, messageId: owner.itemId, toolName: call.toolName, startedAt: "now" });
+  store.applyEvent({ kind: "conversation.tool.completed", ...target, completedAt: "now", result: running });
+  const endTurn = () => store.applyEvent({ kind: "conversation.turn.completed", sessionId, turnId: target.turnId });
+  if (timing === "after") endTurn();
+  const result = { ...running, output: "y".repeat(2400), data: { async: { state: "completed" } } };
+  store.applyEvent({ kind: "conversation.tool.completed", ...target, completedAt: "later", result });
+  if (timing === "before") endTurn();
+  frames.flush();
+  const { state } = store.getSnapshot();
+  expect(state.items).toEqual([{ ...owner, content: [call, result] }]);
+  expect(state.hasMoreBefore).toBe(true);
+  expect(state.liveTools).toEqual({});
+  store.dispose();
+});
+
+it("releases a late result for a paged-out owner while a newer turn is active", () => {
+  const frames = scheduler(), sessionId = "session" as SessionId;
+  const store = new ConversationStore({ target: { sessionId }, identity: { sessionId }, generation: 1, scheduler: frames.frame, maxRows: 1 });
+  const call = { type: "toolCall" as const, toolCallId: "job", toolName: "bash" };
+  const owner = { ...item("owner", "assistant", ""), content: [call] };
+  const target = { sessionId, turnId: "first", toolCallId: call.toolCallId };
+  store.hydrate({ items: [owner], headCursor: "head" as never, hasMoreBefore: false });
+  store.applyEvent({ kind: "conversation.tool.started", ...target, messageId: owner.itemId, toolName: call.toolName, startedAt: "now" });
+  const result = { type: "toolResult" as const, toolCallId: call.toolCallId, isError: false, data: { async: { state: "running" } } };
+  store.applyEvent({ kind: "conversation.tool.completed", ...target, result, completedAt: "now" });
+  store.applyEvent({ kind: "conversation.turn.completed", sessionId, turnId: target.turnId });
+  const latest = item("latest", "assistant", "working");
+  store.applyEvent({ kind: "conversation.message.completed", sessionId, turnId: "next", messageId: latest.itemId, item: latest });
+  frames.flush();
+  expect(store.getSnapshot().state.liveTools.job?.status).toBe("running");
+  store.applyEvent({ kind: "conversation.tool.completed", ...target, completedAt: "later", result: { ...result, data: { async: { state: "completed" } } } });
+  frames.flush();
+  const { state } = store.getSnapshot();
+  expect(state.items).toEqual([latest]);
+  expect(state.openTurnItems).toEqual({ latest: "next" });
+  expect(state.liveTools).toEqual({});
   store.dispose();
 });
 
 describe("ConversationStore", () => {
+  it.each(["text", "thinking"] as const)("replaces the %s hold-back prefix, including buffered chunks and empty snapshots", blockType => {
+    const { store, sessionId, frames } = create();
+    store.applyEvent(started(sessionId, "stream"));
+    const send = (text: string, updateMode: "append" | "replace" = "append") => store.applyEvent({
+      kind: "conversation.message.delta", sessionId, turnId: "turn", messageId: "stream", blockId: blockType, blockType, delta: text, updateMode,
+    } as ConversationRuntimeEvent);
+    send("settled prefix"); frames.flush();
+    send(" pending suffix");
+    send("masked $$SEC1$$", "replace"); send(" done"); frames.flush();
+    expect(store.getSnapshot().state.liveMessages.stream?.blocks).toEqual([{ blockId: blockType, blockType, text: "masked $$SEC1$$ done" }]);
+    send("", "replace"); frames.flush();
+    expect(store.getSnapshot().state.liveMessages.stream?.blocks[0]?.text).toBe("");
+    store.dispose();
+  });
+
+  it("allows a terminal replacement to recover a capped UTF-8 block before completing with authoritative text", () => {
+    const { store, sessionId, frames } = create();
+    store.applyEvent(started(sessionId, "stream"));
+    store.applyEvent(delta(sessionId, "stream", "文".repeat(100_000))); frames.flush();
+    expect(store.getSnapshot().state.liveMessages.stream?.blocks[0]?.truncated).toBe(true);
+    store.applyEvent({ ...delta(sessionId, "stream", "short snapshot"), updateMode: "replace" } as ConversationRuntimeEvent);
+    store.applyEvent(delta(sessionId, "stream", " tail")); frames.flush();
+    expect(store.getSnapshot().state.liveMessages.stream?.blocks[0]).toEqual({ blockId: "text", blockType: "text", text: "short snapshot tail" });
+    store.applyEvent({ kind: "conversation.message.completed", sessionId, turnId: "turn", messageId: "stream", item: item("stream", "assistant", "final masked text") }); frames.flush();
+    expect(store.getSnapshot().rows).toMatchObject([{ type: "assistant", segments: [{ type: "text", text: "final masked text" }] }]);
+    expect(store.getSnapshot().state.liveMessages).toEqual({});
+    store.dispose();
+  });
+
+  it("keeps concurrent numeric call ids in invocation order and ignores stale completion or duplicate starts", () => {
+    const { store, sessionId, frames } = create();
+    store.applyEvent(started(sessionId, "parallel"));
+    const startTool = (toolCallId: string, parentToolCallId?: string) => store.applyEvent({ kind: "conversation.tool.started", sessionId, turnId: "turn", messageId: "parallel", toolCallId, toolName: "bash", startedAt: "now", ...(parentToolCallId ? { parentToolCallId } : {}) });
+    const tools = () => store.getSnapshot().rows.flatMap(row => row.type === "assistant" ? row.segments.flatMap(segment => segment.type === "batch" ? segment.tools : []) : []);
+    startTool("12"); startTool("2"); startTool("9", "12"); frames.flush();
+    expect(tools().map(tool => [tool.toolCallId, tool.status])).toEqual([["12", "running"], ["2", "running"], ["9", "running"]]);
+    const complete = (toolCallId: string, turnId = "turn") => store.applyEvent({ kind: "conversation.tool.completed", sessionId, turnId, toolCallId, completedAt: "now", result: { type: "toolResult", toolCallId, isError: false, output: toolCallId } });
+    complete("9"); startTool("9", "12"); complete("12", "stale-turn"); frames.flush();
+    expect(tools().map(tool => [tool.toolCallId, tool.status])).toEqual([["12", "running"], ["2", "running"], ["9", "succeeded"]]);
+    store.applyEvent({ kind: "conversation.message.completed", sessionId, turnId: "turn", messageId: "parallel", item: { ...item("parallel", "assistant", ""), content: [{ type: "toolCall", toolCallId: "12", toolName: "bash" }, { type: "toolCall", toolCallId: "2", toolName: "bash" }] } });
+    complete("2"); complete("12"); store.applyEvent({ kind: "conversation.turn.completed", sessionId, turnId: "turn" }); frames.flush();
+    expect(tools().map(tool => tool.toolCallId)).toEqual(["12", "2", "9"]);
+    expect(tools()[2]).toMatchObject({ parentToolCallId: "12", status: "succeeded" });
+    store.dispose();
+  });
+
   it("hydrates, prepends without duplicates, and preserves oldest-to-newest order", () => {
     const { store } = create();
     store.hydrate({ items: [item("b", "assistant", "B")], olderCursor: "older" as never, headCursor: "head" as never, hasMoreBefore: true });
@@ -242,6 +418,122 @@ describe("ConversationStore", () => {
     const persisted = settled.items.at(-1);
     expect(persisted?.kind === "message" && persisted.content.some((block) => block.type === "toolResult" && block.toolCallId === "tool")).toBe(true);
     expect(store.settleOpenTurns()).toBe(false);
+  });
+
+  it("keeps an automatic compaction in its active turn", () => {
+    const { store, sessionId, frames } = create();
+    store.hydrate({ items: [], headCursor: "head" as never, hasMoreBefore: false });
+    store.applyEvent(started(sessionId, "live"), 1);
+    store.applyEvent(delta(sessionId, "live", "Working on the task"), 2);
+    store.applyEvent({ kind: "conversation.compaction.started", sessionId, action: "context-full" }, 3);
+    frames.flush();
+    expect(subagentTurnRunning(store.getSnapshot().state)).toBe(true);
+    expect(store.getSnapshot().state.liveMessages.live?.aborted).toBe(false);
+    store.dispose();
+  });
+
+  it.each(["completed", "aborted", "stop receipt"] as const)("keeps file changes across compaction until the turn settles (%s)", (ending) => {
+    const { store, sessionId, frames } = create();
+    const user = item("prompt", "user", "Edit two files");
+    const turnId = "turn";
+    store.hydrate({ items: [user], headCursor: "head" as never, hasMoreBefore: false });
+    const edit = (id: string, paths: readonly string[], owner = turnId) => {
+      const edited: ConversationMessageItem = {
+        ...item(id, "assistant", ""),
+        content: paths.flatMap((path, index) => {
+          const toolCallId = `${id}-${index}`;
+          return [
+            { type: "toolCall", toolCallId, toolName: "edit", arguments: { path } },
+            { type: "toolResult", toolCallId, isError: false, data: { path, diff: "-1|before\n+1|after" } },
+          ] as const;
+        }),
+      };
+      store.applyEvent({ kind: "conversation.message.completed", sessionId, turnId: owner, messageId: id, item: edited });
+      frames.flush();
+    };
+    const rows = () => store.getSnapshot().rows;
+    const hud = () => sessionTaskProgress(rows()).files.map(({ path, add, del }) => [path, add, del]);
+    const cards = () => turnChangeBinds(rows()).filter((bind) => bind !== undefined);
+
+    edit("before", ["a.ts"]);
+    store.applyEvent({ kind: "conversation.compaction.started", sessionId, action: "context-full" });
+    frames.flush();
+    expect(hud()).toEqual([["a.ts", 1, 1]]);
+    expect(cards()).toEqual([]);
+    store.applyEvent({
+      kind: "conversation.compaction.completed", sessionId, aborted: false,
+      item: { kind: "compaction", itemId: "compact", parentId: "before", createdAt: "later", summary: "Compacted" },
+    });
+    frames.flush();
+    expect(store.settleOpenTurns()).toBe(false);
+    expect(cards()).toEqual([]);
+
+    edit("after", ["a.ts", "b.ts"]);
+    expect(hud()).toEqual([["a.ts", 2, 2], ["b.ts", 1, 1]]);
+    expect(cards()).toEqual([]);
+
+    if (ending === "stop receipt") {
+      expect(store.settleOpenTurns(turnId)).toBe(true);
+    } else {
+      store.applyEvent({ kind: ending === "completed" ? "conversation.turn.completed" : "conversation.turn.aborted", sessionId, turnId });
+      frames.flush();
+    }
+    expect(cards()).toHaveLength(1);
+    const card = cards()[0]!;
+    expect(card.files).toEqual(sessionChangeScope(rows(), card.turnId).files);
+    expect(card.files.map(({ path, add, del }) => [path, add, del])).toEqual(hud());
+
+    edit("new-turn", ["c.ts"], "turn-2");
+    expect(store.settleOpenTurns(turnId)).toBe(false);
+    expect(hud()).toEqual([["c.ts", 1, 1]]);
+    const earlier = cards()[0]!;
+    expect(earlier.files).toEqual(card.files);
+    expect(sessionChangeScope(rows(), earlier.turnId).files).toEqual(card.files);
+    store.dispose();
+  });
+
+  it("reconstructs changes across compaction in history without live turn IDs", () => {
+    const { store } = create();
+    const edit = (id: string, path: string): ConversationMessageItem => ({
+      ...item(id, "assistant", ""),
+      content: [
+        { type: "toolCall", toolCallId: id, toolName: "write", arguments: { path, content: "first line" } },
+        { type: "toolResult", toolCallId: id, isError: false },
+      ],
+    });
+    store.hydrate({
+      headCursor: "head" as never,
+      hasMoreBefore: false,
+      items: [
+        item("initial", "user", "Edit two files"),
+        edit("before", "a.ts"),
+        { kind: "compaction", itemId: "compact", parentId: "before", createdAt: "later", summary: "Compacted" },
+        edit("after", "b.ts"),
+        item("next", "user", "Edit another file"),
+        edit("new-turn", "c.ts"),
+      ],
+    });
+    const { rows } = store.getSnapshot();
+    const cards = turnChangeBinds(rows).filter((bind) => bind !== undefined);
+    expect(cards.map((card) => card.files.map((file) => file.path))).toEqual([["a.ts", "b.ts"], ["c.ts"]]);
+    expect(sessionTaskProgress(rows).files.map((file) => file.path)).toEqual(["c.ts"]);
+    store.dispose();
+  });
+
+  it("replays a finished turn before a later compaction without reviving working", () => {
+    const { store, sessionId } = create();
+    const message = item("finished", "assistant", "Done");
+    const compaction = { kind: "compaction" as const, itemId: "compacted", parentId: message.itemId, createdAt: "later", summary: "Task complete" };
+    store.hydrate({ items: [message, compaction], headCursor: "head" as never, hasMoreBefore: false }, [
+      { streamSeq: 1, update: { kind: "conversation.message.completed", sessionId, turnId: "turn", messageId: message.itemId, item: message } },
+      { streamSeq: 2, update: { kind: "conversation.turn.completed", sessionId, turnId: "turn" } },
+      { streamSeq: 3, update: { kind: "conversation.compaction.started", sessionId, action: "context-full" } },
+      { streamSeq: 4, update: { kind: "conversation.compaction.completed", sessionId, aborted: false, item: compaction } },
+    ], 4);
+    expect(subagentTurnRunning(store.getSnapshot().state)).toBe(false);
+    expect(store.getSnapshot().rows[0]).toMatchObject({ type: "assistant", status: "completed" });
+    expect(store.getSnapshot().state.lastTurnInterrupted).toBe(false);
+    store.dispose();
   });
 
   it("exposes resync state immediately", () => {

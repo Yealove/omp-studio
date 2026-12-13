@@ -1,24 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { GitHubAuthReadModel, GitHubComment, GitHubFile, GitHubFileDiff, GitHubItem, GitHubItemDetail, GitHubItemKind, GitHubItemPage, GitHubListInput, GitHubOperation, GitHubReference, GitHubRepository, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { ForgeAuthReadModel, ForgeComment, ForgeFile, ForgeFileDiff, ForgeItem, ForgeItemDetail, ForgeItemKind, ForgeItemPage, ForgeListInput, ForgeRepository, GitHubOperation, GitHubReference, StudioClient, WorkspaceId } from "@omp-studio/client-contract";
 import { AppSelect } from "../AppSelect";
 import { Icon } from "../icons";
 import { MarkdownText } from "../conversation/markdown";
 import { useI18n } from "../i18n";
 import { hostErrorMessage, waitReceipt } from "../hostError";
 import { usePreviewMode } from "../preview/PreviewContext";
-import { previewGithubSource } from "../preview/githubPreview";
-import { githubSource, type GitHubSource } from "./githubSource";
+import { createPreviewGithubSource, createPreviewGitLabSource } from "../preview/githubPreview";
+import { githubSource, gitlabSource, type GitHubSource } from "./githubSource";
+import { ForgeAvatar, ForgeChecks, ForgeCollection, ForgeLabels, ForgeStatusPill, forgeItemLook } from "./ForgeCollection";
+import type { ForgeProvider } from "./forgeTypes";
 import { useOptionalGitWorkspace } from "./GitWorkspaceContext";
 import type { GitOpenIntent } from "./GitWorkbench";
 
-export function GitHubPanel({ client, workspaceId, kind, onReference, visible = true, intent }: {
-  client: StudioClient; workspaceId?: WorkspaceId; kind: GitHubItemKind; visible?: boolean; intent?: GitOpenIntent; onReference: (reference: GitHubReference) => void;
+export function GitHubPanel({ client, workspaceId, kind, onReference, visible = true, intent, provider = "github" }: {
+  client: StudioClient; workspaceId?: WorkspaceId; kind: ForgeItemKind; visible?: boolean; intent?: GitOpenIntent; provider?: ForgeProvider; onReference: (reference: GitHubReference) => void;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
+  const language = useRef(zh);
+  language.current = zh;
+  const gitlab = provider === "gitlab";
   const { preview, marks } = usePreviewMode();
-  const source = useMemo(() => preview ? previewGithubSource : githubSource(client), [preview, client]);
+  const source = useMemo(() => gitlab ? (preview ? createPreviewGitLabSource(() => language.current) : gitlabSource(client))
+    : (preview ? createPreviewGithubSource(() => language.current) : githubSource(client)), [preview, client, gitlab]);
   const target = preview ? "preview-git" as WorkspaceId : workspaceId;
-  const [repositoriesState, setRepositoriesState] = useState<{ source: GitHubSource; target: WorkspaceId; repositories: readonly GitHubRepository[] }>();
+  const [repositoriesState, setRepositoriesState] = useState<{ source: GitHubSource; target: WorkspaceId; repositories: readonly ForgeRepository[] }>();
   const repositories = target !== undefined && repositoriesState?.source === source && repositoriesState.target === target ? repositoriesState.repositories : undefined;
   const shared = useOptionalGitWorkspace();
   const githubRevision = preview ? 0 : shared?.githubRevision ?? 0;
@@ -30,7 +37,7 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
   if (authOwner.current.source !== source || authOwner.current.target !== target || authOwner.current.remote !== remote) { authOwner.current = { source, target, remote }; authGeneration.current++; }
   const [pendingRemote, setPendingRemote] = useState(intent?.remote);
   const [detailIntent, setDetailIntent] = useState(intent);
-  const [authState, setAuthState] = useState<{ source: GitHubSource; target: WorkspaceId; remote: string; auth: GitHubAuthReadModel }>();
+  const [authState, setAuthState] = useState<{ source: GitHubSource; target: WorkspaceId; remote: string; auth: ForgeAuthReadModel }>();
   const auth = target !== undefined && authState?.source === source && authState.target === target && authState.remote === remote ? authState.auth : undefined;
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -46,7 +53,7 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
       if (!current) return;
       setRepositoriesState({ source, target: requestedTarget, repositories: result.repositories });
       setRemote(prior => result.repositories.some(repo => repo.remote === prior) ? prior : (result.repositories.find(repo => repo.remote === "origin") ?? result.repositories[0])?.remote ?? "");
-    }, cause => { if (current) setError(hostErrorMessage(cause, t("github.failed"))); });
+    }, cause => { if (current) setError(hostErrorMessage(cause, t("forge.failed"))); });
     return () => { current = false; };
   }, [source, target, refresh, githubRevision, visible, setRemote]);
   useEffect(() => { setPendingRemote(intent?.remote); setDetailIntent(intent); }, [intent?.key]);
@@ -64,9 +71,9 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
     setError("");
     void source.query("github.auth.get", { workspaceId: requestedTarget, remote: requestedRemote }).then(value => {
       if (current) setAuthState({ source, target: requestedTarget, remote: requestedRemote, auth: value });
-    }, cause => { if (current) setError(hostErrorMessage(cause, t("github.failed"))); });
+    }, cause => { if (current) setError(hostErrorMessage(cause, t("forge.failed"))); });
     return () => { current = false; };
-  }, [source, target, remote, refresh, githubRevision, visible]);
+  }, [source, target, remote, refresh, githubRevision, visible, preview && gitlab ? resolvedLanguage : ""]);
   const login = async () => {
     const generation = authGeneration.current;
     const currentRemote = remote;
@@ -76,7 +83,7 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
       const operation: GitHubOperation = { kind: "auth.login", host: repository?.host ?? "github.com" };
       if (!preview && shared) {
         const result = await shared.executeGithub(operation, currentRemote);
-        if (!result.completed && "error" in result && authGeneration.current === generation) setError(hostErrorMessage(result.error, t("github.failed")));
+        if (!result.completed && "error" in result && authGeneration.current === generation) setError(hostErrorMessage(result.error, t("forge.failed")));
       } else {
         if (!preview) {
           const handle = await client.command("github.execute", {
@@ -88,7 +95,7 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
         }
         if (authGeneration.current === generation) setRefresh(value => value + 1);
       }
-    } catch (cause) { if (authGeneration.current === generation) setError(hostErrorMessage(cause, t("github.failed"))); }
+    } catch (cause) { if (authGeneration.current === generation) setError(hostErrorMessage(cause, t("forge.failed"))); }
     finally { if (authGeneration.current === generation) setLoginBusy(false); }
   };
   if (!target) return <div className="gh-empty">{t("github.chooseProject")}</div>;
@@ -97,41 +104,46 @@ export function GitHubPanel({ client, workspaceId, kind, onReference, visible = 
       <Icon name="link" extra="sm" />
       {repositories?.length ? <AppSelect aria-label={t("github.remote")} value={remote} onChange={event => { setDetailIntent(undefined); setRemote(event.target.value); }}>
         {repositories.map(repo => <option value={repo.remote} key={repo.remote}>{repo.ownerRepo} · {repo.remote}</option>)}
-      </AppSelect> : <span className="muted">GitHub</span>}
+      </AppSelect> : <span className="muted">{gitlab ? "GitLab" : "GitHub"}</span>}
       {preview && marks ? <span className="chip gray xs">{t("github.demo")}</span> : null}
       <button type="button" className="icon-btn small" aria-label={t("github.refresh")} onClick={() => setRefresh(value => value + 1)}><Icon name="refresh" extra="sm" /></button>
     </div>
     {error ? <div role="alert" className="gh-error">{error}<button className="btn small outline" onClick={() => setRefresh(value => value + 1)}>{t("github.retry")}</button></div> : null}
-    {!repositories && !error ? <div className="gh-empty" role="status">{t("github.loading")}</div> : repositories?.length === 0 ? <div className="gh-empty">{t("github.noRemote")}</div> : !auth && !error ? <div className="gh-empty" role="status">{t("github.loading")}</div> : auth && !auth.authenticated ? <div className="gh-empty">
+    {!repositories && !error ? <div className="gh-empty" role="status">{t("github.loading")}</div> : repositories?.length === 0 ? <div className="gh-empty">{gitlab ? (zh ? "未找到 GitLab 远端" : "No GitLab remote found") : t("github.noRemote")}</div> : !auth && !error ? <div className="gh-empty" role="status">{t("github.loading")}</div> : auth && !auth.authenticated ? <div className="gh-empty">
+      {gitlab ? <p>{auth.available ? (zh ? "请通过 glab 登录此 GitLab 实例。" : "Sign in to this GitLab instance with glab.") : (zh ? "GitLab CLI（glab）不可用。" : "GitLab CLI (glab) is unavailable.")}</p> : <>
       <p>{auth.available ? t("github.signInNeeded") : t("github.cliMissing")}</p><p className="muted">{auth.unavailableReason}</p>
       {auth.available ? <button className="btn small primary" disabled={loginBusy || (!preview && shared?.busy)} onClick={() => void login()}>{t("github.signIn")}</button> : <a href="https://cli.github.com/" target="_blank" rel="noreferrer">{t("github.getCli")}</a>}
-    </div> : repository && auth?.authenticated && (!pendingRemote || remote === pendingRemote) ? <GitHubCollection key={`${target}:${repository.host}:${repository.ownerRepo}:${repository.remote}:${kind}`} source={source} client={client} workspaceId={target} repository={repository} kind={kind} preview={preview} refresh={refresh} {...(detailIntent ? { intent: detailIntent } : {})} onReference={onReference} /> : null}
+      </>}
+    </div> : repository && auth?.authenticated && (!pendingRemote || remote === pendingRemote) ? <GitHubCollection key={`${target}:${repository.host}:${repository.ownerRepo}:${repository.remote}:${kind}`} source={source} client={client} workspaceId={target} repository={repository} provider={provider} kind={kind} preview={preview} refresh={refresh} {...(detailIntent ? { intent: detailIntent } : {})} onReference={onReference} /> : null}
   </div>;
 }
 
-function GitHubCollection({ source, client, workspaceId, repository, kind, preview, refresh, onReference, intent }: {
-  source: GitHubSource; client: StudioClient; workspaceId: WorkspaceId; repository: GitHubRepository; kind: GitHubItemKind; preview: boolean; refresh: number; intent?: GitOpenIntent; onReference: (reference: GitHubReference) => void;
+function GitHubCollection({ source, client, workspaceId, repository, kind, provider, preview, refresh, onReference, intent }: {
+  source: GitHubSource; client: StudioClient; workspaceId: WorkspaceId; repository: ForgeRepository; kind: ForgeItemKind; provider: ForgeProvider; preview: boolean; refresh: number; intent?: GitOpenIntent; onReference: (reference: GitHubReference) => void;
 }) {
   const { t, resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
+  const gitlab = provider === "gitlab";
+  const openOnForge = gitlab ? (zh ? "在 GitLab 中打开" : "Open on GitLab") : t("github.openGithub");
   const { marks } = usePreviewMode();
   const shared = useOptionalGitWorkspace();
   const githubRevision = preview ? 0 : shared?.githubRevision ?? 0;
-  const [filter, setFilter] = useState<Pick<GitHubListInput, "search" | "label" | "state" | "assignedToMe" | "reviewRequested">>({ state: "open", ...(intent?.search ? { search: intent.search } : {}) });
+  const [filter, setFilter] = useState<Pick<ForgeListInput, "search" | "label" | "state" | "assignedToMe" | "reviewRequested">>({ state: "open", ...(intent?.search ? { search: intent.search } : {}) });
   const [search, setSearch] = useState(intent?.search ?? "");
   const [label, setLabel] = useState("");
-  const [page, setPage] = useState<GitHubItemPage>();
+  const [page, setPage] = useState<ForgeItemPage>();
   const [listBusy, setListBusy] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<number | undefined>(intent?.number);
-  const [detail, setDetail] = useState<GitHubItemDetail>();
-  const [comments, setComments] = useState<readonly GitHubComment[]>([]);
+  const [detail, setDetail] = useState<ForgeItemDetail>();
+  const [comments, setComments] = useState<readonly ForgeComment[]>([]);
   const [commentPage, setCommentPage] = useState<number>();
   const [detailBusy, setDetailBusy] = useState(false);
   const [detailError, setDetailError] = useState("");
-  const [files, setFiles] = useState<readonly GitHubFile[]>();
+  const [files, setFiles] = useState<readonly ForgeFile[]>();
   const [filePage, setFilePage] = useState<number>();
-  const [diffs, setDiffs] = useState<Record<string, GitHubFileDiff>>({});
+  const [diffs, setDiffs] = useState<Record<string, ForgeFileDiff>>({});
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [included, setIncluded] = useState<ReadonlySet<string>>(new Set());
   const [detailTab, setDetailTab] = useState("description");
@@ -157,7 +169,7 @@ function GitHubCollection({ source, client, workspaceId, repository, kind, previ
     setSearch(intent.search ?? "");
     setFilter({ state: "open", ...(intent.search ? { search: intent.search } : {}) });
   }, [intent?.key]);
-  const errorText = (cause: unknown) => hostErrorMessage(cause, t("github.failed")).includes("PR_HEAD_CHANGED") ? t("github.headChanged") : hostErrorMessage(cause, t("github.failed"));
+  const errorText = (cause: unknown) => hostErrorMessage(cause, t("forge.failed")).includes("PR_HEAD_CHANGED") ? t("github.headChanged") : hostErrorMessage(cause, t("forge.failed"));
 
   useEffect(() => {
     const version = ++listVersion.current;
@@ -195,7 +207,7 @@ function GitHubCollection({ source, client, workspaceId, repository, kind, previ
     return () => { detailVersion.current++; };
   }, [source, workspaceId, repository.remote, kind, selected, revision, refresh, githubRevision, preview ? resolvedLanguage : ""]);
 
-  const add = async (row: GitHubItem) => {
+  const add = async (row: ForgeItem) => {
     if (addingNumbers.has(row.number)) return;
     const version = scopeVersion.current;
     const current = detail?.item.number === row.number;
@@ -292,66 +304,76 @@ function GitHubCollection({ source, client, workspaceId, repository, kind, previ
   };
   const actionBusy = operationBusy || (!preview && shared?.busy === true);
   const date = (value: string) => value ? new Date(value).toLocaleDateString(resolvedLanguage === "zh" ? "zh-CN" : "en-US") : "";
-  const rowState = (row: GitHubItem) => row.draft ? t("github.draft") : t(`github.${row.state}`);
-  const status = (value: string | undefined) => {
-    if (!value) return t("github.noStatus");
-    const key = `github.status.${value}`;
-    const translated = t(key);
-    return translated === key ? value : translated;
-  };
+  const rowState = (row: ForgeItem) => row.draft ? t("github.draft") : t(`github.${row.state}`);
+  const numberPrefix = gitlab && kind === "pr" ? "!" : "#";
   return <>
     <form className={`gh-filters${selected === undefined ? "" : " has-selection"}`} onSubmit={event => { event.preventDefault(); setFilter(prior => ({ ...prior, search, label })); }}>
       <div className="gh-search"><input aria-label={t("github.search")} placeholder={t("github.search")} value={search} onChange={event => setSearch(event.target.value)} /><button className="icon-btn small" aria-label={t("github.search")} type="submit"><Icon name="search" extra="sm" /></button></div>
-      <div className="gh-filter-row"><AppSelect aria-label={t("github.state")} value={filter.state} onChange={event => setFilter(prior => ({ ...prior, state: event.target.value as NonNullable<GitHubListInput["state"]> }))}>
+      <div className="gh-filter-row"><AppSelect aria-label={t("github.state")} value={filter.state} onChange={event => setFilter(prior => ({ ...prior, state: event.target.value as NonNullable<ForgeListInput["state"]> }))}>
         {["open", "closed", ...(kind === "pr" ? ["merged"] : []), "all"].map(state => <option key={state} value={state}>{t(`github.${state}`)}</option>)}
       </AppSelect><input aria-label={t("github.label")} placeholder={t("github.label")} value={label} onChange={event => setLabel(event.target.value)} onBlur={() => setFilter(prior => ({ ...prior, label }))} />
       <label><input type="checkbox" checked={filter.assignedToMe ?? false} onChange={event => setFilter(prior => ({ ...prior, assignedToMe: event.target.checked }))} />{t("github.assigned")}</label>
       {kind === "pr" ? <label><input type="checkbox" checked={filter.reviewRequested ?? false} onChange={event => setFilter(prior => ({ ...prior, reviewRequested: event.target.checked }))} />{t("github.reviewRequested")}</label> : null}</div>
     </form>
     {notice ? <div className="gh-notice" role="status">{notice}</div> : null}
-    <div className={`gh-browser${selected === undefined ? "" : " has-detail"}`}>
-      <div className="gh-list-pane">
-        <div className="gh-list-caption">{kind === "issue" ? "Issues" : "PR"} <span>{page?.totalCount ?? "—"}</span><span className="spacer" /><span>{t("github.updated")}</span></div>
+    <ForgeCollection selected={selected !== undefined} list={<>
+        <div className="gh-list-caption">{kind === "issue" ? (gitlab && zh ? "议题" : "Issues") : gitlab ? (zh ? "合并请求" : "Merge requests") : "PR"} <span className="gh-count">{page?.totalCount ?? "—"}</span><span className="spacer" /><span className="gh-sort"><Icon name="arrow-d" extra="xs" />{t("github.updated")}</span></div>
         {error ? <div className="gh-error" role="alert">{error}<button className="btn small outline" onClick={() => setRevision(value => value + 1)}>{t("github.retry")}</button></div> : null}
         {listBusy && !page ? <div className="gh-empty" role="status">{t("github.loading")}</div> : page?.items.length === 0 ? <div className="gh-empty">{t("github.empty")}</div> : null}
-        {page?.items.map(row => <div key={row.number} className={`gh-item${selected === row.number ? " selected" : ""}`}>
-          <button type="button" className="gh-item-main" onClick={() => setSelected(row.number)} aria-current={selected === row.number ? "true" : undefined}>
-            <span className="gh-item-title"><span className={`gh-state ${row.state}`} title={rowState(row)}><Icon name={kind === "pr" ? "branch" : "alert-c"} extra="sm" /></span><strong>{row.title}</strong></span>
-            <span className="gh-item-meta">#{row.number} · {rowState(row)} · {row.author} · {date(row.updatedAt)} · {row.commentCount} {t("github.comments")}</span>
-            {row.labels.length ? <span className="gh-labels">{row.labels.map(name => <span key={name}>{name}</span>)}</span> : null}
-            {kind === "pr" ? <span className="gh-item-meta">CI: {status(row.checkState)} · {status(row.reviewDecision)}</span> : null}
-          </button>
-          <button type="button" className="icon-btn small gh-add" disabled={addingNumbers.has(row.number)} title={t("github.add")} aria-label={`${t("github.add")} #${row.number}`} onClick={() => void add(row)}><Icon name="at" extra="sm" /></button>
-        </div>)}
+        {page?.items.map((row, index) => {
+          const look = forgeItemLook(kind, row);
+          return <div key={row.number} className={`gh-item${selected === row.number ? " selected" : ""}`} style={{ "--i": Math.min(index, 8) } as CSSProperties}>
+            <button type="button" className="gh-item-main" onClick={() => setSelected(row.number)} aria-current={selected === row.number ? "true" : undefined}>
+              <span className="gh-state-badge gh-tone" data-tone={look.tone} title={rowState(row)}><Icon name={look.icon} extra="sm" /></span>
+              <span className="gh-item-body">
+                <strong className="gh-item-title">{row.title}</strong>
+                <span className="gh-item-meta"><span className="gh-item-number">{numberPrefix}{row.number}</span><span>{rowState(row)}</span><span>{row.author}</span><span>{date(row.updatedAt)}</span><span className="gh-item-comments"><Icon name="message" extra="xs" />{row.commentCount}<span className="sr-only"> {t("github.comments")}</span></span></span>
+                <ForgeLabels labels={row.labels} />
+                {kind === "pr" && (row.checkState || row.reviewDecision) ? <span className="gh-item-signals"><ForgeStatusPill status={row.checkState} prefix="CI" /><ForgeStatusPill status={row.reviewDecision} /></span> : null}
+              </span>
+            </button>
+            {gitlab ? null : <button type="button" className="icon-btn small gh-add" disabled={addingNumbers.has(row.number)} title={t("github.add")} aria-label={`${t("github.add")} #${row.number}`} onClick={() => void add(row)}><Icon name="at" extra="sm" /></button>}
+          </div>;
+        })}
         {page?.nextCursor ? <button className="btn small outline gh-load-more" disabled={listBusy} onClick={() => void moreItems()}>{t("github.more")}</button> : null}
-      </div>
-      <section className="gh-detail-pane" aria-label={t("github.detail")}>
-        {selected === undefined ? <div className="gh-empty">{t("github.selectItem")}</div> : <>
+      </>} detail={<>
+        {selected === undefined ? <div className="gh-empty gh-empty-hint"><span className="gh-empty-icon"><Icon name={kind === "pr" ? "pull-request" : "issue"} /></span><p>{t("github.selectItem")}</p></div> : <>
           <div className="gh-detail-actions"><button type="button" className="icon-btn small gh-back" aria-label={t("github.back")} title={t("github.back")} onClick={() => setSelected(undefined)}><Icon name="chevron-l" /></button><span className="spacer" />
             <button className="icon-btn small" aria-label={t("github.refresh")} onClick={() => setRevision(value => value + 1)}><Icon name="refresh" extra="sm" /></button>
-            {detail ? <><a href={detail.item.url} target="_blank" rel="noreferrer" className="icon-btn small" aria-label={t("github.openGithub")} title={t("github.openGithub")}><Icon name="github" /></a><button type="button" className="icon-btn small gh-reference-action" aria-label={t("github.add")} title={t("github.add")} disabled={addingNumbers.has(detail.item.number)} onClick={() => void add(detail.item)}><Icon name="at" /></button></> : null}
+            {detail ? <><a href={detail.item.url} target="_blank" rel="noreferrer" className="icon-btn small" aria-label={openOnForge} title={openOnForge}><Icon name={gitlab ? "link" : "github"} /></a>{gitlab ? null : <button type="button" className="icon-btn small gh-reference-action" aria-label={t("github.add")} title={t("github.add")} disabled={addingNumbers.has(detail.item.number)} onClick={() => void add(detail.item)}><Icon name="at" /></button>}</> : null}
           </div>
           {detailError ? <div className="gh-error" role="alert">{detailError}<button className="btn small outline" onClick={() => setRevision(value => value + 1)}>{t("github.refresh")}</button></div> : null}
           {detailBusy ? <div className="gh-empty" role="status">{t("github.loading")}</div> : detail ? <>
-            <header className="gh-detail-heading"><span className={`gh-state ${detail.item.state}`}>{rowState(detail.item)} · #{detail.item.number}</span><h3>{detail.item.title}</h3><p className="muted">{detail.item.author} · {date(detail.item.updatedAt)}</p>
-              {kind === "pr" ? <><p className="gh-branches">{detail.item.headBranch} → {detail.item.baseBranch}</p><p className="muted">{detail.item.changedFiles} {t("github.files")} · +{detail.item.additions} −{detail.item.deletions} · {status(detail.item.reviewDecision)}</p><div className="gh-pr-actions"><button className="btn small outline" disabled={actionBusy} onClick={() => void execute({ kind: "pr.checkout", number: detail.item.number })}>{t("github.checkout")}</button>{detail.item.draft ? <button className="btn small outline" disabled={actionBusy} onClick={() => void execute({ kind: "pr.ready", number: detail.item.number })}>{t("github.ready")}</button> : null}{detail.item.state === "open" && !detail.item.draft ? <button className="btn small outline" disabled={actionBusy || !detail.item.headOid} onClick={() => setMergePending(true)}>{t("github.merge")}</button> : null}</div>
-                {mergePending ? <div className="gh-merge-confirm"><p>{t("github.confirmMerge")}</p><button className="btn small primary" disabled={actionBusy} onClick={() => void execute({ kind: "pr.merge", number: detail.item.number, method: "squash", expectedHeadOid: detail.item.headOid! })}>{t("github.merge")}</button><button className="btn small outline" onClick={() => setMergePending(false)}>{t("common.cancel")}</button></div> : null}</> : null}
+            <header className="gh-detail-heading">
+              <div className="gh-detail-kicker">
+                <span className="gh-state-pill gh-tone" data-tone={forgeItemLook(kind, detail.item).tone}><Icon name={forgeItemLook(kind, detail.item).icon} extra="sm" />{rowState(detail.item)}</span>
+                <span className="gh-detail-number">{numberPrefix}{detail.item.number}</span>
+              </div>
+              <h3>{detail.item.title}</h3>
+              <p className="gh-detail-byline"><ForgeAvatar name={detail.item.author} /><strong>{detail.item.author}</strong><span>{date(detail.item.updatedAt)}</span></p>
+              {kind === "pr" ? <>
+                {detail.item.headBranch || detail.item.baseBranch ? <p className="gh-branches"><code className="gh-ref"><Icon name="branch" extra="xs" />{detail.item.headBranch}</code><Icon name="arrow-r" extra="xs" /><code className="gh-ref">{detail.item.baseBranch}</code></p> : null}
+                {gitlab ? (detail.item.reviewDecision ? <p className="gh-detail-stats"><ForgeStatusPill status={detail.item.reviewDecision} /></p> : null) : <>
+                <p className="gh-detail-stats"><span className="gh-stat"><Icon name="file" extra="xs" />{detail.item.changedFiles} {t("github.files")}</span><span className="gh-stat gh-diffstat"><b className="add">+{detail.item.additions}</b><b className="del">−{detail.item.deletions}</b></span><ForgeStatusPill status={detail.item.reviewDecision} /></p>
+                <div className="gh-pr-actions"><button className="btn small outline" disabled={actionBusy} onClick={() => void execute({ kind: "pr.checkout", number: detail.item.number })}>{t("github.checkout")}</button>{detail.item.draft ? <button className="btn small outline" disabled={actionBusy} onClick={() => void execute({ kind: "pr.ready", number: detail.item.number })}>{t("github.ready")}</button> : null}{detail.item.state === "open" && !detail.item.draft ? <button className="btn small outline" disabled={actionBusy || !detail.item.headOid} onClick={() => setMergePending(true)}>{t("github.merge")}</button> : null}</div>
+                {mergePending ? <div className="gh-merge-confirm"><p>{t("github.confirmMerge")}</p><button className="btn small primary" disabled={actionBusy} onClick={() => void execute({ kind: "pr.merge", number: detail.item.number, method: "squash", expectedHeadOid: detail.item.headOid! })}>{t("github.merge")}</button><button className="btn small outline" onClick={() => setMergePending(false)}>{t("common.cancel")}</button></div> : null}
+                </>}
+              </> : null}
             </header>
             <div className="gh-detail-tabs" role="tablist" aria-label={t("github.detail")}>
               {["description", "discussion", ...(kind === "pr" ? ["checks", "files"] : [])].map(tab => <button type="button" role="tab" aria-selected={detailTab === tab} key={tab} onClick={() => { setDetailTab(tab); if (tab === "files" && files === undefined && !filesLoading) void loadFiles(); }}>{t(`github.${tab}`)}{tab === "discussion" ? ` (${comments.length})` : ""}</button>)}
             </div>
-            <div className="gh-detail-body" role="tabpanel">
+            <div className="gh-detail-body" role="tabpanel" key={detailTab}>
               {detailTab === "description" ? <MarkdownText text={detail.item.body || t("github.noDescription")} /> : null}
-              {detailTab === "discussion" ? <><p className="muted">{t("github.loadedComments", { count: comments.length })}</p>{comments.map(comment => <article className="gh-comment" key={comment.id}><div><strong>{comment.author}</strong><span className="muted">{date(comment.createdAt)} {comment.state ? status(comment.state) : ""}</span><a href={comment.url} target="_blank" rel="noreferrer" aria-label={t("github.openGithub")}><Icon name="link" extra="sm" /></a></div>{comment.path ? <p className="gh-comment-path">{comment.path}{comment.line ? `:${comment.line}` : ""}</p> : null}<MarkdownText text={comment.body} /></article>)}{commentPage ? <button className="btn small outline" disabled={commentsLoading} onClick={() => void moreComments()}>{t("github.more")}</button> : null}</> : null}
-              {detailTab === "checks" ? detail.checks.length ? <ul className="gh-checks">{detail.checks.map((check, index) => <li key={`${check.name}:${index}`}><span className={`gh-check ${check.bucket}`}>{status(check.state)}</span>{check.link ? <a href={check.link} target="_blank" rel="noreferrer">{check.name}</a> : <span>{check.name}</span>}</li>)}</ul> : <p className="muted">{t("github.noChecks")}</p> : null}
-              {detailTab === "files" ? <><p className="muted">{t("github.diffHint")}</p>{files === undefined && filesLoading ? <p role="status">{t("github.loading")}</p> : null}{files?.map(file => <article className="gh-file" key={file.path}>
-                <button className="gh-file-head" disabled={loadingDiffPaths.has(file.path)} aria-expanded={opened.has(file.path)} onClick={() => void toggleFile(file.path)}><Icon name={opened.has(file.path) ? "chevron-d" : "chevron-r"} extra="sm" /><span>{file.path}</span><span>+{file.additions} −{file.deletions}</span></button>
-                {opened.has(file.path) ? diffs[file.path] ? <>{diffs[file.path]!.patch ? <><label className="gh-include"><input type="checkbox" checked={included.has(file.path)} onChange={event => setIncluded(prior => { const next = new Set(prior); event.target.checked ? next.add(file.path) : next.delete(file.path); return next; })} />{t("github.includeDiff")}</label><pre className="gh-patch">{diffs[file.path]!.patch.split("\n").map((line, index) => <div key={index} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}>{line || " "}</div>)}</pre></> : <p className="muted">{t("github.noPatch")}</p>}</> : <p role="status">{loadingDiffPaths.has(file.path) ? t("github.loading") : t("github.retryDiff")}</p> : null}
+              {detailTab === "discussion" ? <><p className="gh-quiet">{t(gitlab ? "forge.loadedComments" : "github.loadedComments", { count: comments.length })}</p>{comments.map(comment => <article className="gh-comment" key={comment.id}><ForgeAvatar name={comment.author} /><div className="gh-comment-main"><div className="gh-comment-head"><strong>{comment.author}</strong><span>{date(comment.createdAt)}</span><ForgeStatusPill status={comment.state} /><a href={comment.url} target="_blank" rel="noreferrer" aria-label={openOnForge}><Icon name="link" extra="sm" /></a></div>{comment.path ? <p className="gh-comment-path"><Icon name="file-code" extra="xs" />{comment.path}{comment.line ? `:${comment.line}` : ""}</p> : null}<MarkdownText text={comment.body} /></div></article>)}{commentPage ? <button className="btn small outline" disabled={commentsLoading} onClick={() => void moreComments()}>{t("github.more")}<Icon name="chevron-d" extra="xs" /></button> : null}</> : null}
+              {detailTab === "checks" ? <ForgeChecks checks={detail.checks} /> : null}
+              {detailTab === "files" ? <><p className="gh-quiet">{t(gitlab ? "forge.diffHint" : "github.diffHint")}</p>{files === undefined && filesLoading ? <p role="status">{t("github.loading")}</p> : null}{files?.map(file => <article className="gh-file" key={file.path}>
+                <button className="gh-file-head" disabled={loadingDiffPaths.has(file.path)} aria-expanded={opened.has(file.path)} onClick={() => void toggleFile(file.path)}><Icon name={opened.has(file.path) ? "chevron-d" : "chevron-r"} extra="sm" /><span className="gh-file-path">{file.path}</span><span className="gh-diffstat"><b className="add">+{file.additions}</b><b className="del">−{file.deletions}</b></span></button>
+                {opened.has(file.path) ? diffs[file.path] ? <>{diffs[file.path]!.patch ? <>{!gitlab ? <label className="gh-include"><input type="checkbox" checked={included.has(file.path)} onChange={event => setIncluded(prior => { const next = new Set(prior); event.target.checked ? next.add(file.path) : next.delete(file.path); return next; })} />{t("github.includeDiff")}</label> : null}<pre className="gh-patch">{diffs[file.path]!.patch.split("\n").map((line, index) => <div key={index} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : ""}>{line || " "}</div>)}</pre></> : <p className="muted">{diffs[file.path]!.unavailableReason ?? t("forge.noPatch")}</p>}</> : <p role="status">{loadingDiffPaths.has(file.path) ? t("github.loading") : t("github.retryDiff")}</p> : null}
               </article>)}{filePage ? <button className="btn small outline" disabled={filesLoading} onClick={() => void loadFiles(filePage)}>{t("github.more")}</button> : null}</> : null}
             </div>
           </> : null}
         </>}
-      </section>
-    </div>
+      </>} />
   </>;
 }

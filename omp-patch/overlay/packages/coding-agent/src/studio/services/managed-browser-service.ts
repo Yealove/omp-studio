@@ -4,8 +4,13 @@ import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
 import { ToolError } from "../../tools/tool-errors";
 import type { AgentSession } from "../../session/agent-session";
+import type { EvalPreludeDefinition } from "../../eval/preludes";
+import type { BrowserParams, BrowserPreludeDetails } from "../../tools/browser/actions";
+import type { ActDecision } from "../../tools/act/decide";
+import type { FormSummary } from "../../tools/browser/forms";
+import type { BrowserActivitySummary } from "../browser-observation-protocol";
 import { startRelayServer, type RelayServer } from "../../tools/browser/relay/server";
-import type { RelayKind } from "../../tools/browser/relay/kind";
+import { installManagedBrowserPort, type RelayKind } from "../../tools/browser/relay/kind";
 import { acquireBrowser, holdBrowser, releaseBrowser } from "../../tools/browser/registry";
 import {
 	acquireTab,
@@ -26,6 +31,108 @@ import type {
 	WebMcpInvokeResult,
 } from "../webmcp-protocol";
 import { ownedStudioSessions } from "./owned-sessions";
+
+type PreludeInvoke = NonNullable<EvalPreludeDefinition["invoke"]>;
+
+/** A scoped observer of the existing browser prelude, never another action/judge executor.
+ * v19.4.3 exposes act's decision as details.value, but expect only returns a boolean;
+ * its native confidence/rejection wording is retained in summary rather than invented.
+ */
+export class StudioBrowserActivity {
+	readonly #rows = new WeakMap<TabSession, BrowserActivitySummary[]>();
+	readonly #bindings = new Map<EvalPreludeDefinition, { original: PreludeInvoke; observed: PreludeInvoke }>();
+	#disposed = false;
+	constructor(readonly session: AgentSession) {
+		this.attach();
+	}
+	attach(): void {
+		if (this.#disposed) return;
+		const definition = this.session.studioToolSession?.getEvalPreludes?.().find(row => row.name === "browser");
+		if (!definition?.invoke || this.#bindings.has(definition)) return;
+		const original = definition.invoke;
+		const observed: PreludeInvoke = async (parameters, context) => {
+			const params = parameters as BrowserParams;
+			const form =
+				params.action === "call" && Array.isArray(params.chain)
+					? params.chain.find(step => step.method === "form")
+					: undefined;
+			const method =
+				params.action === "act" || params.action === "expect" ? params.action : form ? "form" : undefined;
+			const name = params.name ?? "main";
+			const tab =
+				getTab(params.app === "embedded" ? `${this.session.sessionId}::${name}` : name) ??
+				getTab(`${this.session.sessionId}::${name}`);
+			if (!method || !tab || tab.ownerSessionId !== this.session.studioEvalKernelOwnerId)
+				return original.call(definition, parameters, context);
+			const intent =
+				method === "act"
+					? params.intent
+					: method === "expect"
+						? params.condition
+						: typeof form?.args?.[0] === "string"
+							? form.args[0]
+							: undefined;
+			const row: BrowserActivitySummary = {
+				id: context.toolCallId,
+				method,
+				status: "running",
+				...(intent === undefined ? {} : { intent: intent.slice(0, 4096) }),
+			};
+			const rows = this.#rows.get(tab) ?? [];
+			this.#rows.set(tab, [...rows, row].slice(-20));
+			try {
+				const result = await original.call(definition, parameters, context);
+				row.status = result.isError ? "rejected" : "completed";
+				const summary = result.content
+					.filter(item => item.type === "text")
+					.map(item => item.text)
+					.join("\n")
+					.slice(0, 4096);
+				if (summary) row.summary = summary;
+				if (result.isError) row.rejection = summary;
+				else {
+					const value = (result.details as BrowserPreludeDetails).value;
+					if (method === "act") {
+						const decision = value as ActDecision;
+						row.matchedAction = {
+							ref: decision.ref,
+							role: decision.role,
+							label: decision.label.slice(0, 4096),
+							action: decision.acted,
+						};
+						row.confidence = decision.probability;
+					} else if (method === "expect") {
+						row.pass = value as boolean;
+						if (!row.pass) {
+							row.status = "rejected";
+							row.rejection = summary;
+						}
+					} else {
+						const forms = (Array.isArray(value) ? value : [value]) as FormSummary[];
+						row.fields = forms.reduce((count, entry) => count + entry.fields.length, 0);
+					}
+				}
+				return result;
+			} catch (cause) {
+				row.status = "rejected";
+				row.rejection = String(cause).slice(0, 4096);
+				throw cause;
+			}
+		};
+		this.#bindings.set(definition, { original, observed });
+		definition.invoke = observed;
+	}
+	read(tab: TabSession): BrowserActivitySummary[] {
+		this.attach();
+		return this.#rows.get(tab) ?? [];
+	}
+	dispose(): void {
+		this.#disposed = true;
+		for (const [definition, { original, observed }] of this.#bindings)
+			if (definition.invoke === observed) definition.invoke = original;
+		this.#bindings.clear();
+	}
+}
 
 const services = new Map<string, StudioManagedBrowserService>();
 
@@ -48,12 +155,15 @@ export function managedBrowserFor(sessionId: string | undefined): StudioManagedB
 	);
 }
 
+installManagedBrowserPort(managedBrowserFor);
+
 export class StudioManagedBrowserService {
 	#server?: RelayServer;
 	#ready?: Promise<void>;
 	#descriptor?: string;
 	#control: "agent" | "human" | "waiting" = "waiting";
 	#pending = 0;
+	#preparing = 0;
 	#initialized = false;
 	#drained = new Set<() => void>();
 	#disposed = false;
@@ -66,6 +176,9 @@ export class StudioManagedBrowserService {
 		},
 	) {
 		if (options.enabled && options.directory) services.set(session.sessionId, this);
+	}
+	get running(): boolean {
+		return this.#pending > 0 || this.#preparing > 0;
 	}
 	#ensureReady(): Promise<void> {
 		if (!this.options.enabled || !this.options.directory || this.#disposed)
@@ -101,36 +214,46 @@ export class StudioManagedBrowserService {
 		if (this.#disposed) this.dispose();
 	}
 	async begin(signal?: AbortSignal, readOnly = false): Promise<() => void> {
-		await this.#ensureReady();
-		const deadline = Date.now() + 15000;
-		while (!this.#disposed && (!this.#server?.bridge.ready || !this.#initialized) && Date.now() < deadline) {
-			if (signal?.aborted) throw signal.reason;
-			await Bun.sleep(50);
-		}
-		if (signal?.aborted) throw signal.reason;
-		if (this.#disposed || !this.#server?.bridge.ready)
-			throw new ToolError(
-				"The Studio browser is disconnected. Reconnect the local desktop browser before continuing.",
-			);
-		if (!readOnly && this.#control !== "agent")
-			throw new ToolError(
-				"The user controls this chat's browser. Wait for the user to return browser control; other work may continue.",
-			);
-		this.#pending++;
-		return () => {
-			this.#pending--;
-			if (!this.#pending) {
-				for (const resolve of this.#drained) resolve();
-				this.#drained.clear();
+		this.#preparing++;
+		try {
+			await this.#ensureReady();
+			const deadline = Date.now() + 15000;
+			while (!this.#disposed && (!this.#server?.bridge.ready || !this.#initialized) && Date.now() < deadline) {
+				if (signal?.aborted) throw signal.reason;
+				await Bun.sleep(50);
 			}
-		};
+			if (signal?.aborted) throw signal.reason;
+			if (this.#disposed || !this.#server?.bridge.ready)
+				throw new ToolError(
+					"The Studio browser is disconnected. Reconnect the local desktop browser before continuing.",
+				);
+			if (!readOnly && this.#control !== "agent")
+				throw new ToolError(
+					"The user controls this chat's browser. Wait for the user to return browser control; other work may continue.",
+				);
+			this.#pending++;
+			return () => {
+				this.#pending--;
+				if (!this.#pending) {
+					for (const resolve of this.#drained) resolve();
+					this.#drained.clear();
+				}
+			};
+		} finally {
+			this.#preparing--;
+		}
 	}
 	async prepare(sessionId: string): Promise<{ sessionId: string; descriptorId: string }> {
 		if (sessionId !== this.session.sessionId) throw new ToolError("Managed browser belongs to another chat.");
-		await this.#ensureReady();
-		if (!this.#descriptor || this.#disposed)
-			throw new ToolError("Managed browser requires the local Studio desktop.");
-		return { sessionId, descriptorId: path.basename(this.#descriptor) };
+		this.#preparing++;
+		try {
+			await this.#ensureReady();
+			if (!this.#descriptor || this.#disposed)
+				throw new ToolError("Managed browser requires the local Studio desktop.");
+			return { sessionId, descriptorId: path.basename(this.#descriptor) };
+		} finally {
+			this.#preparing--;
+		}
 	}
 	async setControl(mode: "agent" | "human"): Promise<void> {
 		this.#control = "waiting";

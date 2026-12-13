@@ -199,11 +199,12 @@ export function AppMenu({ chrome, onRoute }: {
   );
 }
 
-export function CrumbMenu({ id, openId, onToggle, tip, current, children, menu }: {
+export function CrumbMenu({ id, openId, onToggle, tip, label, current, children, menu }: {
   id: string;
   openId: string | null;
   onToggle: (id: string | null) => void;
   tip: string;
+  label?: string;
   current?: boolean;
   children: ReactNode;
   menu: ReactNode;
@@ -233,6 +234,7 @@ export function CrumbMenu({ id, openId, onToggle, tip, current, children, menu }
         type="button"
         className={`crumb-item${current ? " crumb-current" : ""}${open ? " open" : ""}`}
         data-tip={tip}
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => onToggle(open ? null : id)}
@@ -263,8 +265,9 @@ export function CrumbMenu({ id, openId, onToggle, tip, current, children, menu }
 
 /** 顶栏「对话选项」与侧栏会话行 ⋯ 菜单共用的会话动作项（归档项作用目标不同，由调用方各自追加）。
     live/busy/compacting 语义与顶栏一致，只是取值来源不同：顶栏看当前会话，行菜单看所在行。 */
-export function ThreadActionMenuItems({ live, busy, compacting, forkBusy = compacting, compactPending, reason, onRename, onFork, onHandoff, onCompact, onExport, onHistory, onPin, pinned }: {
+export function ThreadActionMenuItems({ live, forkLive = live, busy, compacting, forkBusy = compacting, compactPending, reason, onRename, onFork, onHandoff, onCompact, onExport, onHistory, onPin, pinned }: {
   live: boolean;
+  forkLive?: boolean;
   busy: boolean;
   /** Fork only blocks compaction, not an active streaming turn. */
   forkBusy?: boolean;
@@ -276,7 +279,7 @@ export function ThreadActionMenuItems({ live, busy, compacting, forkBusy = compa
   onPin?: (() => void) | undefined;
   pinned?: boolean | undefined;
   onFork: () => void;
-  onHandoff: () => void;
+  onHandoff?: (() => void) | undefined;
   onCompact: () => void;
   onExport: () => void;
   onHistory: () => void;
@@ -294,19 +297,19 @@ export function ThreadActionMenuItems({ live, busy, compacting, forkBusy = compa
       {onPin ? <MenuItem icon="pin" disabled={!live} onClick={onPin}>{pinned ? (zh ? "取消置顶" : "Unpin") : (zh ? "置顶" : "Pin")}</MenuItem> : null}
       <MenuItem
         icon="fork"
-        disabled={!live || forkBusy}
-        {...(live && !forkBusy ? {} : { title: reason })}
+        disabled={!forkLive || forkBusy}
+        {...(forkLive && !forkBusy ? {} : { title: reason })}
         onClick={onFork}
       >{t("shell.forkThread")}</MenuItem>
-      <MenuItem
+      {onHandoff && <MenuItem
         icon="handoff"
         disabled={!live || compacting}
         {...(live && !compacting ? {} : { title: reason })}
         onClick={onHandoff}
-      >{t("shell.handoffThread")}</MenuItem>
+      >{t("shell.handoffThread")}</MenuItem>}
       <div className="menu-sep" />
       <MenuItem
-        icon="minimize"
+        icon="compact"
         disabled={!live || compacting || compactPending}
         {...(live && !compacting && !compactPending ? {} : { title: live ? t("common.loading") : reason })}
         onClick={onCompact}

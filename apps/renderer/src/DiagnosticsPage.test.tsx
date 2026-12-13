@@ -1,16 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CommandReceipt, CommandRequestId, EnvironmentReadModel, RuntimeConnection, StudioClient } from "@omp-studio/client-contract";
+import type { ClientBootstrap, CommandReceipt, CommandRequestId, EnvironmentReadModel, RuntimeConnection, StudioClient } from "@omp-studio/client-contract";
 import { DiagnosticsPage, DIAGNOSTICS_INTENT_KEY, setDiagnosticsIntent } from "./DiagnosticsPage";
+import { ProcessDiagnosticsPane } from "./diagnostics/ProcessDiagnosticsPane";
 import { I18nProvider } from "./i18n";
 import { PreviewModeProvider } from "./preview/PreviewContext";
 import { PREVIEW_MODE_STORAGE_KEY } from "./preview/mode";
 import { UPDATE_CHECK_TIMEOUT_MS } from "./updateCheck";
+import { __resetAppUpdateForTests } from "./settings/appUpdate";
 import { __resetUpdatesForTests, type UpdateProgressEvent } from "./settings/updates";
 
 afterEach(() => {
   cleanup();
   __resetUpdatesForTests();
+  __resetAppUpdateForTests();
   vi.useRealTimers();
   window.localStorage.removeItem(PREVIEW_MODE_STORAGE_KEY);
   window.sessionStorage.removeItem(DIAGNOSTICS_INTENT_KEY);
@@ -29,6 +32,114 @@ function fakeClient(): StudioClient & { readonly query: ReturnType<typeof vi.fn>
     readonly command: ReturnType<typeof vi.fn>;
   };
 }
+
+it.each(["session", "active"] as const)("starts a fresh capture after changing %s and ignores the previous capture's completion", async change => {
+  const capabilities = { capabilities: ["diagnostics.debug.status", "diagnostics.debug.capture"].map(id => ({ id, grade: "stable" })) } as ClientBootstrap["capabilityManifest"];
+  const pending = new Map<string, (event: unknown) => void>();
+  let sequence = 0;
+  const command = vi.fn(async (name: string) => ({ requestId: `${name}:${++sequence}` }));
+  const receipt = (requestId: string, result: unknown) => ({
+    kind: "command.receipt", receipt: { requestId, status: "completed", result: { result } },
+  });
+  const client = { ...fakeClient(), command, subscribe: (scope: { requestId: string }, receive: (event: unknown) => void) => {
+    if (scope.requestId.startsWith("diagnostics.debug.status:")) {
+      queueMicrotask(() => receive(receipt(scope.requestId, { platform: "linux", captures: ["memory"] })));
+    } else {
+      pending.set(scope.requestId, receive);
+    }
+    return () => { pending.delete(scope.requestId); };
+  } } as unknown as StudioClient;
+  const page = (sessionId: string, active = true) => <I18nProvider forcedLanguage="en">
+    <ProcessDiagnosticsPane client={client} context={{ sessionId, available: true, capabilities }} active={active} />
+  </I18nProvider>;
+  const { rerender } = render(page("first"));
+  const button = () => screen.getByRole("button", { name: "Memory counters" }) as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  fireEvent.click(button());
+  await waitFor(() => expect(pending.size).toBe(1));
+  const oldRequestId = [...pending.keys()][0]!;
+
+  if (change === "active") rerender(page("first", false));
+  const sessionId = change === "session" ? "second" : "first";
+  rerender(page(sessionId));
+  await waitFor(() => expect(button().disabled).toBe(false));
+  fireEvent.click(button());
+  await waitFor(() => expect(pending.size).toBe(2));
+  const currentRequestId = [...pending.keys()][1]!;
+  expect(command).toHaveBeenLastCalledWith("diagnostics.debug.capture", { sessionId, capture: { kind: "memory" } });
+  const complete = async (requestId: string, name: string) => {
+    await act(async () => {
+      pending.get(requestId)!(receipt(requestId, { id: requestId, kind: "memory", asset: { artifactId: requestId, name } }));
+    });
+  };
+  await complete(oldRequestId, "old-memory.json");
+  expect(screen.queryByText("old-memory.json")).toBeNull();
+  expect(button().disabled).toBe(true);
+  expect(screen.getByText("Capturing diagnostics…")).toBeTruthy();
+  await complete(currentRequestId, "current-memory.json");
+  expect(screen.getByText("current-memory.json")).toBeTruthy();
+  expect(button().disabled).toBe(false);
+});
+
+it("shows native credential policy and only displays prediction acceptance from the native journal", async () => {
+  localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, "0");
+  const capabilities = { capabilities: ["diagnostics.debug.status", "diagnostics.debug.capture"].map(id => ({ id, grade: "stable" })) } as ClientBootstrap["capabilityManifest"];
+  const command = vi.fn(async (name: string) => ({ requestId: name }));
+  const client = { ...fakeClient(), command, subscribe: (scope: { requestId: string }, receive: (event: unknown) => void) => {
+    const result = scope.requestId === "diagnostics.debug.status"
+      ? { platform: "linux", captures: ["memory"], authEncryption: { mode: "on", source: "environment", keychainAvailable: false, sealingNewWrites: false },
+          predictions: { source: "native-history", offered: 3, accepted: 1 } }
+      : { id: "captured", kind: "memory", asset: { artifactId: "library-id", name: "runtime-memory.json" } };
+    queueMicrotask(() => receive({ kind: "command.receipt", receipt: { requestId: scope.requestId, status: "completed", result: { result } } }));
+    return () => {};
+  } } as unknown as StudioClient;
+  const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+    <PreviewModeProvider switchEnabled>
+      <DiagnosticsPage client={client} recoveryClient={recoveryClient} nativeContext={{ sessionId: "session", available: true, capabilities }} />
+    </PreviewModeProvider>
+  </I18nProvider>;
+  const { rerender } = render(page("zh"));
+  expect(await screen.findByText("OMP_AUTH_ENCRYPT")).toBeTruthy();
+  expect(screen.getByText("33.3% · 1/3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "内存统计" }));
+  await screen.findByText("runtime-memory.json");
+  expect(command).toHaveBeenCalledWith("diagnostics.debug.capture", { sessionId: "session", capture: { kind: "memory" } });
+  rerender(page("en"));
+  expect(screen.getByText("Forced on")).toBeTruthy();
+  expect(screen.getByText("New local credential writes are stored in plaintext")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "CPU profile (10 s)" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText("runtime-memory.json")).toBeTruthy();
+  rerender(page("zh"));
+  expect(screen.getByText("强制开启")).toBeTruthy();
+  expect(screen.getByText("runtime-memory.json")).toBeTruthy();
+  expect(command).toHaveBeenCalledTimes(2);
+});
+
+it("uses the capture fixture with markers off and keeps its result through a language switch", async () => {
+  const client = fakeClient();
+  const previous = window.location.href;
+  window.history.replaceState({}, "", "?preview=1&marks=off");
+  try {
+    const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+      <PreviewModeProvider switchEnabled>
+        <DiagnosticsPage client={client} recoveryClient={recoveryClient} />
+      </PreviewModeProvider>
+    </I18nProvider>;
+    const { rerender } = render(page("zh"));
+    fireEvent.click(screen.getByRole("button", { name: "进程概况" }));
+    expect(screen.getByText("omp-report.json")).toBeTruthy();
+    rerender(page("en"));
+    expect(screen.getByText("OS keychain")).toBeTruthy();
+    expect(screen.getByText("omp-report.json")).toBeTruthy();
+    expect(screen.queryByText("Demo", { exact: true })).toBeNull();
+    rerender(page("zh"));
+    expect(screen.getByText("系统密钥库")).toBeTruthy();
+    expect(screen.getByText("omp-report.json")).toBeTruthy();
+    expect(client.command).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState({}, "", previous);
+  }
+});
 
 // The recovery inventory uses a root client, independent of the Runtime fixtures below.
 const recoveryClient = { query: async () => ({ workspaces: [] }) } as unknown as StudioClient;
@@ -91,6 +202,21 @@ describe("Runtime installation handoff", () => {
     fireEvent.click(screen.getByRole("button", { name: "从本地文件安装…" }));
     await waitFor(() => expect(command).toHaveBeenCalledWith("runtime.install", { channel: runtimeChannel }));
     await waitFor(() => expect(screen.getByText("托管 Runtime 已安装")).toBeTruthy());
+  });
+
+  it("acknowledges a Runtime background download without announcing readiness or installing", async () => {
+    const { client, command, environment } = installHarness();
+    const runtime = { component: "runtime" as const, version: "2.0.0", phase: "idle" as const };
+    const snapshot = { schema: 2 as const, checking: false, app: { component: "app" as const, phase: "idle" as const }, runtime };
+    const prepareUpdates = vi.fn(async () => ({ ...snapshot, runtime: { ...runtime, phase: "downloading" as const } }));
+    window.ompStudioChrome = { getUpdatePrefs: async () => installPrefs, getUpdateSnapshot: async () => snapshot, prepareUpdates } as never;
+    __resetUpdatesForTests({ check: { checkedAt: new Date().toISOString(), app: { plan: "none" }, runtime: { plan: "available", runtimeVersion: "2.0.0" } } });
+    renderPage({ preview: false, client, environment });
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    expect(await screen.findByText(/已开始后台下载 Runtime 更新/)).toBeTruthy();
+    expect(prepareUpdates).toHaveBeenCalledWith("runtime");
+    expect(screen.queryByText(/更新已验证，可在准备好重启时应用/)).toBeNull();
+    expect(command).not.toHaveBeenCalled();
   });
 
   it("keeps the downloaded artifact channel even when preferences now select stable", async () => {

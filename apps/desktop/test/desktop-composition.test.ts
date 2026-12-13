@@ -14,16 +14,18 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { mock, test } from "node:test";
 
-import type { ClientBootstrap, ClientError, CommandRequestId, EventCursor, IdempotencyKey, ResidentsReadModel, WorkspaceId } from "@omp-studio/client-contract";
+import { CHAT_WORKSPACE_ID, type ClientBootstrap, type ClientError, type CommandReceipt, type CommandRequestId, type EventCursor, type IdempotencyKey, type ModelConfigReadModel, type ResidentsReadModel, type WorkspaceId, type WorkspaceListReadModel } from "@omp-studio/client-contract";
 import { privateEndpoint, type PlatformPort } from "@omp-studio/platform";
 import { AuthorityAlreadyOwnedError } from "@omp-studio/platform-win32";
 import {
   FULL_PARITY_REQUIRED_CAPABILITIES,
+  type ModelAvailableOperation,
+  type ModelAvailablePage,
   type OperatorCommandManifest,
   type OperatorStateSnapshot,
   type RequestId,
@@ -33,10 +35,13 @@ import {
   type SessionId,
   type StateVersion,
   type StudioEventEnvelope,
+  type AgentId,
   type StudioHelloResponse,
 } from "@omp-studio/studio-protocol";
-import type { HostRuntimeHelloView } from "@omp-studio/host-client-api";
-import type { RuntimeProbePort, StudioBtwForward, StudioComputerForward, StudioConversationForward, StudioRuntimeSessionController, StudioTelemetryForward } from "@omp-studio/studio-host";
+import { threadIdFor, type HostModelsService, type HostRuntimeHelloView } from "@omp-studio/host-client-api";
+import { createOmpWorkspaceService } from "@omp-studio/host-client-api/workspaces";
+import { createWorkspaceSessionCatalog } from "../src/session-commands.js";
+import type { RuntimeProbePort, StudioTanForward, StudioBtwForward, StudioComputerForward, StudioConversationForward, StudioRuntimeSessionController, StudioTelemetryForward } from "@omp-studio/studio-host";
 
 import {
   createDesktopHostComposition,
@@ -48,7 +53,7 @@ import {
 } from "../src/host-composition.js";
 import type { DesktopHostComposition } from "../src/types.js";
 import { createDesktopRuntimeSessionPort } from "../src/runtime-session.js";
-import { InMemorySessionLeaseStore } from "@omp-studio/studio-host";
+import { InMemorySessionLeaseStore, WorkspaceRegistry } from "@omp-studio/studio-host";
 import { runtimeEntrypointFor } from "@omp-studio/runtime-installer";
 import { UpdateRestartBlockedError } from "../src/update-restart.js";
 import { completeDesktopRuntimeTrial } from "../src/runtime-startup.js";
@@ -533,6 +538,93 @@ test("separate conversation contexts keep their selected sessions and closing on
   }));
 });
 
+for (const connected of [false, true]) test(`draft model reads ${connected ? "borrow a resident" : "stay unverified without residents"} without opening a session`, async () => {
+  await withTempProfile(async profileDirectory => withTempExecutable(async executablePath => {
+    const root = fakeSessionPort();
+    const residentPort = fakeSessionPort({ ready: true });
+    const resident = (await residentPort.port.start({ profileDirectory } as DesktopRuntimeSessionContext))!;
+    const reads: string[] = [];
+    Object.assign(resident.controller, { readRuntimeView: async (operation: ModelAvailableOperation) => {
+      reads.push(operation.kind);
+      if (operation.kind === "models.available.release") return { released: true };
+      return {
+        sessionId: SNAPSHOT.sessionId, snapshotId: "resident-models", version: "resident-generation",
+        expiresAt: Date.now() + 60_000, cursor: "resident-models:0", total: 1, truncated: false,
+        models: [{ id: "resident", selector: "gateway/resident", name: "Resident model", provider: "gateway", api: "openai-responses", kind: "chat", source: "registry", reasoning: false, image: false, tools: true, contextWindow: 32000 }],
+      } satisfies ModelAvailablePage;
+    } });
+    const configuration: ModelConfigReadModel = {
+      providers: [], presets: [], roles: [], cycleOrder: [], availableModels: [], loginProviders: [],
+      generatedModelsYml: "providers: {}\n", generatedConfigYml: "modelRoles: {}\n", runtimeEffectHint: "",
+      loginAvailable: false, ompAvailable: true, modelRoleStorage: "global", projectScopeAvailable: false,
+      modelProviderOrder: [], fallbackChains: {}, fallbackRevertPolicy: "cooldown-expiry",
+      webSearch: { enabled: true, order: [], exclude: [], timeoutSeconds: 60, geminiModel: "", providers: [], advanced: { searxng: { endpoint: "", tokenSet: false, basicUsername: "", passwordSet: false }, exa: { enabled: true, searchDelayMs: 1000 } } },
+    };
+    let launches = 0;
+    const composition = await createDesktopHostComposition({
+      platform: fakePlatform(profileDirectory).port, authorityLock: fakeAuthorityLock().port,
+      privateEndpoint: fakePrivateEndpoint().port,
+      resolver: { probe: fullParityProbe() }, preference: { kind: "system", executable: executablePath, allowLimited: false },
+      runtimeSession: { ...root.port, sessionFor: () => undefined,
+        connectedSessionForWorkspace: workspaceId => { assert.equal(workspaceId, "workspace-draft"); return connected ? resident : undefined; },
+        openContextSession: async () => { launches++; return undefined; } },
+      facade: { resolveImportWorkspace: async () => profileDirectory, models: { get: () => configuration } as HostModelsService },
+    });
+    try {
+      const starts = root.calls.filter(call => call === "session.start").length;
+      const context = await composition.transport.openContext!({ workspaceId: "workspace-draft" as WorkspaceId });
+      const before = await context.bootstrap();
+      assertWithoutSnapshot(before);
+      const pending = context.query({ queryName: "models.get", input: {} });
+      const result = await Promise.race([pending, new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))]);
+      assert.ok(result?.ok, "draft models must not wait for a new Runtime");
+      assert.equal(result.result.availability?.status, connected ? "verified" : "unverified");
+      assert.deepEqual(result.result.availableModels.map(model => model.id), connected ? ["resident"] : []);
+      assert.equal(launches, 0);
+      assert.equal(root.calls.filter(call => call === "session.start").length, starts);
+      assert.deepEqual(reads, connected ? ["models.available.read", "models.available.read", "models.available.release"] : []);
+      const after = await context.bootstrap();
+      assertWithoutSnapshot(after);
+      assert.equal(after.selected.workspaceId, "workspace-draft");
+      assert.equal(after.selected.sessionId, undefined);
+      await context.close();
+    } finally { await composition.shutdown(); }
+  }));
+});
+
+for (const selected of [false, true]) test(`context bootstrap ${selected ? "returns its known workspace without listing projects" : "waits for projects only when its workspace is unknown"}`, async () => {
+  await withTempProfile(async profileDirectory => {
+    const root = fakeSessionPort(), projects = deferred<WorkspaceListReadModel>();
+    const model: WorkspaceListReadModel = { workspaces: [], activeWorkspaceId: "workspace-from-list" as WorkspaceId };
+    let lists = 0;
+    const composition = await createDesktopHostComposition({
+      platform: fakePlatform(profileDirectory).port, authorityLock: fakeAuthorityLock().port,
+      privateEndpoint: fakePrivateEndpoint().port,
+      runtimeSession: { ...root.port, sessionFor: () => undefined, openContextSession: async () => undefined },
+      facade: { resolveImportWorkspace: async () => profileDirectory, workspaces: {
+        list: () => { lists++; return projects.promise; },
+        open: async () => model, pick: async () => model,
+      } },
+    });
+    try {
+      const context = selected
+        ? await composition.transport.openContext!({ workspaceId: "workspace-draft" as WorkspaceId })
+        : await composition.openView!();
+      const pending = context.bootstrap();
+      let settled = false;
+      void pending.then(() => { settled = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(lists, selected ? 0 : 1);
+      assert.equal(settled, selected);
+      projects.resolve(model);
+      const bootstrap = await pending;
+      assertWithoutSnapshot(bootstrap);
+      assert.equal(bootstrap.selected.workspaceId, selected ? "workspace-draft" : "workspace-from-list");
+      await context.close();
+    } finally { projects.resolve(model); await composition.shutdown(); }
+  });
+});
+
 for (const scoped of [false, true]) test(`${scoped ? "scoped" : "root"} view forwards all session streams and detaches the old Worker on recovery`, async () => {
   await withTempProfile(async profileDirectory => withTempExecutable(async executablePath => {
     const streamingSession = async (sessionId: SessionId) => {
@@ -552,6 +644,7 @@ for (const scoped of [false, true]) test(`${scoped ? "scoped" : "root"} view for
       controller.onConversationResync = listener => listen("resync", listener);
       controller.onTelemetryEvent = listener => listen("telemetry", listener);
       controller.onBtwEvent = listener => listen("btw", listener);
+      controller.onTanEvent = listener => listen("tan", listener);
       controller.onComputerEvent = listener => listen("computer", listener);
       return { session, bus, emit() {
         snapshot = { ...snapshot, stateVersion: (Number(snapshot.stateVersion) + 1) as StateVersion };
@@ -567,6 +660,10 @@ for (const scoped of [false, true]) test(`${scoped ? "scoped" : "root"} view for
           sessionId, capturedAt: T0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 }, context: null,
         } }) } satisfies StudioTelemetryForward);
         bus.emit("btw", { envelope: envelope({ kind: "btw.changed", snapshot: { ephemeralId: "btw-1", status: "running", text: "answer" } }) } satisfies StudioBtwForward);
+        bus.emit("tan", { sessionId, envelope: envelope({ kind: "tan.changed", sessionId, tan: {
+          tanId: "tan-1", name: "Review", agentId: "task-1" as AgentId, status: "running", work: "Review changes",
+          startedAt: T0, followUps: [], canFollowUp: true,
+        } }) } satisfies StudioTanForward);
         bus.emit("computer", { envelope: {
           type: "computer.event", runtimeEpoch: snapshot.runtimeEpoch, stateVersion: snapshot.stateVersion, occurredAt: T0,
           event: { kind: "reset", sessionId, revision: Number(snapshot.stateVersion) },
@@ -588,7 +685,7 @@ for (const scoped of [false, true]) test(`${scoped ? "scoped" : "root"} view for
     });
     try {
       const transport = scoped ? await composition.transport.openContext!({ workspaceId: "workspace-streams" as WorkspaceId, sessionId: "streams-first" as SessionId }) : composition.transport;
-      const kinds = ["snapshot", "conversation.changed", "telemetry.changed", "btw.changed", "computer.changed", "resync.required"];
+      const kinds = ["snapshot", "conversation.changed", "telemetry.changed", "btw.changed", "tan.changed", "computer.changed", "resync.required"];
       const seen: string[] = [];
       transport.subscribe({ scope: "all" }, event => { if (kinds.includes(event.kind)) seen.push(event.kind); });
       first.emit();
@@ -727,6 +824,78 @@ for (const failure of ["throw", "empty"] as const) test(`a conversation context 
       assert.equal(connected.unavailableCode, undefined);
       assert.equal(models.at(-1), "test/chosen");
       await context.close();
+    } finally { await composition.shutdown(); }
+  }));
+});
+
+test("conversation recovery restarts the requested resident and reports workspace conflicts without poisoning Runtime health", async () => {
+  await withTempProfile(async profileDirectory => withTempExecutable(async executablePath => {
+    const workspaceA = { workspaceId: "workspace-a", cwd: profileDirectory };
+    const workspaceB = { workspaceId: "workspace-b", cwd: join(profileDirectory, "other-project") };
+    const starts: string[] = [], stops: string[] = [];
+    let fresh = 0;
+    const pool = createDesktopRuntimeSessionPort({
+      sessionLeaseStore: new InMemorySessionLeaseStore(),
+      workerPortFactory: ({ resumeSessionId, nextRuntimeEpoch }) => {
+        const sessionId = resumeSessionId ?? `context-${++fresh}`;
+        const epoch = nextRuntimeEpoch();
+        const worker = fakeSessionPort({ ready: true, snapshot: { ...SNAPSHOT, sessionId: sessionId as SessionId, runtimeId: `runtime-${sessionId}` as RuntimeId, runtimeEpoch: epoch as RuntimeEpoch } }).port;
+        let alive = true;
+        return {
+          async start(context) {
+            starts.push(sessionId);
+            const session = (await worker.start(context))!;
+            session.hello = () => alive ? { ...HELLO_VIEW, runtimeId: `runtime-${sessionId}`, runtimeEpoch: epoch } : undefined;
+            return session;
+          },
+          async stop() { if (alive) stops.push(sessionId); alive = false; },
+        };
+      },
+    });
+    const composition = await createDesktopHostComposition({
+      platform: fakePlatform(profileDirectory).port, authorityLock: fakeAuthorityLock().port,
+      privateEndpoint: fakePrivateEndpoint().port,
+      resolver: { probe: fullParityProbe() }, preference: { kind: "system", executable: executablePath, allowLimited: false },
+      runtimeSession: pool,
+      facade: { getActiveWorkspace: () => workspaceA, resolveImportWorkspace: async id => id === workspaceA.workspaceId ? workspaceA.cwd : workspaceB.cwd },
+    });
+    const command = async (transport: import("@omp-studio/client-contract").ClientTransport, id: string, force = true) => {
+      const receipt = new Promise<import("@omp-studio/client-contract").CommandReceipt>(resolve => {
+        const off = transport.subscribe({ scope: "command", requestId: id as CommandRequestId }, event => {
+          if (event.kind === "command.receipt") { off(); resolve(event.receipt); }
+        });
+      });
+      await transport.command({ commandName: "runtime.ensure", input: { force }, requestId: id as CommandRequestId, idempotencyKey: id as IdempotencyKey });
+      return receipt;
+    };
+    try {
+      const active = pool.sessionFor!("context-1")!;
+      const background = (await pool.openContextSession!(workspaceB, { kind: "resume", sessionId: "background" }))!;
+      const view = await composition.transport.openContext!({ workspaceId: workspaceB.workspaceId as WorkspaceId, sessionId: "background" as SessionId });
+      assert.equal((await command(view, "restart-background")).status, "completed");
+      assert.deepEqual(stops, ["background"]);
+      assert.deepEqual(starts, ["context-1", "background", "background"]);
+      const after = await view.bootstrap();
+      assert.ok(after.runtime.runtimeEpoch! > background.controller.publication()!.snapshot.runtimeEpoch);
+      assert.equal(after.snapshot?.sessionId, "background");
+      assert.equal(pool.sessionFor!("context-1"), active);
+      assert.equal((await composition.transport.bootstrap()).snapshot?.sessionId, "context-1");
+
+      const wrong = await composition.transport.openContext!({ workspaceId: workspaceB.workspaceId as WorkspaceId, sessionId: "context-1" as SessionId });
+      for (const force of [false, true]) {
+        const receipt = await command(wrong, `wrong-workspace-${force}`, force);
+        assert.equal(receipt.status, "failed");
+        if (receipt.status === "failed") {
+          assert.equal(receipt.error.code, "INVALID_ARGUMENT");
+          assert.match(receipt.error.message, /sidebar/);
+        }
+        assert.equal((await wrong.bootstrap()).runtime.unavailableCode, undefined, "a session conflict is not a launch failure");
+        assert.equal((await composition.transport.bootstrap()).runtime.status, "connected");
+        assert.deepEqual(stops, ["background"]);
+      }
+      const repaired = await composition.transport.openContext!({ workspaceId: workspaceA.workspaceId as WorkspaceId, sessionId: "context-1" as SessionId });
+      assert.equal((await repaired.bootstrap()).runtime.status, "connected");
+      await repaired.close(); await wrong.close(); await view.close();
     } finally { await composition.shutdown(); }
   }));
 });
@@ -1514,4 +1683,151 @@ test("shutdown finishes releasing runtime, endpoint, and lease even when a sub-r
       assert.equal(lock.released, true);
     });
   });
+});
+
+for (const withProject of [false, true]) test(`Chat resumes cold from a Chat context ${withProject ? "with" : "without"} a selected project`, async () => {
+  await withTempProfile(async profile => withTempExecutable(async executablePath => {
+    const state = join(profile, "state");
+    const alias = join(profile, "state-alias");
+    await mkdir(state);
+    await symlink(state, alias, process.platform === "win32" ? "junction" : "dir");
+    const initialChatCwd = join(alias, "chat", "work");
+    const registry = new WorkspaceRegistry(join(profile, "workspaces.json"));
+    const chatWorkspace = { get cwd() { return registry.get(CHAT_WORKSPACE_ID)?.canonicalPath ?? initialChatCwd; }, ensure: async () => {
+      await mkdir(initialChatCwd, { recursive: true });
+      return (await registry.upsertByPath(await realpath(initialChatCwd), undefined, "Chat", false, "chat")).canonicalPath;
+    } };
+    const projectCwd = join(profile, "project");
+    await mkdir(projectCwd);
+    const project = withProject ? await registry.upsertByPath(projectCwd) : undefined;
+    const activeProject = project && { workspaceId: project.workspaceId, cwd: project.canonicalPath };
+    const previousAgentDir = process.env.OMP_AGENT_DIR;
+    process.env.OMP_AGENT_DIR = join(profile, "agent");
+    const launches: string[] = [];
+    const pool = createDesktopRuntimeSessionPort({
+      chatWorkspace, workspaces: registry, sessionLeaseStore: new InMemorySessionLeaseStore(),
+      workerPortFactory: startup => {
+        const worker = fakeSessionPort({ ready: true, snapshot: {
+          ...SNAPSHOT,
+          sessionId: (startup.resumeSessionId ?? (startup.sessionKind === "chat" ? "new-chat" : "agent-home")) as SessionId,
+          ...(startup.sessionKind === undefined ? {} : { sessionKind: startup.sessionKind }),
+          chatSystemPrompt: startup.chatSystemPrompt ?? { mode: "none" },
+        } }).port;
+        return {
+          start: async context => {
+            launches.push(context.workspace!.workspaceId);
+            return worker.start(context);
+          },
+          stop: () => worker.stop(),
+        };
+      },
+    });
+    const workspaces = createOmpWorkspaceService({
+      registry, pickDirectory: async () => undefined, chatWorkspaceId: CHAT_WORKSPACE_ID,
+      isRuntimeBound: workspaceId => {
+        const { activeSessionId, residents } = pool.listResidents!();
+        return composition.status === "ready" && residents.some(row => row.sessionId === activeSessionId && row.workspaceId === workspaceId);
+      },
+      onActivated: async stored => await composition.rebindWorkspace({ workspaceId: stored.workspaceId, cwd: stored.canonicalPath }, { launchIfMissing: false }),
+    });
+    const composition = await createDesktopHostComposition({
+      platform: fakePlatform(profile).port, authorityLock: fakeAuthorityLock().port,
+      privateEndpoint: fakePrivateEndpoint().port, runtimeSession: pool,
+      resolver: { probe: fullParityProbe() }, preference: { kind: "system", executable: executablePath, allowLimited: false },
+      facade: { chatWorkspace, workspaces, getActiveWorkspace: () => activeProject,
+        catalog: createWorkspaceSessionCatalog(() => activeProject?.cwd, id => id === CHAT_WORKSPACE_ID ? chatWorkspace.cwd : registry.get(id)?.canonicalPath, () => registry.list()),
+      },
+    });
+    try {
+      const root = composition.transport;
+      const scope = await root.openContext!({ workspaceId: CHAT_WORKSPACE_ID });
+      assert.equal((await scope.bootstrap()).selected.workspaceId, CHAT_WORKSPACE_ID);
+      const projects = await scope.query({ queryName: "projects.list", input: {} });
+      assert.ok(projects.ok);
+      assert.equal(projects.result.chatWorkspaceId, CHAT_WORKSPACE_ID);
+      assert.deepEqual(projects.result.workspaces.map(row => row.workspaceId), project ? [project.workspaceId] : []);
+      const history = await scope.query({ queryName: "history.list", input: { workspaceId: CHAT_WORKSPACE_ID } });
+      assert.ok(history.ok);
+      assert.deepEqual(history.result.entries, []);
+      await assert.rejects(() => lstat(initialChatCwd), { code: "ENOENT" });
+      const initialLaunches = project ? [project.workspaceId] : [];
+      assert.deepEqual(launches, initialLaunches);
+
+      const receiptFor = (transport: typeof root, requestId: string) => new Promise<CommandReceipt>(resolve => {
+        const off = transport.subscribe({ scope: "command", requestId: requestId as CommandRequestId }, event => {
+          if (event.kind === "command.receipt") { off(); resolve(event.receipt); }
+        });
+      });
+      const creation = receiptFor(scope, "create-chat");
+      await scope.command({ commandName: "session.create", requestId: "create-chat" as CommandRequestId,
+        idempotencyKey: "create-chat" as IdempotencyKey,
+        input: { sessionKind: "chat", chatSystemPrompt: { mode: "custom", text: "A private prompt." }, approvalMode: "yolo" },
+      });
+      assert.equal((await creation).status, "completed");
+      assert.deepEqual((await scope.bootstrap()).snapshot?.chatSystemPrompt, { mode: "custom", text: "A private prompt." });
+      assert.equal((await root.bootstrap()).snapshot?.sessionId, withProject ? "agent-home" : undefined);
+      assert.equal(registry.activeWorkspaceId, project?.workspaceId);
+      assert.notEqual(chatWorkspace.cwd, initialChatCwd);
+
+      const sessions = join(process.env.OMP_AGENT_DIR!, "sessions");
+      await mkdir(sessions, { recursive: true });
+      const message = { type: "message", id: "message-1", parentId: null, message: { role: "user", content: "hello", timestamp: 1 } };
+      const saveChat = async (id: string, withMessage: boolean) => {
+        await writeFile(join(sessions, `${id}.jsonl`), [
+          { type: "session", id, cwd: chatWorkspace.cwd, studioOrigin: "studio-host", studioSessionKind: "chat", studioChatSystemPrompt: { mode: "none" } },
+          ...(withMessage ? [message] : []),
+        ].map(record => JSON.stringify(record)).join("\n") + "\n");
+      };
+      await saveChat("saved-chat", true);
+      await saveChat("another-chat", withProject);
+      if (project) {
+        await writeFile(join(sessions, "agent-cold.jsonl"), [
+          { type: "session", id: "agent-cold", cwd: project.canonicalPath, studioOrigin: "studio-host" },
+          message,
+        ].map(record => JSON.stringify(record)).join("\n") + "\n");
+      }
+      const found = await root.query({ queryName: "history.locate", input: { sessionId: "saved-chat" } });
+      assert.ok(found.ok);
+      assert.deepEqual(found.result.map(row => [row.workspaceId, row.entry.sessionKind]), [[CHAT_WORKSPACE_ID, "chat"]]);
+      const resume = async (id: string, requestId = id) => {
+        const resumption = receiptFor(root, requestId);
+        await root.command({ commandName: "session.resume", requestId: requestId as CommandRequestId,
+          idempotencyKey: requestId as IdempotencyKey, input: { threadId: threadIdFor(id) },
+        });
+        assert.equal((await resumption).status, "completed");
+        const snapshot = (await root.bootstrap()).snapshot;
+        assert.equal(snapshot?.sessionId, id);
+        assert.equal(snapshot.sessionKind, "chat");
+        assert.deepEqual(snapshot.chatSystemPrompt, { mode: "none" });
+      };
+      await resume("saved-chat");
+      const activeHistory = await root.query({ queryName: "history.list", input: {} });
+      assert.ok(activeHistory.ok);
+      assert.ok(activeHistory.result.entries.some(entry => entry.sessionId === "saved-chat"));
+      await resume("another-chat");
+      assert.deepEqual(launches, [...initialLaunches, CHAT_WORKSPACE_ID, CHAT_WORKSPACE_ID, CHAT_WORKSPACE_ID]);
+      assert.equal(registry.activeWorkspaceId, project?.workspaceId);
+      const readTranscript = (id: string) => root.query({ queryName: "session.transcript.readPage", input: { sessionId: id as SessionId } });
+      assert.ok((await readTranscript("saved-chat")).ok);
+      await pool.evacuateResident!("another-chat", { replaceActive: false });
+      assert.equal((await root.bootstrap()).snapshot, undefined);
+      assert.equal((await readTranscript("saved-chat")).ok, false);
+      if (project) {
+        assert.ok((await readTranscript("agent-cold")).ok);
+        await resume("another-chat", "reopen-chat");
+        const reopened = receiptFor(root, "reopen-project");
+        await root.command({ commandName: "workspace.open", requestId: "reopen-project" as CommandRequestId,
+          idempotencyKey: "reopen-project" as IdempotencyKey, input: { workspaceId: project.workspaceId as WorkspaceId },
+        });
+        assert.equal((await reopened).status, "completed");
+        assert.equal((await root.bootstrap()).snapshot?.sessionId, "agent-home");
+        assert.equal(launches.at(-1), CHAT_WORKSPACE_ID);
+      }
+      await scope.close();
+    } finally {
+      if (previousAgentDir === undefined) delete process.env.OMP_AGENT_DIR;
+      else process.env.OMP_AGENT_DIR = previousAgentDir;
+      await composition.shutdown();
+    }
+  }));
 });

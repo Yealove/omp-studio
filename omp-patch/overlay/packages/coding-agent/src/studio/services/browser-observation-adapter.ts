@@ -1,7 +1,12 @@
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { ToolError } from "../../tools/tool-errors";
-import type { CDPSession } from "puppeteer-core";
-import type { ToolSession } from "../../tools/index";
+import type { CDPSession, Connection } from "puppeteer-core";
+import { browserConnection } from "../../tools/browser/launch";
+import { listChromeDialogs, type ChromeDialogSources } from "../../tools/browser/chrome-dialogs";
+import { PAGE_DIALOGS_EXPRESSION } from "../../tools/browser/page-dialogs";
+import type { RelayDownloadItem } from "../../tools/browser/relay/protocol";
+import { studioTabIdentity } from "./browser-tab-control";
+import type { ToolSession } from "../../tools/registry";
 import type { BrowserCaptureResult, BrowserConsoleEntry } from "../../tools/browser/console-capture";
 import type { BrowserDownload } from "../../tools/browser/downloads";
 import type { NetworkRequestRecord } from "../../tools/browser/network";
@@ -13,6 +18,10 @@ import type {
 	BrowserObservationInput,
 	BrowserPageInspection,
 	BrowserInspectionView,
+	BrowserDialogState,
+	BrowserDownloadRow,
+	BrowserJsDialogRow,
+	BrowserPageDialogRow,
 } from "../browser-observation-protocol";
 
 export interface ObservedBrowserState {
@@ -33,6 +42,75 @@ export interface ObservedBrowserFrame extends ObservedBrowserState {
 const RAW_BYTES = 2 * 1024 * 1024;
 const REQUEST_MS = 3_000;
 const short = (value: string) => value.slice(0, 4096);
+const dangerous = (verdict: string) => !["", "safe", "accepted", "allowlistedByPolicy"].includes(verdict);
+
+/** Native popups are not DOM dialogs and must never be promised on Windows/Linux. */
+export async function readBrowserChromeDialogs(
+	tabName: string,
+	sources?: ChromeDialogSources,
+): Promise<BrowserDialogState["chromeDialogs"]> {
+	if ((sources?.platform ?? process.platform) !== "darwin")
+		return { available: false, unavailableReason: "macos-accessibility-only", rows: [] };
+	try {
+		const rows = await listChromeDialogs(sources);
+		return {
+			available: true,
+			rows: rows
+				.filter(row => row.tab === tabName)
+				.slice(0, 50)
+				.map(row => ({
+					...row,
+					title: short(row.title),
+					text: short(row.text),
+					buttons: row.buttons.slice(0, 20).map(short),
+				})),
+		};
+	} catch (cause) {
+		return { available: false, unavailableReason: short(String(cause)), rows: [] };
+	}
+}
+
+function downloadRow(row: BrowserDownload, tabId: string): BrowserDownloadRow {
+	return {
+		name: short(row.suggestedFilename),
+		url: short(row.url),
+		path: short(row.path),
+		bytes: row.bytes,
+		state: row.state === "complete" ? "completed" : row.state,
+		tabId,
+		...(row.error === undefined ? {} : { interruptReason: short(row.error) }),
+	};
+}
+
+/** Fast SOF header scan for JPEG dimensions (<0.01ms) to avoid full image metadata parsing per frame. */
+export function parseJpegDimensions(buffer: Buffer, length: number): { width: number; height: number } | undefined {
+	if (length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return undefined;
+	let offset = 2;
+	while (offset + 1 < length) {
+		if (buffer[offset] !== 0xff) return undefined;
+		while (offset < length && buffer[offset] === 0xff) offset++;
+		if (offset >= length) return undefined;
+		const marker = buffer[offset++]!;
+		if (marker === 0xd9 || marker === 0xda) return undefined;
+		if ((marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) continue;
+		if (offset + 2 > length) return undefined;
+		const segmentLength = (buffer[offset]! << 8) | buffer[offset + 1]!;
+		if (segmentLength < 2 || offset + segmentLength > length) return undefined;
+		const isSof =
+			(marker >= 0xc0 && marker <= 0xc3) ||
+			(marker >= 0xc5 && marker <= 0xc7) ||
+			(marker >= 0xc9 && marker <= 0xcb) ||
+			(marker >= 0xcd && marker <= 0xcf);
+		if (isSof) {
+			if (segmentLength < 7) return undefined;
+			const height = (buffer[offset + 3]! << 8) | buffer[offset + 4]!;
+			const width = (buffer[offset + 5]! << 8) | buffer[offset + 6]!;
+			return width > 0 && height > 0 ? { width, height } : undefined;
+		}
+		offset += segmentLength;
+	}
+	return undefined;
+}
 
 /** A thin view adapter over the CLI's existing target/engine. The observation service owns the only pump and lease. */
 export class NativeBrowserObservationAdapter {
@@ -46,10 +124,20 @@ export class NativeBrowserObservationAdapter {
 	// One reusable raw buffer per observation, never a screenshot-save path.
 	#raw: Buffer | undefined = Buffer.allocUnsafe(RAW_BYTES);
 	#cdp?: CDPSession;
+	#connection?: Connection;
+	#jsDialog?: BrowserJsDialogRow;
+	readonly #downloadUpdates = new Map<string, BrowserDownloadRow>();
 	#cursor?: number;
 	#documentEpoch = 0;
 	#lastUrl?: string;
 	#captureScale?: number;
+	#cachedState?: ObservedBrowserState;
+	#screencast = false;
+	#screencastHandler?: (event: {
+		data: string;
+		metadata: { deviceWidth: number; deviceHeight: number; timestamp?: number };
+		sessionId: number;
+	}) => void;
 
 	constructor(
 		tab: TabSession,
@@ -73,8 +161,27 @@ export class NativeBrowserObservationAdapter {
 			}
 			this.#cdp = cdp;
 			cdp.on("Page.frameNavigated", event => {
-				if (!event.frame.parentId) this.#documentEpoch++;
+				if (!event.frame.parentId) {
+					this.#documentEpoch++;
+					this.#jsDialog = undefined;
+				}
 			});
+			cdp.on("Page.javascriptDialogOpening", event => {
+				this.#jsDialog = {
+					type: event.type,
+					message: short(event.message),
+					...(event.defaultPrompt === undefined ? {} : { defaultValue: short(event.defaultPrompt) }),
+				};
+			});
+			cdp.on("Page.javascriptDialogClosed", () => {
+				this.#jsDialog = undefined;
+			});
+			if (this.#tab.browser.kind.kind === "relay") {
+				const connection = browserConnection(this.#tab.browser.browser);
+				this.#connection = connection;
+				connection.on("OMP.download", this.#onDownload);
+				connection.on("OMP.downloadSeen", this.#onDownloadSeen);
+			}
 			await cdp.send("Page.enable");
 		} else if (this.#tab.backend !== "webkit" && this.#tab.backend !== "tern") {
 			throw new ToolError("This native backend exposes no raw same-page capture channel.");
@@ -108,7 +215,7 @@ export class NativeBrowserObservationAdapter {
 				this.#cdp.send("Page.getNavigationHistory").catch(() => undefined),
 			]);
 			this.#check();
-			return {
+			const result: ObservedBrowserState = {
 				title: short(target.targetInfo.title),
 				url: short(target.targetInfo.url),
 				cssWidth: metrics.cssVisualViewport.clientWidth,
@@ -121,6 +228,8 @@ export class NativeBrowserObservationAdapter {
 						}
 					: {}),
 			};
+			this.#cachedState = result;
+			return result;
 		}
 		// Native events are non-destructive reads of the engine's own log. Retain
 		// only its cursor and navigation epoch, not another event queue.
@@ -152,7 +261,7 @@ export class NativeBrowserObservationAdapter {
 		if (this.#lastUrl !== undefined && this.#lastUrl !== url) this.#documentEpoch++;
 		this.#lastUrl = url;
 		const viewport = tab.backend === "tern" || tab.backend === "webkit" ? tab.ternTab.viewport() : tab.info.viewport;
-		return {
+		const result: ObservedBrowserState = {
 			title: short(typeof native.title === "string" ? native.title : (tab.info.title ?? "")),
 			url: short(url),
 			cssWidth: typeof native.width === "number" ? native.width : viewport.width,
@@ -161,10 +270,118 @@ export class NativeBrowserObservationAdapter {
 			...(typeof native.canGoBack === "boolean" ? { canGoBack: native.canGoBack } : {}),
 			...(typeof native.canGoForward === "boolean" ? { canGoForward: native.canGoForward } : {}),
 		};
+		this.#cachedState = result;
+		return result;
+	}
+	/** Push-driven Chromium compositor stream via CDP Page.startScreencast; falls back to frame() if unsupported. */
+	async startScreencast(onFrame: (frame: ObservedBrowserFrame) => void): Promise<boolean> {
+		if (!this.#cdp) return false;
+		if (this.#screencast) return true;
+		this.#check();
+		if (!this.#cachedState) await this.state();
+		const cdp = this.#cdp;
+		const handler = (event: {
+			data: string;
+			metadata: { deviceWidth: number; deviceHeight: number; timestamp?: number };
+			sessionId: number;
+		}) => {
+			// Acknowledge immediately so Chromium's Viz compositor keeps delivering frames smoothly.
+			void cdp.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => undefined);
+			if (!this.#screencast || !this.#current() || this.#abort.signal.aborted || !this.#raw) return;
+			const data = event.data;
+			if (!data || data.length > 2_796_204 || Buffer.byteLength(data, "base64") > RAW_BYTES) return;
+			const bytes = this.#raw.write(data, 0, RAW_BYTES, "base64");
+			const dimensions = parseJpegDimensions(this.#raw, bytes);
+			if (
+				!dimensions ||
+				dimensions.width > 4096 ||
+				dimensions.height > 4096 ||
+				dimensions.width * dimensions.height > 4_000_000
+			)
+				return;
+			const base = this.#cachedState;
+			const cssWidth =
+				event.metadata.deviceWidth > 0 ? event.metadata.deviceWidth : (base?.cssWidth ?? dimensions.width);
+			const cssHeight =
+				event.metadata.deviceHeight > 0 ? event.metadata.deviceHeight : (base?.cssHeight ?? dimensions.height);
+			if (
+				!(cssWidth > 0 && cssHeight > 0) ||
+				cssWidth > 4096 ||
+				cssHeight > 4096 ||
+				cssWidth * cssHeight > 4_000_000
+			)
+				return;
+			onFrame({
+				title: base?.title ?? short(this.#tab.info.title ?? ""),
+				url: base?.url ?? short(this.#tab.info.url),
+				...(base?.canGoBack === undefined ? {} : { canGoBack: base.canGoBack }),
+				...(base?.canGoForward === undefined ? {} : { canGoForward: base.canGoForward }),
+				cssWidth,
+				cssHeight,
+				documentEpoch: this.#documentEpoch,
+				data,
+				width: dimensions.width,
+				height: dimensions.height,
+				timestamp: Date.now(),
+			});
+		};
+		cdp.on("Page.screencastFrame", handler);
+		this.#screencast = true;
+		this.#screencastHandler = handler;
+		try {
+			await cdp.send("Page.startScreencast", {
+				format: "jpeg",
+				quality: 65,
+				maxWidth: 1600,
+				maxHeight: 1000,
+				everyNthFrame: 1,
+			});
+			if (!this.#current() || !this.#screencast) {
+				await this.stopScreencast();
+				return false;
+			}
+			return true;
+		} catch {
+			cdp.off("Page.screencastFrame", handler);
+			if (this.#screencastHandler === handler) {
+				this.#screencast = false;
+				this.#screencastHandler = undefined;
+			}
+			return false;
+		}
+	}
+	async stopScreencast(): Promise<void> {
+		if (!this.#screencast && !this.#screencastHandler) return;
+		const handler = this.#screencastHandler;
+		this.#screencast = false;
+		this.#screencastHandler = undefined;
+		if (handler) this.#cdp?.off("Page.screencastFrame", handler);
+		await this.#cdp?.send("Page.stopScreencast").catch(() => undefined);
 	}
 	async frame(visible: () => boolean = () => true): Promise<ObservedBrowserFrame | undefined> {
 		if (!visible()) return;
-		const before = await this.state();
+		let before: ObservedBrowserState;
+		let cdpScroll: { pageX: number; pageY: number } | undefined;
+		if (this.#cdp) {
+			if (!this.#cachedState) await this.state();
+			if (!visible()) return;
+			const metrics = await this.#cdp.send("Page.getLayoutMetrics");
+			this.#check();
+			if (!visible()) return;
+			cdpScroll = { pageX: metrics.cssVisualViewport.pageX, pageY: metrics.cssVisualViewport.pageY };
+			const base = this.#cachedState;
+			before = {
+				title: base?.title ?? short(this.#tab.info.title ?? ""),
+				url: base?.url ?? short(this.#tab.info.url),
+				...(base?.canGoBack === undefined ? {} : { canGoBack: base.canGoBack }),
+				...(base?.canGoForward === undefined ? {} : { canGoForward: base.canGoForward }),
+				cssWidth: metrics.cssVisualViewport.clientWidth,
+				cssHeight: metrics.cssVisualViewport.clientHeight,
+				documentEpoch: this.#documentEpoch,
+			};
+		} else {
+			before = await this.state();
+		}
 		if (!visible()) return;
 		const { cssWidth, cssHeight } = before;
 		if (!(cssWidth > 0 && cssHeight > 0) || cssWidth > 4096 || cssHeight > 4096 || cssWidth * cssHeight > 4_000_000)
@@ -175,16 +392,19 @@ export class NativeBrowserObservationAdapter {
 			let data: string;
 			try {
 				if (this.#cdp) {
-					const metrics = await this.#cdp.send("Page.getLayoutMetrics");
+					const scroll =
+						attempt === 0 && cdpScroll
+							? cdpScroll
+							: (await this.#cdp.send("Page.getLayoutMetrics")).cssVisualViewport;
 					this.#check();
 					if (!visible()) return;
 					const image = await this.#cdp.send("Page.captureScreenshot", {
 						format: "jpeg",
-						quality: 55,
+						quality: 65,
 						captureBeyondViewport: false,
 						clip: {
-							x: metrics.cssVisualViewport.pageX,
-							y: metrics.cssVisualViewport.pageY,
+							x: scroll.pageX,
+							y: scroll.pageY,
 							width: cssWidth,
 							height: cssHeight,
 							scale,
@@ -198,7 +418,7 @@ export class NativeBrowserObservationAdapter {
 						{ signal: this.#abort.signal, timeoutMs: REQUEST_MS },
 					);
 				} else {
-					const image = await this.#op("capture", { format: "jpeg", quality: 55, scale });
+					const image = await this.#op("capture", { format: "jpeg", quality: 65, scale });
 					if (!isRecord(image) || typeof image.data !== "string")
 						throw new ToolError("The native view returned no image.");
 					data = image.data;
@@ -216,17 +436,24 @@ export class NativeBrowserObservationAdapter {
 				continue;
 			}
 			const bytes = this.#raw.write(data, 0, RAW_BYTES, "base64");
-			let dimensions: { width: number; height: number };
-			try {
-				dimensions = await new Bun.Image(this.#raw.subarray(0, bytes), { maxPixels: 4_000_000 }).metadata();
-			} catch (cause) {
-				if (attempt === 3) throw cause;
-				scale /= 2;
-				continue;
+			let dimensions = parseJpegDimensions(this.#raw, bytes);
+			if (!dimensions) {
+				try {
+					dimensions = await new Bun.Image(this.#raw.subarray(0, bytes), { maxPixels: 4_000_000 }).metadata();
+				} catch (cause) {
+					if (attempt === 3) throw cause;
+					scale /= 2;
+					continue;
+				}
 			}
 			if (dimensions.width > 4096 || dimensions.height > 4096 || dimensions.width * dimensions.height > 4_000_000) {
 				scale /= 2;
 				continue;
+			}
+			if (this.#cdp) {
+				if (!visible() || before.documentEpoch !== this.#documentEpoch) return;
+				this.#captureScale = scale;
+				return { ...before, data, width: dimensions.width, height: dimensions.height, timestamp: Date.now() };
 			}
 			const after = await this.state();
 			if (
@@ -386,6 +613,107 @@ export class NativeBrowserObservationAdapter {
 			});
 		else await this.#op("input", { events });
 	}
+	#rememberDownload(key: string, row: BrowserDownloadRow): void {
+		this.#downloadUpdates.delete(key);
+		this.#downloadUpdates.set(key, row);
+		if (this.#downloadUpdates.size > 200) this.#downloadUpdates.delete(this.#downloadUpdates.keys().next().value!);
+	}
+	readonly #onDownload = (event: unknown): void => {
+		const row = event as { targetId: string; download: RelayDownloadItem };
+		if (row.targetId !== this.#tab.targetId || !this.#current()) return;
+		const item = row.download;
+		this.#rememberDownload(String(item.id), {
+			name: short(item.suggestedFilename || item.filename),
+			url: short(item.url),
+			path: short(item.filename),
+			bytes: item.state === "complete" && item.fileSize >= 0 ? item.fileSize : item.bytesReceived,
+			state:
+				item.state === "complete"
+					? "completed"
+					: item.state === "interrupted"
+						? "interrupted"
+						: dangerous(item.danger)
+							? "dangerous"
+							: "progressing",
+			danger: short(item.danger),
+			tabId: studioTabIdentity(this.#tab),
+			ambiguous: false,
+			...(item.error === undefined ? {} : { interruptReason: short(item.error) }),
+		});
+	};
+	readonly #onDownloadSeen = (event: unknown): void => {
+		const row = event as { targetId: string; url: string; reason: string };
+		if (row.targetId !== this.#tab.targetId || !this.#current()) return;
+		// v2's private notice explicitly says when its attributor gave a download to no tab.
+		// Preserve the native reason rather than guessing a tab from a matching URL.
+		if (!row.reason.endsWith("so omp gave it to none")) return;
+		this.#rememberDownload(`unattributed:${row.url}`, {
+			name: short(row.url),
+			url: short(row.url),
+			state: "unattributed",
+			ambiguous: true,
+			attributionReason: short(row.reason),
+		});
+	};
+	async dialogs(): Promise<BrowserDialogState> {
+		this.#check();
+		const chromeDialogs = await readBrowserChromeDialogs(this.#tab.name);
+		let jsDialogs: BrowserDialogState["jsDialogs"] = {
+			available: true,
+			rows: this.#jsDialog ? [this.#jsDialog] : [],
+		};
+		let pageDialogs: BrowserDialogState["pageDialogs"];
+		try {
+			if (this.#tab.backend === "tern" || this.#tab.backend === "webkit") {
+				const dialog = await this.#tab.ternTab.dialog();
+				jsDialogs = {
+					available: true,
+					rows: dialog.open
+						? [
+								{
+									type: dialog.type ?? "JavaScript",
+									message: short(dialog.message ?? ""),
+									...(dialog.defaultValue === undefined ? {} : { defaultValue: short(dialog.defaultValue) }),
+								},
+							]
+						: [],
+				};
+			}
+			if (jsDialogs.rows.length || this.#tab.frozen) {
+				pageDialogs = {
+					available: false,
+					unavailableReason: jsDialogs.rows.length ? "js-dialog-blocks-page" : "page-frozen",
+					rows: [],
+				};
+			} else {
+				let rows: BrowserPageDialogRow[];
+				if (this.#cdp) {
+					const value = await this.#cdp.send("Runtime.evaluate", {
+						expression: PAGE_DIALOGS_EXPRESSION,
+						returnByValue: true,
+						timeout: REQUEST_MS,
+					});
+					if (value.exceptionDetails)
+						throw new ToolError(value.exceptionDetails.exception?.description ?? value.exceptionDetails.text);
+					rows = value.result.value as BrowserPageDialogRow[];
+				} else if (this.#tab.backend === "tern" || this.#tab.backend === "webkit")
+					rows = await this.#tab.ternTab.pageDialogs();
+				else throw new ToolError("This backend has no passive dialog channel.");
+				pageDialogs = {
+					available: true,
+					rows: rows.slice(0, 50).map(row => ({
+						...row,
+						text: short(row.text),
+						selector: short(row.selector),
+						buttons: row.buttons.slice(0, 20).map(short),
+					})),
+				};
+			}
+		} catch (cause) {
+			pageDialogs = { available: false, unavailableReason: short(String(cause)), rows: [] };
+		}
+		return { jsDialogs, pageDialogs, chromeDialogs };
+	}
 	async inspect(view: BrowserInspectionView): Promise<BrowserPageInspection> {
 		this.#check();
 		let value: unknown;
@@ -412,6 +740,7 @@ export class NativeBrowserObservationAdapter {
 			const entries = (value as BrowserCaptureResult<BrowserConsoleEntry>).entries;
 			return {
 				view,
+				dialogs: await this.dialogs(),
 				rows: entries.slice(-200).map(row => ({
 					level: row.level,
 					text: short(row.text),
@@ -438,15 +767,24 @@ export class NativeBrowserObservationAdapter {
 						}
 					: {}),
 			};
+		const updates = [...this.#downloadUpdates.values()];
+		const completed = (value as BrowserDownload[])
+			.slice(-200)
+			.map(row => downloadRow(row, studioTabIdentity(this.#tab)));
 		return {
 			view: "downloads",
-			rows: (value as BrowserDownload[]).slice(-200).map(row => ({
-				name: short(row.suggestedFilename),
-				url: short(row.url),
-				path: short(row.path),
-				bytes: row.bytes,
-				state: "completed",
-			})),
+			rows: [
+				...completed.filter(
+					row =>
+						!updates.some(
+							update =>
+								!update.ambiguous &&
+								update.url === row.url &&
+								(update.path === row.path || update.name === row.name),
+						),
+				),
+				...updates,
+			].slice(-200),
 		};
 	}
 	get viewerVisible(): boolean {
@@ -463,7 +801,12 @@ export class NativeBrowserObservationAdapter {
 	}
 	dispose(): void {
 		this.#abort.abort();
+		void this.stopScreencast().catch(() => undefined);
 		this.#raw = undefined;
+		this.#connection?.off("OMP.download", this.#onDownload);
+		this.#connection?.off("OMP.downloadSeen", this.#onDownloadSeen);
+		this.#connection = undefined;
+		this.#downloadUpdates.clear();
 		this.#cdp?.removeAllListeners();
 		void this.#cdp?.detach().catch(() => undefined);
 		// Detach only the observation and same-view viewer, never the CLI block.

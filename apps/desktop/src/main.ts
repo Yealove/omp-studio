@@ -12,6 +12,7 @@ import { LocalCredentialVault } from "./remote/local-vault.js";
 import { connectRemoteServices } from "./remote/connected-services.js";
 import { timeTravelService } from "./time-travel-service.js";
 import { RuntimeInstaller } from "@omp-studio/runtime-installer";
+import { createOmpModelsService } from "@omp-studio/host-client-api/models";
 import { defaultOmpAgentDir } from "@omp-studio/studio-host";
 import { DesktopPrediction, registerPredictionIpc } from "./prediction.js";
 import { registerSkillshareTokenIpc } from "./chrome-skillshare.js";
@@ -40,7 +41,7 @@ import { runtimeMediaFilesForLibrary } from "./runtime-media-files.js";
  * context is just a transport plus a coarse availability status.
  */
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, Tray, type NativeImage, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, Tray, type NativeImage, type WebContents } from "electron";
 import { registerServiceDefinitionsIpc } from "./chrome-services.js";
 import { ServiceDefinitionStore } from "./service-definitions.js";
 import { localMemoryCredentialProvider, MemoryCredentialStore } from "./memory-credentials.js";
@@ -51,7 +52,7 @@ import { artifactResponse, registerArtifactIpc } from "./chrome-artifacts.js";
 import { graphicAssetResponse } from "./graphic-protocol.js";
 import {
   TITLEBAR_OVERLAY,
-  registerTitleBarOverlayIpc,
+  registerTitleBarOverlayIpc, applyTitleBarOverlay,
 } from "./titlebar-overlay.js";
 import {
   getDesktopLanguage,
@@ -69,16 +70,33 @@ import { handleMainWindowClose, moveToApplicationsMarkerPath, moveToApplications
 import { startAppNapGuard } from "./platform/app-nap.js";
 import { windowChromeOptions } from "./platform/window-chrome.js";
 import { registerChromeImageIpc } from "./chrome-image.js";
-import { registerChromeNotifyIpc, notifyPtyInputWait } from "./chrome-notify.js";
+import {
+  CHROME_SHELL_ACTION_CHANNEL,
+  type DesktopAttentionSnapshot,
+  type DesktopShellAction,
+  type DesktopShellPrefs,
+} from "./chrome-notify-shared.js";
+import {
+  createElectronNotificationService,
+  notifyPtyInputWait,
+  registerChromeNotifyIpc,
+  setActiveNotificationService,
+} from "./chrome-notify.js";
+import { createTaskbarController, createWindowTaskbarSurface, type TaskbarController } from "./platform/taskbar.js";
+import { createTrayToneIconProvider } from "./platform/taskbar-icons.js";
+import { readDesktopShellPrefsSync, writeDesktopShellPrefs } from "./shell-prefs-store.js";
 import { registerChromeOpenUrlIpc } from "./chrome-open-url.js";
+import { registerProviderIconIpc } from "./provider-icon.js";
 import { registerChromeLogsIpc } from "./chrome-logs.js";
 import { registerChromeMetricsIpc } from "./chrome-metrics.js";
+import { windowsPrivateWorkingSets } from "./platform/windows-process-memory.js";
 import { registerChromePerformanceIpc } from "./chrome-performance.js";
 import { logRendererPerformance } from "./desktop-performance.js";
 import { CONVERSATION_VIEW_CHANNEL } from "./conversation-views.js";
 import { registerChromeProfileIpc } from "./chrome-profile.js";
 import { resolveProfilePersistRoot } from "./chrome-profile-store.js";
 import { registerPayloadHealthIpc } from "./payload-health.js";
+import { createRendererRecovery } from "./renderer-recovery.js";
 import { registerChromeAppUpdateIpc } from "./chrome-app-update.js";
 import { registerChromeUpdatesIpc } from "./chrome-updates.js";
 import { UpdateCoordinator } from "./update-coordinator.js";
@@ -92,7 +110,7 @@ import {
   loadInstallerTrustedKeys,
   packagedRuntimeInstallLayout,
 } from "./runtime-install.js";
-import { createAppTray, quitBusyDialogStrings, quitBusyMessageBoxOptions } from "./tray.js";
+import { createAppTray, quitBusyDialogStrings, quitBusyMessageBoxOptions, type TrayStatusTone } from "./tray.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -318,6 +336,16 @@ export async function main(): Promise<void> {
   });
   const syncMemoryCredentials = () => hostFactory.syncMemoryCredentials(() => memoryCredentials.list("local"));
   memoryCredentials.subscribe(target => { if (target === "local") void syncMemoryCredentials().catch(error => hostFactory.log.write("warn", "memory.credentials", String(error))); });
+  void ready
+    .then(() => createOmpModelsService({ agentDir: defaultOmpAgentDir() }).syncCatalogOnStartup?.())
+    .then(result => {
+      if (result && (result.updated || (result.backfilledModels ?? 0) > 0)) {
+        hostFactory.log?.write("info", "models.catalog.startup", result.message);
+      }
+    })
+    .catch(error => {
+      hostFactory.log?.write("warn", "models.catalog.startup", error instanceof Error ? error.message : String(error));
+    });
   // P0-6: GPU / low-spec probe. `getGPUInfo("basic")` cannot distinguish
   // hardware from software compositing (its fields are identical), so the
   // grading reads `app.getGPUFeatureStatus()` and only falls back to the
@@ -365,8 +393,17 @@ export async function main(): Promise<void> {
   // App bundle and AppImage updates commit once the renderer is ready.
   let confirmDesktop: (() => Promise<void>) | undefined;
   const canStartWithoutJournal = process.platform === "win32" && (!app.isPackaged || !existsSync(join(desktopPaths().updatesV2Root, "transaction-v2.json")));
+  let updatesHydrated = false;
+  const broadcastUpdates = (snapshot: UnifiedUpdateSnapshot) => {
+    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(CHROME_UPDATES_CHANNELS.changed, snapshot);
+  };
   const updatesConfigured = configureUpdates();
-  const updatesInitialized = updatesConfigured.then(() => updateCoordinator?.initialize());
+  const updatesInitialized = updatesConfigured.then(async () => {
+    if (!updateCoordinator) return;
+    await updateCoordinator.initialize();
+    updatesHydrated = true;
+    broadcastUpdates(updateCoordinator.state);
+  });
   async function configureUpdates(): Promise<void> {
     if (!app.isPackaged || !runtimeInstallLayout || !(process.platform === "win32" || macBundle !== undefined || process.platform === "linux" && process.arch === "x64")) return;
     const trustedKeys = await keysReady;
@@ -377,8 +414,22 @@ export async function main(): Promise<void> {
       bundledRuntimeRoot: runtimeInstallLayout.artifactRoot,
       repo: "Yealove/omp-studio", platform: `${process.platform}-${process.arch}`, appVersion: app.getVersion(), keys: trustedKeys,
       prefs: createUpdatePrefsStore({ appDataDirectory: join(app.getPath("appData"), "omp-studio") }),
-      snapshotChanged: (snapshot: UnifiedUpdateSnapshot) => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(CHROME_UPDATES_CHANNELS.changed, snapshot); },
+      // A recovered transaction must be the baseline, never an idle → ready live transition.
+      snapshotChanged: (snapshot: UnifiedUpdateSnapshot) => { if (updatesHydrated) broadcastUpdates(snapshot); },
       isBusy: () => hostFactory.isBusy(), getRestartBlocker: () => fileViewerIpc?.hasDirty() ? desktopText("请先保存或关闭有未保存修改的文件，再重启更新。", "Save or close files with unsaved changes before restarting to update.") : hostFactory.updateRestartBlocker(),
+      scheduledPromptsCount: () => hostFactory.scheduledPromptsCount(),
+      confirmScheduledPromptsPause: async (warning: string) => {
+        const options = {
+          type: "warning" as const,
+          title: desktopText("重启更新", "Restart to update"),
+          message: warning,
+          buttons: [desktopText("取消", "Cancel"), desktopText("重启更新", "Restart to update")],
+          defaultId: 0, cancelId: 0, noLink: true,
+        };
+        const owner = rendererWindow !== null && !rendererWindow.isDestroyed() ? rendererWindow : undefined;
+        const picked = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+        return picked.response === 1;
+      },
       beforeQuit: (onShutdownStarted: () => void) => hostFactory.shutdownForUpdate(onShutdownStarted),
       fetcher: net.fetch.bind(net) as typeof fetch, log: hostFactory.log,
       restart: () => { app.relaunch({ args: relaunchArguments(process.argv), ...(appImage ? { execPath: appImage } : {}) }); app.quit(); }, quit: () => app.quit(), differential: electronDifferentialDownload,
@@ -644,6 +695,42 @@ export async function main(): Promise<void> {
   let rendererWindow: BrowserWindow | null = null;
   let graphicRendererDist: string | undefined;
   let mobileAccess: ReturnType<typeof registerMobileAccessIpc> | undefined;
+  let shellPrefs: DesktopShellPrefs = readDesktopShellPrefsSync(desktopPaths().stateRoot);
+  let taskbarController: TaskbarController | null = null;
+  let latestAttention: DesktopAttentionSnapshot | null = null;
+
+  const showMainWindow = (): void => {
+    const win = rendererWindow;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  };
+
+  const sendShellAction = (action: DesktopShellAction): void => {
+    const win = rendererWindow;
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed() || win.webContents.isCrashed()) return;
+    win.webContents.send(CHROME_SHELL_ACTION_CHANNEL, action);
+  };
+
+  const notificationService = createElectronNotificationService({
+    isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    getFocusedSessionId: () => latestAttention?.focusedSessionId,
+    onActivateWindow: showMainWindow,
+    onShellAction: sendShellAction,
+    onAttentionCue: () => taskbarController?.requestAttentionCue(),
+    initialPrefs: shellPrefs,
+  });
+  setActiveNotificationService(notificationService);
+
+  const updateShellPrefs = (patch: Partial<DesktopShellPrefs>): DesktopShellPrefs => {
+    shellPrefs = { ...shellPrefs, ...patch };
+    notificationService.setPrefs(shellPrefs);
+    taskbarController?.setPrefs(shellPrefs);
+    trayRef?.setPrefs?.(shellPrefs);
+    void writeDesktopShellPrefs(desktopPaths().stateRoot, shellPrefs).catch(() => undefined);
+    return shellPrefs;
+  };
 
   const createWindow: DesktopWindowFactory = async (context) => {
     const [trustedKeys] = await Promise.all([keysReady, ready, cachedProfile, updatesConfigured]);
@@ -717,11 +804,25 @@ export async function main(): Promise<void> {
     }
     // Fixed named channels only; every payload validated at this boundary.
     // `dispose` removes handlers before Host shutdown on app quit.
+    let hasVisibleFloatingWindow = false;
+    const syncBackgroundThrottling = (): void => {
+      if (window.webContents.isDestroyed() || window.webContents.isCrashed()) return;
+      const hasActiveAttention = latestAttention !== null && (
+        latestAttention.runningCount > 0
+        || latestAttention.waitingCount > 0
+        || latestAttention.backgroundJobCount > 0
+        || latestAttention.ptyWaitCount > 0
+        || latestAttention.progressRatio !== undefined
+      );
+      window.webContents.setBackgroundThrottling(!(hasVisibleFloatingWindow || hasActiveAttention));
+    };
     const floatingWindows = registerFloatingWindows({
+      initialTheme, applyTheme: (child, theme, overlay) => applyTitleBarOverlay(child, theme, process.platform, { overlay }),
       parent: window as BrowserWindow, ipcMain, allowedOrigin, preloadPath,
       restoreMainOnLastClose: process.platform === "linux",
       areas: () => screen.getAllDisplays().map(display => display.workArea),
       isQuitting: context.isQuitting, openExternal: url => { void shell.openExternal(url); },
+      onThrottleChange: visible => { hasVisibleFloatingWindow = visible; syncBackgroundThrottling(); },
       onVisibility: child => {
         const visible = child.isVisible() && !child.isMinimized();
         dictationAudio.setVisible(child.webContents.id, visible);
@@ -732,7 +833,13 @@ export async function main(): Promise<void> {
     });
     const onDisplayRemoved = () => floatingWindows.rehomeOffscreen();
     screen.on("display-removed", onDisplayRemoved);
-    managedBrowser = new DesktopManagedBrowser({ directory: join(activeProfileDirectory(), "browser"), downloadsDirectory: app.getPath("downloads"), windowFor: floatingWindows.windowFor, language: () => getDesktopLanguage() });
+    managedBrowser = new DesktopManagedBrowser({
+      directory: join(activeProfileDirectory(), "browser"),
+      downloadsDirectory: app.getPath("downloads"),
+      windowFor: floatingWindows.windowFor,
+      language: () => getDesktopLanguage(),
+      onDownloadComplete: (download) => { notificationService.notifyDownloadComplete(download); },
+    });
     new ManagedBrowserRelay({ manager: managedBrowser, directory: activeMediaDirectory });
     window.on("close", () => { if (context.isQuitting()) managedBrowser?.detachWindow(window as BrowserWindow); });
     const isTrustedSender = (sender: { getURL(): string }) => (sender === window.webContents || floatingWindows.owns(sender)) && isTrustedRendererUrl(sender.getURL(), allowedOrigin);
@@ -768,7 +875,6 @@ export async function main(): Promise<void> {
       logWindowStage("window-load");
       void payloadHealth.didFinishLoad().catch((error) => console.error("[omp-studio] payload health persistence failed", error));
     });
-    window.webContents.once("render-process-gone", () => payloadHealth.failed());
     const ipc = registerDesktopIpc({ facade: context.transport, isTrustedSender });
     const webAccess = registerWebAccessIpc({ connection: () => hostFactory.connection(), isTrustedSender });
     const mobile = registerMobileAccessIpc({
@@ -821,11 +927,41 @@ export async function main(): Promise<void> {
     });
     hostFactory.attachRemote();
     const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, installRuntime: installRuntimeFromZip });
-    const disposeChrome = registerTitleBarOverlayIpc({ isTrustedSender, hasTitleBarOverlay: sender => sender === window.webContents });
+    const disposeChrome = registerTitleBarOverlayIpc({
+      isTrustedSender,
+      hasTitleBarOverlay: sender => sender === window.webContents || floatingWindows.hasTitleBarOverlay(sender),
+      onTheme: (sender, payload) => { if (sender === window.webContents) floatingWindows.updateTheme(payload); },
+    });
     const disposeLanguage = registerDesktopLanguageIpc({ isTrustedSender });
+    taskbarController = createTaskbarController({
+      platform: process.platform,
+      locale: getDesktopLanguage(),
+      initialPrefs: shellPrefs,
+      surface: createWindowTaskbarSurface({
+        window: window as BrowserWindow,
+        app,
+        createImageFromBuffer: (buf) => nativeImage.createFromBuffer(buf),
+      }),
+    });
+    const onAppFocusChange = (): void => {
+      taskbarController?.setFocused(BrowserWindow.getFocusedWindow() !== null);
+    };
+    app.on("browser-window-focus", onAppFocusChange);
+    app.on("browser-window-blur", onAppFocusChange);
+    onAppFocusChange();
     const disposeNotify = registerChromeNotifyIpc({
       isTrustedSender,
+      service: notificationService,
+      onAttentionSync: (snapshot) => {
+        latestAttention = snapshot;
+        taskbarController?.setAttention(snapshot);
+        trayRef?.setAttention?.(snapshot);
+        syncBackgroundThrottling();
+      },
+      getShellPrefs: () => shellPrefs,
+      onShellPrefsPatch: updateShellPrefs,
     });
+    syncBackgroundThrottling();
     const disposeOpenUrl = registerChromeOpenUrlIpc({
       ipcMain: {
         handle(channel, listener) {
@@ -838,6 +974,25 @@ export async function main(): Promise<void> {
       isTrustedSender,
       openExternal: (url) => shell.openExternal(url),
     });
+    const disposeProviderIcon = registerProviderIconIpc({
+      ipcMain: {
+        handle(channel, listener) {
+          ipcMain.handle(channel, (event, payload: unknown) => listener({ sender: event.sender }, payload));
+        },
+        removeHandler(channel) {
+          ipcMain.removeHandler(channel);
+        },
+      },
+      isTrustedSender,
+      // Electron's net honours the system proxy; no cookies are needed for a public site icon.
+      fetch: (url, init) => net.fetch(url, { signal: init.signal, credentials: "omit", redirect: "error" }),
+      shrink: (bytes) => {
+        const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+        if (image.isEmpty()) return undefined;
+        const size = image.getSize();
+        return new Uint8Array((size.width > 64 || size.height > 64 ? image.resize(size.width >= size.height ? { width: 64, quality: "best" } : { height: 64, quality: "best" }) : image).toPNG());
+      },
+    });
     const disposeMetrics = registerChromeMetricsIpc({
       ipcMain: {
         handle(channel, listener) {
@@ -848,7 +1003,12 @@ export async function main(): Promise<void> {
         },
       },
       isTrustedSender,
-      actions: { appMetrics: () => app.getAppMetrics(), now: () => new Date() },
+      actions: {
+        appMetrics: () => app.getAppMetrics(),
+        platform: process.platform,
+        privateWorkingSets: windowsPrivateWorkingSets,
+        now: () => new Date(),
+      },
     });
     const disposePerformance = registerChromePerformanceIpc({ ipcMain, isTrustedSender, emit: logRendererPerformance,
       onReject: reason => hostFactory.log.write("warn", "performance.renderer.reject", `reason=${reason}`) });
@@ -881,9 +1041,6 @@ export async function main(): Promise<void> {
     window.on("minimize", refreshWindowVisibility);
     window.on("restore", refreshWindowVisibility);
     window.webContents.on("did-start-navigation", cancelRemoteNavigation);
-    window.webContents.on("render-process-gone", cancelRemotePreparation);
-    window.webContents.on("render-process-gone", retainDictation);
-    window.webContents.on("render-process-gone", releaseBrowserObservation);
     window.webContents.on("destroyed", releaseBrowserObservation);
     window.webContents.on("destroyed", cancelRemotePreparation);
     ipcMain.handle(CONVERSATION_VIEW_CHANNEL, async ({ sender }, input: unknown) =>
@@ -1083,6 +1240,15 @@ export async function main(): Promise<void> {
           return distro ? wslLinuxPath(distro, path) : path;
         },
         listFileOpeners,
+        async pickDirectory(sender) {
+          const owner = BrowserWindow.fromWebContents(sender as WebContents);
+          const options: Electron.OpenDialogOptions = {
+            title: desktopText("选择会话工作目录", "Choose a Session Working Directory"),
+            properties: ["openDirectory"],
+          };
+          const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+          return picked.canceled ? undefined : picked.filePaths[0];
+        },
         async pickPlanSavePath(cwd) {
           const picked = await dialog.showSaveDialog({
             title: desktopText("保存计划", "Save Plan"),
@@ -1144,7 +1310,7 @@ export async function main(): Promise<void> {
         }
       },
     });
-    const disposeUnifiedUpdates = updateCoordinator ? registerUnifiedUpdatesIpc({ ipcMain, isTrustedSender }, updateCoordinator) : undefined;
+    const disposeUnifiedUpdates = updateCoordinator ? registerUnifiedUpdatesIpc({ ipcMain, isTrustedSender }, updateCoordinator, updatesInitialized) : undefined;
     const disposeAppUpdate = registerChromeAppUpdateIpc({
       ipcMain: {
         handle(channel, listener) {
@@ -1163,6 +1329,7 @@ export async function main(): Promise<void> {
     // macOS always hides to the Dock; a full-screen window leaves its Space first.
     window.on("close", (event) => handleMainWindowClose(event, {
       platform: process.platform, quitting: context.isQuitting(), closeToTray: closeToTrayEnabled,
+      closeWindowBehavior: shellPrefs.closeWindowBehavior,
       hasFloatingWindows: floatingWindows.hasWindows(), requestQuit: () => application.requestQuit(),
       hide: () => {
         if (process.platform === "darwin" && window.isFullScreen()) {
@@ -1181,12 +1348,41 @@ export async function main(): Promise<void> {
       if (event.level !== "warning" && event.level !== "error") return;
       console.error(`[omp-studio] renderer console ${event.sourceId}:${event.lineNumber}: ${event.message}`);
     });
-    loadRendererTarget(window, target);
+    const windowId = window.id;
+    const recovery = createRendererRecovery({
+      active: () => !context.isQuitting() && !window.isDestroyed() && !window.webContents.isDestroyed(),
+      visible: () => window.isVisible() && !window.isMinimized(),
+      load: () => loadRendererTarget(window, target),
+      loaded: syncBackgroundThrottling,
+      askReload: async () => {
+        const result = await dialog.showMessageBox(window, {
+          type: "warning", title: desktopText("恢复 OMP Studio 窗口", "Recover OMP Studio window"),
+          message: desktopText("工作台暂时无法显示。要重新加载窗口吗？", "The workbench could not be displayed. Reload the window?"),
+          detail: desktopText("重新加载窗口会重新连接后台会话。选择“稍后”后，可重新打开窗口再试。", "Reloading reconnects to your background sessions. Choose Later to try again when you reopen the window."),
+          buttons: [desktopText("重新加载", "Reload"), desktopText("稍后", "Later")], defaultId: 0, cancelId: 1, noLink: true,
+        });
+        return result.response === 0;
+      },
+      log: (level, message) => hostFactory.log.write(level, "desktop.renderer", `windowId=${windowId} ${message}`),
+    });
+    const rendererGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
+      payloadHealth.failed();
+      cancelRemotePreparation();
+      retainDictation();
+      releaseBrowserObservation();
+      recovery.gone(details.reason, details.exitCode);
+    };
+    const offerRecovery = () => { void recovery.opened(); };
+    window.webContents.on("render-process-gone", rendererGone);
+    window.on("show", offerRecovery);
+    window.on("restore", offerRecovery);
+    void recovery.start();
     return {
       show: () => {
         if (windowSurface.isMinimized()) windowSurface.restore();
         if (!windowSurface.isVisible()) windowSurface.show();
         windowSurface.focus();
+        offerRecovery();
       },
       focus: () => {
         if (windowSurface.isMinimized()) windowSurface.restore();
@@ -1196,6 +1392,10 @@ export async function main(): Promise<void> {
         windowSurface.close();
       },
       dispose: () => {
+        recovery.dispose();
+        window.webContents.removeListener("render-process-gone", rendererGone);
+        window.removeListener("show", offerRecovery);
+        window.removeListener("restore", offerRecovery);
         clearTimeout(gpuStatusFallback);
         floatingWindows.dispose();
         screen.removeListener("display-removed", onDisplayRemoved);
@@ -1231,13 +1431,15 @@ export async function main(): Promise<void> {
         window.removeListener("minimize", refreshWindowVisibility);
         window.removeListener("restore", refreshWindowVisibility);
         window.webContents.removeListener("did-start-navigation", cancelRemoteNavigation);
-        window.webContents.removeListener("render-process-gone", cancelRemotePreparation);
-        window.webContents.removeListener("render-process-gone", retainDictation);
-        window.webContents.removeListener("render-process-gone", releaseBrowserObservation);
         window.webContents.removeListener("destroyed", releaseBrowserObservation);
         window.webContents.removeListener("destroyed", cancelRemotePreparation);
         disposeProfile();
         disposeOpenUrl.dispose();
+        disposeProviderIcon.dispose();
+        app.removeListener("browser-window-focus", onAppFocusChange);
+        app.removeListener("browser-window-blur", onAppFocusChange);
+        taskbarController?.clear();
+        taskbarController = null;
         disposeNotify();
         disposeLanguage();
         disposeChrome();
@@ -1255,8 +1457,46 @@ export async function main(): Promise<void> {
     : undefined;
 
   const application = createDesktopApplication({
+    confirmInputExit: async () => {
+      const options = {
+        type: "question" as const,
+        title: desktopText("退出 OMP Studio？", "Quit OMP Studio?"),
+        message: desktopText("退出应用将结束本机正在执行的任务。", "Quitting ends work running in this application."),
+        buttons: [desktopText("取消", "Cancel"), desktopText("退出应用", "Quit application")],
+        defaultId: 0, cancelId: 0, noLink: true,
+      };
+      const picked = rendererWindow && !rendererWindow.isDestroyed()
+        ? await dialog.showMessageBox(rendererWindow, options) : await dialog.showMessageBox(options);
+      return picked.response === 1;
+    },
+    showRepeatExitHint: () => {
+      notificationService.notifySystem(
+        "OMP Studio",
+        desktopText("再次执行退出操作以退出应用", "Repeat the quit action to exit the application"),
+        { force: true },
+      );
+    },
     confirmBeforeQuit: () => fileViewerIpc?.requestClose() ?? Promise.resolve(true),
-    beforeShutdown: async () => { remoteService?.dispose(); await mobileAccess?.stop(); await managedBrowser?.dispose(); remoteTerminals.disposeAll(); await tmux.disposeAll(); await remoteConnections.close(); remoteVault.close(); desktopSwap?.cleanExit(); stopAppNapGuard?.(); dictationAudio.dispose(); liveAudio.dispose(); browserObservation.dispose(); prediction.dispose(); mediaUploads.dispose(); await terminalRecordings.dispose(); },
+    beforeShutdown: async () => {
+      remoteService?.dispose();
+      updateCoordinator?.dispose();
+      notificationService.dispose();
+      setActiveNotificationService(undefined);
+      await mobileAccess?.stop();
+      await managedBrowser?.dispose();
+      remoteTerminals.disposeAll();
+      await tmux.disposeAll();
+      await remoteConnections.close();
+      remoteVault.close();
+      desktopSwap?.cleanExit();
+      stopAppNapGuard?.();
+      dictationAudio.dispose();
+      liveAudio.dispose();
+      browserObservation.dispose();
+      prediction.dispose();
+      mediaUploads.dispose();
+      await terminalRecordings.dispose();
+    },
     hostFactory,
     createWindow,
     platform: process.platform,
@@ -1291,6 +1531,7 @@ export async function main(): Promise<void> {
       // Tray construction can fail on Linux. A successful object still does
       // not prove visibility; handleMainWindowClose owns the close policy.
       try {
+        const iconForTone = createTrayToneIconProvider<NativeImage>((buf, opts) => nativeImage.createFromBitmap(buf, opts));
         const tray = createAppTray({
           electron: {
             createImageFromPath: (iconPath) => nativeImage.createFromPath(iconPath),
@@ -1300,6 +1541,8 @@ export async function main(): Promise<void> {
               return {
                 setToolTip: (toolTip: string) => electronTray.setToolTip(toolTip),
                 setContextMenu: (menu: object) => electronTray.setContextMenu(menu as Menu),
+                setTitle: (title: string) => { if (typeof electronTray.setTitle === "function") electronTray.setTitle(title); },
+                setImage: (next: object) => electronTray.setImage(next as NativeImage),
                 on: (event: "click", listener: () => void) => electronTray.on(event, listener),
                 displayBalloon: (options: { icon?: object; title: string; content: string }) =>
                   electronTray.displayBalloon({ ...options, icon: image as NativeImage }),
@@ -1311,6 +1554,7 @@ export async function main(): Promise<void> {
           iconPath: resolveTrayIconPath({ appPath: app.getAppPath(), platform: process.platform }),
           persistRoot: resolveProfilePersistRoot(app.getPath("appData")),
           locale: getDesktopLanguage(),
+          initialPrefs: shellPrefs,
           onOpen: openWindow,
           // A dead renderer leaves a title-only white window with no menu of
           // its own; rebuilding it here is the only in-process recovery.
@@ -1323,11 +1567,43 @@ export async function main(): Promise<void> {
             target.webContents.reload();
           },
           onQuit: requestQuit,
+          onNewChat: () => {
+            openWindow();
+            sendShellAction({ kind: "new-chat" });
+          },
+          onOpenSession: (session) => {
+            openWindow();
+            sendShellAction({
+              kind: "navigate",
+              target: {
+                workspaceId: session.workspaceId,
+                sessionId: session.sessionId,
+                ...(session.targetId === undefined ? {} : { targetId: session.targetId }),
+                route: "workbench",
+                ...(session.waitKind === "plan"
+                  ? { focusKind: "plan" as const }
+                  : session.waitKind === "pty"
+                    ? { panel: "terminal", focusKind: "pty" as const }
+                    : session.phase === "waiting"
+                      ? { focusKind: "interaction" as const }
+                      : {}),
+              },
+            });
+          },
+          onToggleDnd: (enabled) => {
+            updateShellPrefs({ notifyDoNotDisturb: enabled });
+            sendShellAction({ kind: "toggle-dnd", enabled });
+          },
+          onFirstHideNotify: (copy) => {
+            notificationService.notifySystem(copy.title, copy.content, { force: true, dedupeKey: "tray:first-hide" });
+          },
+          iconForTone: (tone, base) => iconForTone(tone, base as NativeImage),
         });
         if (tray === undefined) {
           console.log("[omp-studio] tray unavailable; window close keeps quit behavior");
           return undefined;
         }
+        if (latestAttention !== null) tray.setAttention?.(latestAttention);
         closeToTrayEnabled = true;
         trayRef = tray;
         return tray;
@@ -1337,8 +1613,8 @@ export async function main(): Promise<void> {
         return undefined;
       }
     },
-    confirmQuitWhileBusy: async () => {
-      const options = quitBusyMessageBoxOptions(quitBusyDialogStrings(getDesktopLanguage()));
+    confirmQuitWhileBusy: async (context) => {
+      const options = quitBusyMessageBoxOptions(quitBusyDialogStrings(getDesktopLanguage(), context));
       const owner = rendererWindow !== null && !rendererWindow.isDestroyed() ? rendererWindow : undefined;
       const picked = owner !== undefined
         ? await dialog.showMessageBox(owner, options)
@@ -1377,6 +1653,7 @@ export async function main(): Promise<void> {
 
   onDesktopLanguageChange((locale) => {
     trayRef?.setLocale?.(locale);
+    taskbarController?.setLocale(locale);
     applyAppMenu(locale);
   });
 

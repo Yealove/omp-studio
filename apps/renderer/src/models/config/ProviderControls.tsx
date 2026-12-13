@@ -2,12 +2,12 @@ import type { ModelExecutionMetadata } from "@omp-studio/client-contract";
 import { AppSelect } from "../../AppSelect";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ModelAuthType, ModelCatalogEntry, ModelDiscoveryResult } from "@omp-studio/client-contract";
+import type { ModelAuthType, ModelCatalogEntry, ModelDiscoveryResult, ModelProviderRecord } from "@omp-studio/client-contract";
 import { resolveModelPrice } from "@omp-studio/client-contract";
-import { Brand, hasBrand } from "../../brands";
+import { ProviderIcon } from "../providerIcon/ProviderIcon";
 import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
-import { getModelAuthTypes } from "../../preview/modelConfigFixtures";
+import { getModelAuthTypes } from "./modelOptions";
 import { fmtK } from "../modelPresentation";
 import { type TestResultView } from "./types";
 import { thinkingMenuAnchor } from "./RoleControls";
@@ -87,12 +87,9 @@ export function DiscoveryResultBlock({ result }: { result: ModelDiscoveryResult 
   );
 }
 
-export function BrandMark({ id, local, status }: { id: string; local?: boolean; status?: string }) {
-  if (hasBrand(id)) {
-    return <span className="pv-brand"><Brand id={id} extra="lg" /></span>;
-  }
-  const tone = status === "available" ? "green" : status === "disabled" ? "purple" : "amber";
-  return <span className={`pv-fallback a-ic ${tone}`} aria-hidden="true"><Icon name={local ? "monitor" : "server"} extra="lg" /></span>;
+/** Provider card icon: user choice, built-in brand, site icon or monogram (status is shown elsewhere on the card). */
+export function BrandMark({ provider }: { provider: Pick<ModelProviderRecord, "id" | "name" | "website" | "endpointUrl"> }) {
+  return <ProviderIcon variant="tile" id={provider.id} name={provider.name} website={provider.website} endpointUrl={provider.endpointUrl} />;
 }
 
 export function AuthTypeSelect({
@@ -225,7 +222,7 @@ export function ModelCaps({ model }: { model: ModelCatalogEntry }) {
   const statusChip = pricingStatus === "free" ? <span className="chip green xs">{zh ? "免费" : "Free"}</span>
     : pricingStatus === "included" ? <span className="chip gray xs" data-tip={zh ? "包含在订阅或套餐内" : "Included in a plan or subscription"}>{zh ? "套餐内" : "Included"}</span>
     : pricingStatus === "variable" ? <span className="chip gray xs" data-tip={zh ? "价格随路由或用量变化" : "Price varies by route or usage"}>{zh ? "浮动价" : "Variable"}</span>
-    : pricingStatus === "unknown" ? <span className="chip gray xs">{zh ? "价格未知" : "Price unknown"}</span>
+    : pricingStatus === "unknown" ? <span className="chip gray xs">{zh ? "定价未知" : "Pricing unknown"}</span>
     : null;
   const zeroRate = (current.cost?.input ?? 0) === 0 && (current.cost?.output ?? 0) === 0;
   const showRate = (current.cost?.input !== undefined || current.cost?.output !== undefined) && !(pricingStatus && pricingStatus !== "fixed" && zeroRate);
@@ -236,6 +233,9 @@ export function ModelCaps({ model }: { model: ModelCatalogEntry }) {
       {model.maxContextWindow ? <span className="chip gray xs" data-tip={t("modelConfig.extendedWindow")}>{fmtK(model.maxContextWindow)} ext</span> : null}
       {model.image ? <span className="chip blue xs chip-icon" data-tip={t("modelConfig.tipImage")}><Icon name="image" extra="sm" /></span> : null}
       {model.reasoning ? <span className="chip purple xs chip-icon" data-tip={t("modelConfig.tipThinking")}><Icon name="brain" extra="sm" /></span> : null}
+      {model.thinkingConfig?.dialectUnverified ? <span className="chip amber xs">
+        {zh ? "Thinking 协议未验证" : "Thinking dialect unverified"}
+      </span> : null}
       {model.tools ? <span className="chip gray xs chip-icon" data-tip={t("modelConfig.tipTools")}><Icon name="wrench" extra="sm" /></span> : null}
       {showRate ? <span className="chip gray xs">${rate(current.cost?.input)}/${rate(current.cost?.output)}</span> : null}
       {statusChip}

@@ -48,7 +48,7 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 const editor = () => screen.getByRole("textbox", { name: "本地文件正文" }) as HTMLTextAreaElement;
 async function ready() { await screen.findByRole("textbox", { name: "本地文件正文" }); await waitFor(() => expect(editor().readOnly).toBe(false)); }
 async function reader() { fireEvent.click(screen.getByRole("tab", { name: "按 URI 读取" })); address("local://notes.md"); await waitFor(() => expect(button("读取").disabled).toBe(false)); }
-function address(value: string) { fireEvent.change(screen.getByRole("textbox", { name: "Resource URI" }), { target: { value } }); }
+function address(value: string) { fireEvent.change(screen.getByRole("textbox", { name: "资源 URI" }), { target: { value } }); }
 
 beforeEach(() => { receipts.values.clear(); localStorage.clear(); window.history.replaceState({}, "", "/"); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); });
@@ -182,8 +182,16 @@ describe("URI resources", () => {
     expect(client.command).toHaveBeenLastCalledWith("resource.read", { sessionId: "s", uri: "omp://docs", version: VERSION, offset: 0 });
     fireEvent.click(button("重新读取"));
     await waitFor(() => expect(client.command).toHaveBeenLastCalledWith("resource.read", { sessionId: "s", uri: "omp://docs" }));
-    expect((screen.getByRole("textbox", { name: "Resource URI" }) as HTMLInputElement).value).toBe("attachment://1");
+    expect((screen.getByRole("textbox", { name: "资源 URI" }) as HTMLInputElement).value).toBe("attachment://1");
     expect(within(screen.getByRole("navigation", { name: "最近访问的资源" })).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("opens proc URIs in the current real session", async () => {
+    const client = clientWith();
+    render(surface(client)); await reader();
+    address("proc://node-3/streams/0"); fireEvent.click(button("读取"));
+    await screen.findByDisplayValue("First page");
+    expect(client.command).toHaveBeenLastCalledWith("resource.read", { sessionId: "s", uri: "proc://node-3/streams/0" });
   });
 
   it("late reads from a previous session neither pollute the new page nor unlock its request", async () => {
@@ -204,7 +212,7 @@ describe("URI resources", () => {
     expect(within(screen.getByRole("navigation", { name: "最近访问的资源" })).queryByText("omp://docs")).toBeNull();
   });
 
-  it("uses all four preview protocols, preserves local edits, and hides demo copy with marks off without Host calls", async () => {
+  it("uses all eight preview protocols, preserves local edits, and hides demo copy with marks off without Host calls", async () => {
     window.history.replaceState({}, "", "/?marks=off");
     const client = clientWith(); render(surface(client, "s", true)); await ready();
     fireEvent.change(editor(), { target: { value: "Preview-only edit" } }); fireEvent.click(button("保存到原文件"));
@@ -212,6 +220,14 @@ describe("URI resources", () => {
     fireEvent.click(button("重新打开")); await waitFor(() => expect(editor().value).toBe("Preview-only edit"));
     await reader(); fireEvent.click(button("读取"));
     await screen.findByDisplayValue(/This is a local preview resource/);
+    fireEvent.click(button("git://")); fireEvent.click(button("读取"));
+    await screen.findByDisplayValue(/Git 状态/);
+    fireEvent.click(button("proc://")); fireEvent.click(button("读取"));
+    await screen.findByDisplayValue(/0 errors, 0 warnings/);
+    fireEvent.click(button("session://")); fireEvent.click(button("读取"));
+    await screen.findByDisplayValue(/最近会话/);
+    fireEvent.click(button("mr://")); fireEvent.click(button("读取"));
+    await screen.findByDisplayValue(/修复 Mermaid 主题切换/);
     fireEvent.click(button("omp://")); fireEvent.click(button("读取"));
     await screen.findByDisplayValue(/OMP documentation/);
     fireEvent.click(button("下一页")); await screen.findByDisplayValue(/Working with resources/);

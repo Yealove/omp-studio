@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { HostRuntimeHelloView } from "@omp-studio/host-client-api";
+import { CHAT_WORKSPACE_ID } from "@omp-studio/studio-protocol";
+import type { DesktopChatWorkspace } from "../src/runtime-session-types.js";
 import { InMemorySessionLeaseStore } from "@omp-studio/studio-host";
 import type {
   CommandLedgerEntry,
@@ -19,6 +21,8 @@ import type {
   DesktopRuntimeSessionPort,
 } from "../src/host-composition.js";
 import { createDesktopRuntimeSessionPort, type DesktopRuntimeSessionPortOptions } from "../src/runtime-session.js";
+import { getDesktopLanguage, setDesktopLanguage } from "../src/desktop-language-shared.js";
+import { SessionWorkspaceConflictError } from "../src/runtime-session-shared.js";
 
 const WORKSPACE_A = { workspaceId: "workspace-a", cwd: "C:/workspace" };
 const WORKSPACE_B = { workspaceId: "workspace-b", cwd: "C:/other" };
@@ -57,11 +61,13 @@ function createHarness(options: {
   requiresModelFor?: string;
   unavailableWorkspace?: string;
   continuation?: { requested: string; actual: string; confirmed: boolean };
+  chatWorkspace?: DesktopChatWorkspace;
 } = {}) {
   let nextFresh = 0;
   let commitSeq = 0;
   const stopped: string[] = [];
   const starts: Array<{ sessionId: string; model?: string }> = [];
+  const permissions: Array<{ sessionId: string; persist?: boolean }> = [];
   const launches: Array<{ sessionId: string; cwd?: string; allowRelocation?: boolean }> = [];
   const leases = new InMemorySessionLeaseStore();
   const snapshots = new Map<string, OperatorStateSnapshot>();
@@ -72,11 +78,16 @@ function createHarness(options: {
     snapshot: snapshots.get(sessionId)!,
     terminalOutcomes,
   });
-  const workerPortFactory = ({ resumeSessionId, model, allowRelocation, nextRuntimeEpoch }: Parameters<NonNullable<DesktopRuntimeSessionPortOptions["workerPortFactory"]>>[0]): DesktopRuntimeSessionPort => {
+  const workerPortFactory = ({ resumeSessionId, model, allowRelocation, sessionKind, chatSystemPrompt, nextRuntimeEpoch }: Parameters<NonNullable<DesktopRuntimeSessionPortOptions["workerPortFactory"]>>[0]): DesktopRuntimeSessionPort => {
     const continuation = options.continuation?.requested === resumeSessionId ? options.continuation : undefined;
     const sessionId = continuation?.actual ?? resumeSessionId ?? `fresh-${++nextFresh}`;
     const epoch = nextRuntimeEpoch();
-    snapshots.set(sessionId, { ...baseSnapshot(sessionId, epoch), ...(continuation?.confirmed ? { resumedFromSessionId: resumeSessionId! } : {}) });
+    const storedPrompt = snapshots.get(sessionId)?.chatSystemPrompt;
+    const prompt = chatSystemPrompt ?? storedPrompt;
+    snapshots.set(sessionId, { ...baseSnapshot(sessionId, epoch),
+      ...(sessionKind === "chat" ? { sessionKind, ...(prompt === undefined ? {} : { chatSystemPrompt: prompt }) } : {}),
+      ...(continuation?.confirmed ? { resumedFromSessionId: resumeSessionId! } : {}),
+    });
     const sessionListeners = new Set<(value: FakePublication) => void>();
     listeners.set(sessionId, sessionListeners);
     let alive = true;
@@ -89,14 +100,20 @@ function createHarness(options: {
     const session = {
       controller: {
         publication: currentPublication,
-        invoke: async (request: { requestId: string; operation: StudioOperation }): Promise<StudioReceipt> => ({
-          type: "studio.receipt",
-          requestId: request.requestId,
-          runtimeEpoch: epoch,
-          stateVersion: 1,
-          status: "completed",
-          result: {},
-        } as StudioReceipt),
+        invoke: async (request: { requestId: string; operation: StudioOperation }): Promise<StudioReceipt> => {
+          if (request.operation.kind === "permissions.mode.set") {
+            const { persist } = request.operation;
+            permissions.push({ sessionId, ...(persist === undefined ? {} : { persist }) });
+          }
+          return {
+            type: "studio.receipt",
+            requestId: request.requestId,
+            runtimeEpoch: epoch,
+            stateVersion: 1,
+            status: "completed",
+            result: {},
+          } as StudioReceipt;
+        },
       },
       hello: () => alive ? ({ runtimeId: `runtime-${sessionId}`, runtimeEpoch: epoch, classification: "managed" } satisfies HostRuntimeHelloView) : undefined,
       capabilityManifest: () => undefined,
@@ -124,6 +141,7 @@ function createHarness(options: {
   };
   const port = createDesktopRuntimeSessionPort({
     ownerId: "resident-test",
+    ...(options.chatWorkspace ? { chatWorkspace: options.chatWorkspace } : {}),
     sessionLeaseStore: leases,
     ...(options.maxResidentSessions === undefined ? {} : { maxResidentSessions: options.maxResidentSessions }),
     ...(options.idleWorkerTtlMs === undefined ? {} : { idleWorkerTtlMs: options.idleWorkerTtlMs }),
@@ -139,7 +157,7 @@ function createHarness(options: {
     const current = makePublication(sessionId, terminalOutcomes);
     for (const listener of listeners.get(sessionId) ?? []) listener(current);
   };
-  return { port, snapshots, publish, stopped, starts, launches, leases };
+  return { port, snapshots, publish, stopped, starts, launches, leases, permissions };
 }
 
 const context = {
@@ -190,6 +208,22 @@ test("a failed prepared replacement of a dead resident keeps the foreground Work
     assert.equal(port.sessionFor!("fresh-1"), foreground);
     assert.equal(port.listResidents!().activeSessionId, "fresh-1");
     assert.equal(harness.stopped.includes("fresh-1"), false);
+  } finally { off(); await port.stop(); }
+});
+
+test("moving the current session updates workspace-scoped history and keeps the same resident and lease", async () => {
+  const { port, starts, leases } = createHarness();
+  const adopted: string[] = [];
+  const off = port.attachWorkspaceSink!(workspace => adopted.push(workspace.cwd));
+  try {
+    const active = (await port.start(context))!;
+    await port.synchronizeSessionIdentity!(active, WORKSPACE_B);
+    assert.equal(adopted.at(-1), WORKSPACE_B.cwd);
+    assert.equal(port.sessionFor!("fresh-1", WORKSPACE_A.workspaceId), undefined);
+    assert.equal(port.sessionFor!("fresh-1", WORKSPACE_B.workspaceId), active);
+    assert.equal(port.listResidents!().residents[0]?.workspaceId, WORKSPACE_B.workspaceId);
+    assert.equal(starts.length, 1);
+    assert.throws(() => leases.acquire({ sessionId: "fresh-1", ownerId: "another-owner" }));
   } finally { off(); await port.stop(); }
 });
 
@@ -300,6 +334,31 @@ test("missing-model recovery preserves the current worker and forwards only the 
 });
 
 
+test("background update blockers name their project and session across live language changes", async () => {
+  const { port, publish, stopped } = createHarness();
+  const previousLanguage = getDesktopLanguage();
+  try {
+    await port.start(context);
+    await port.openContextSession!(WORKSPACE_B, { kind: "resume", sessionId: "waiting-background" });
+    publish("waiting-background", { sessionTitle: "Review changes", pendingInteraction: { owner: "gui", request: { kind: "approval" } } as never });
+    for (const language of ["zh", "en", "zh"] as const) {
+      setDesktopLanguage(language);
+      const blocker = port.updateRestartBlocker!()!;
+      assert.match(blocker, /other/);
+      assert.match(blocker, /Review changes/);
+      assert.match(blocker, language === "zh" ? /项目.*待完成的交互/ : /project.*pending interactions/);
+      await assert.rejects(port.openContextSession!(WORKSPACE_B, { kind: "resume", sessionId: "fresh-1" }), error => {
+        assert.ok(error instanceof SessionWorkspaceConflictError);
+        assert.match(error.message, language === "zh" ? /侧栏.*无需重装/ : /sidebar.*reinstalling Runtime is not needed/);
+        return true;
+      });
+    }
+    assert.deepEqual(stopped, []);
+    publish("waiting-background", { pendingInteraction: undefined });
+    assert.equal(port.updateRestartBlocker!(), undefined);
+  } finally { setDesktopLanguage(previousLanguage); await port.stop(); }
+});
+
 test("native PTY demand notifies once per wait and respects the runtime notification setting", async () => {
   const notifications: string[] = [];
   const harness = createHarness({ onPtyInputWait: wait => notifications.push(wait.toolCallId) });
@@ -316,4 +375,36 @@ test("native PTY demand notifies once per wait and respects the runtime notifica
     harness.publish("fresh-1", { ptyInputWaits: [wait] });
     assert.deepEqual(notifications, ["console-input", "console-input"]);
   } finally { await harness.port.stop(); }
+});
+
+test("Chat launch and recovery keep the active project and stay outside approval sync", async () => {
+  const cwd = "C:/profile/chat/work";
+  const { port, launches, stopped, permissions } = createHarness({ chatWorkspace: { cwd, ensure: async () => cwd } });
+  const adopted: string[] = [];
+  const off = port.attachWorkspaceSink!(workspace => adopted.push(workspace.workspaceId));
+  try {
+    const agent = await port.start(context);
+    const chatSystemPrompt = { mode: "custom", text: "Answer in haiku." } as const;
+    const chat = await port.switchSession!({ kind: "fresh", sessionKind: "chat", chatSystemPrompt });
+    const id = chat!.controller.publication()!.snapshot.sessionId;
+    assert.equal(port.listResidents!().residents.find(row => row.sessionId === id)?.workspaceId, CHAT_WORKSPACE_ID);
+    assert.equal(port.listResidents!().residents.find(row => row.sessionId === id)?.sessionKind, "chat");
+    assert.deepEqual(adopted, []);
+
+    const applied = await port.applyApprovalMode!("write", agent);
+    assert.deepEqual(applied, { mode: "write", syncStatus: "complete", appliedSessions: 1, failedSessions: 0 });
+    await assert.rejects(() => port.applyApprovalMode!("yolo", chat), { code: "CAPABILITY_UNAVAILABLE" });
+    assert.deepEqual(permissions, [{ sessionId: "fresh-1", persist: true }]);
+
+    const restored = await port.ensure!({ force: true });
+    assert.deepEqual(launches.at(-1), { sessionId: id, cwd });
+    assert.deepEqual(restored?.controller.publication()?.snapshot.chatSystemPrompt, chatSystemPrompt);
+    assert.equal(restored?.controller.publication()?.snapshot.sessionKind, "chat");
+    assert.deepEqual(stopped, [id]);
+    assert.deepEqual(adopted, []);
+
+    await port.switchSession!({ kind: "fresh" });
+    assert.equal(launches.at(-1)?.cwd, WORKSPACE_A.cwd);
+    assert.ok(port.sessionFor!(id, CHAT_WORKSPACE_ID));
+  } finally { off(); await port.stop(); }
 });

@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
-import { presentHtmlForm } from "@oh-my-pi/pi-coding-agent/studio/services/form-presentation";
+import { nativeFormAnswer, presentHtmlForm } from "@oh-my-pi/pi-coding-agent/studio/services/form-presentation";
 import type {
 	StudioInteractionRequiredEvent,
 	StudioInteractionResolvedEvent,
 } from "@oh-my-pi/pi-coding-agent/studio/bridge-protocol";
 import { StudioRuntimeCommandArbiter } from "@oh-my-pi/pi-coding-agent/studio/command-arbiter";
 import {
+	formResultFromValue,
 	StudioInteractionError,
 	StudioInteractionGateway,
 	StudioRemoteInteractionPort,
@@ -29,6 +30,99 @@ function fixture() {
 }
 
 describe("WP-040 Runtime InteractionPort", () => {
+	test("external approval answers close only their stable tool identity and reject every late GUI answer", async () => {
+		const { port, opened, resolved } = fixture();
+		const first = port.approve({
+			commandId: "tool:first",
+			title: "First",
+			approvalType: "edit",
+			details: { toolCallId: "child-a", parentToolCallId: "eval-a" },
+		});
+		const rejected = first.catch(error => error);
+		const second = port.approve({
+			commandId: "tool:second",
+			title: "Second",
+			approvalType: "edit",
+			details: { toolCallId: "child-b", parentToolCallId: "eval-a" },
+		});
+		const request = opened[0]!.request;
+		expect(
+			port.notifyExternalApprovalResolution({ by: "extension", toolCallId: "unknown", approved: true }),
+		).toBeUndefined();
+		const notice = port.notifyExternalApprovalResolution({ by: "extension", toolCallId: "child-a", approved: true });
+		expect(notice).toMatchObject({
+			toolCallId: "child-a",
+			parentToolCallId: "eval-a",
+			interactionId: request.interactionId,
+			commandId: "tool:first",
+			approved: true,
+		});
+		expect(await rejected).toMatchObject({ code: "INTERACTION_STALE", resolutionSource: "extension" });
+		expect(resolved).toHaveLength(1);
+		expect(resolved[0]).toMatchObject({
+			resolutionSource: "extension",
+			toolCallId: "child-a",
+			parentToolCallId: "eval-a",
+		});
+		expect(port.pending()?.request.commandId).toBe("tool:second");
+		expect(
+			port.notifyExternalApprovalResolution({ by: "extension", toolCallId: "child-a", approved: false }),
+		).toBeUndefined();
+		expect(() =>
+			port.respond({
+				kind: "interaction.respond",
+				commandId: request.commandId,
+				interactionId: request.interactionId,
+				decision: "submit",
+				value: true,
+			}),
+		).toThrow("stale");
+		const next = port.pending()!.request;
+		port.respond({
+			kind: "interaction.respond",
+			interactionId: next.interactionId,
+			commandId: next.commandId,
+			decision: "submit",
+			value: true,
+		});
+		await expect(second).resolves.toBe("once");
+		expect(
+			port.notifyExternalApprovalResolution({ by: "extension", toolCallId: "child-b", approved: false }),
+		).toBeUndefined();
+	});
+
+	test("the broker's dialog abort keeps only identity for its later typed external resolution", async () => {
+		const { port, resolved } = fixture();
+		const notices: unknown[] = [];
+		const gateway = new StudioInteractionGateway(undefined, resolution => notices.push(resolution));
+		gateway.bind(port);
+		const answer = port.approve({
+			commandId: "tool:aborted",
+			title: "Approval",
+			approvalType: "bash",
+			details: { toolCallId: "nested", parentToolCallId: "eval-parent" },
+		});
+		const rejected = answer.catch(error => error);
+		port.cancelCommand("tool:aborted", "Interaction aborted");
+		await rejected;
+		const resolution = {
+			by: "extension" as const,
+			toolCallId: "nested",
+			toolName: "bash",
+			approved: false,
+			reason: "policy",
+		};
+		expect(gateway.notifyExternalApprovalResolution(resolution)).toMatchObject({
+			...resolution,
+			parentToolCallId: "eval-parent",
+		});
+		expect(gateway.notifyExternalApprovalResolution(resolution)).toBeUndefined();
+		expect(notices).toHaveLength(1);
+		expect(resolved).toHaveLength(1);
+		gateway.unbind(port);
+		expect(gateway.notifyExternalApprovalResolution({ ...resolution, toolCallId: "other" })).toBeUndefined();
+	});
+
 	test("confirm publishes one opaque request and resolves only an explicit true submit", async () => {
 		const { opened, port, resolved } = fixture();
 		const result = port.confirm({
@@ -255,6 +349,44 @@ describe("Studio native form interaction port", () => {
 		expect(() => port.readForm(pending.request.interactionId, pending.leaseGeneration)).toThrow("stale");
 	});
 
+	test("carries native card content and boolean decisions through the leased form", async () => {
+		const { port } = fixture();
+		const form = await presentHtmlForm(
+			parseHtmlForm(`<form>
+				<input type="hidden" name="scope" value="workspace">
+				<booldeck yes="Fix" no="Keep">
+					<card name="repair"><p>Repair the cache?</p></card>
+					<card name="archive" yes="Archive"><p>Archive it?</p></card>
+					<card name="retry"><p>Retry?</p></card>
+				</booldeck>
+			</form>`),
+			{ cwd: process.cwd() },
+		);
+		const result = port.form({ commandId: "native-verdicts", title: "Review", form });
+		const pending = port.pending()!;
+		const { interactionId, commandId } = pending.request;
+		const { leaseGeneration } = pending;
+		expect(port.readForm(interactionId, leaseGeneration).form.cards).toMatchObject([
+			{ name: "repair", question: "Repair the cache?", yes: "Fix", no: "Keep" },
+			{ name: "archive", question: "Archive it?", yes: "Archive", no: "Keep" },
+			{ name: "retry", question: "Retry?", yes: "Fix", no: "Keep" },
+		]);
+		const respond = {
+			kind: "interaction.respond",
+			interactionId,
+			commandId,
+			leaseGeneration,
+			decision: "submit",
+		} as const;
+		expect(() => port.respond({ ...respond, value: { data: { repair: "false" } } })).toThrow(StudioInteractionError);
+		port.respond({ ...respond, value: { data: { repair: false, archive: true }, timedOut: true } });
+		await expect(result).resolves.toMatchObject({
+			data: { repair: false, archive: true, scope: "workspace" },
+			timedOut: true,
+		});
+		expect((await result)?.data).not.toHaveProperty("retry");
+	});
+
 	test("preserves hidden and duplicate named data and native scalar/array checkbox semantics", async () => {
 		const { port } = fixture();
 		const form = await presentHtmlForm(
@@ -396,4 +528,28 @@ describe("Studio native form interaction port", () => {
 		expect(opened.some(event => event.request.kind === "form")).toBe(false);
 		expect(port.pending()).toBeUndefined();
 	});
+});
+
+test("a field, Other answer and skipped card retain their own pasted images through the native form result", async () => {
+	const form = await presentHtmlForm(
+		parseHtmlForm(
+			'<form><input name="note"><input type="radio" name="choice" value="a">A<input type="radio" name="choice" value="b">B<booldeck><card name="later">Postpone?</card></booldeck></form>',
+		),
+		{ cwd: ".", acceptImages: true },
+	);
+	const image = { type: "image", mimeType: "image/png", data: "YQ==" } as const;
+	const result = nativeFormAnswer(
+		formResultFromValue(
+			{
+				data: { note: "[Image #1]", choice: "Other [Image #1]" },
+				images: { note: [image], choice: [image] },
+				notes: [{ name: "later", option: "Skip", text: "[Image #1]", images: [image] }],
+			},
+			form,
+		),
+	);
+	expect(result.images?.get("note")).toEqual([image]);
+	expect(result.images?.get("choice")).toEqual([image]);
+	expect(result.notes).toMatchObject([{ name: "later", option: "Skip", images: [image] }]);
+	expect(result.data).not.toHaveProperty("later");
 });

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { createModelOriginStore } from "../src/model-adaptation.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,7 +31,38 @@ import {
   upsertYamlStringList,
   withRuntimeModels,
 } from "../src/omp-models-adapter.js";
+import { parse as parseYaml } from "yaml";
+import { deleteYamlRecordEntry } from "../src/model-config-yaml.js";
 import { restoreRedactedApiKeys } from "../src/models-yml.js";
+
+test("same-size writes remain visible when the filesystem reports identical timestamps", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-same-timestamp-"));
+  const stat = fs.stat;
+  const frozen = t.mock.method(fs, "stat", async (path: string) => {
+    const info = await stat(path);
+    if (String(path).startsWith(directory)) info.mtimeMs = info.ctimeMs = 123;
+    return info;
+  });
+  syncBuiltinESMExports();
+  try {
+    const service = createOmpModelsService({ agentDir: directory });
+    const origins = createModelOriginStore(directory);
+    for (const [id, effort, limit] of [["alpha", "low", 1000], ["bravo", "max", 2000]] as const) {
+      const saved = await service.writeModelsYml({ text: `providers:\n  gateway:\n    api: openai-completions\n    models:\n      - id: ${id}\n` });
+      await service.setRole({ roleId: "default", selector: `gateway/${id}:${effort}` });
+      await origins.save("gateway", { model: { values: { maxTokens: limit }, sources: { maxTokens: { source: "endpoint" } } } });
+      const read = await service.get();
+      assert.equal(read.contentHash, saved.contentHash);
+      assert.equal(read.providers[0]?.models[0]?.id, id);
+      assert.equal(read.roles.find(role => role.id === "default")?.thinking, effort);
+      assert.equal((await origins.sources("gateway", "model", { maxTokens: limit })).maxTokens?.source, "endpoint");
+    }
+  } finally {
+    frozen.mock.restore();
+    syncBuiltinESMExports();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("Google Decisions uses the Google key header and unsupported model lists make no guessed HTTP requests", async () => {
   const request = modelListRequest("https://generativelanguage.googleapis.com/v1beta", "google-decisions", "test-key");
@@ -111,7 +145,7 @@ describe("upsertYamlRecordEntry", () => {
   test("quotes an inline value that contains a colon (thinking selector)", () => {
     const source = "modelRoles: { default: a/b }\n";
     const out = upsertYamlRecordEntry(source, "modelRoles", "slow", "x/y:high");
-    assert.equal(out, 'modelRoles: { default: a/b, slow: "x/y:high" }\n');
+    assert.equal(parseYaml(out).modelRoles.slow, "x/y:high");
   });
 
   test("appends block form when the record is absent", () => {
@@ -1178,6 +1212,34 @@ describe("P1/P2 model-config adapter surfaces", () => {
     });
   });
 
+  test("saving a lowercase env credential preserves it and switching to an empty API key clears the reference", async () => {
+    const key = "ompremediationtoken";
+    const previous = process.env[key];
+    try {
+      process.env[key] = "synthetic-env-credential";
+      await withAgentDir(async (dir, service) => {
+        const modelsPath = join(dir, "models.yml");
+        await writeFile(modelsPath, `providers:\n  acme:\n    api: openai-completions\n    apiKey: ${key}\n`, "utf8");
+        const snapshot = await service.get();
+        const acme = snapshot.providers.find((item) => item.id === "acme");
+        assert.equal(acme?.auth.type, "env");
+        assert.equal(acme?.auth.envName, key);
+        assert.equal(acme?.auth.hasSecret, true);
+
+        await service.upsertProvider({ id: "acme", name: "Renamed Acme", api: "openai-completions", auth: { type: "env", envName: key } });
+        const saved = parseYaml(await readFile(modelsPath, "utf8"));
+        assert.equal(saved.providers.acme.name, "Renamed Acme");
+        assert.equal(saved.providers.acme.apiKey, key);
+
+        await service.upsertProvider({ id: "acme", name: "Renamed Acme", api: "openai-completions", auth: { type: "api-key", apiKey: "" } });
+        assert.equal(parseYaml(await readFile(modelsPath, "utf8")).providers.acme.apiKey, undefined);
+      });
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  });
+
   test("name round-trips and empty baseUrl is omitted from yaml", async () => {
     await withAgentDir(async (dir, service) => {
       await service.upsertProvider({
@@ -1532,6 +1594,38 @@ describe("P1/P2 model-config adapter surfaces", () => {
     });
   });
 
+  test("roles can be cleared and assigned when modelRoles is missing or null", async () => {
+    await withAgentDir(async (dir, service) => {
+      for (const source of ["", "other: true\n", "modelRoles:\n"]) {
+        const path = join(dir, "config.yml");
+        await writeFile(path, source);
+        await service.setRole({ roleId: "default", selector: "" });
+        assert.equal(parseYaml(await readFile(path, "utf8"))?.modelRoles?.default, undefined);
+        await service.setRole({ roleId: "default", selector: "acme/fast" });
+        const saved = parseYaml(await readFile(path, "utf8"));
+        assert.equal(saved.modelRoles.default, "acme/fast");
+        if (source.includes("other:")) assert.equal(saved.other, true);
+      }
+    });
+  });
+
+  test("deleting a custom role tolerates missing or null project modelRoles", async () => {
+    await withAgentDir(async dir => {
+      const service = createOmpModelsService({ agentDir: dir, getCwd: () => dir });
+      const projectPath = join(dir, ".omp", "config.yml");
+      await mkdir(join(dir, ".omp"));
+      for (const source of ["", "other: true\n", "modelRoles:\n"]) {
+        await service.createRole({ id: "review", name: "Review" });
+        await writeFile(projectPath, source);
+        await service.deleteRole({ roleId: "review" });
+        assert.equal(parseYaml(await readFile(join(dir, "config.yml"), "utf8"))?.modelTags?.review, undefined);
+        const project = parseYaml(await readFile(projectPath, "utf8"));
+        assert.equal(project?.modelRoles?.review, undefined);
+        if (source.includes("other:")) assert.equal(project.other, true);
+      }
+    });
+  });
+
   test("project role storage writes cwd .omp/config.yml when a workspace exists", async () => {
     const dir = await mkdtemp(join(tmpdir(), "omp-models-project-"));
     const cwd = await mkdtemp(join(tmpdir(), "omp-models-cwd-"));
@@ -1611,6 +1705,13 @@ describe("provider presets", () => {
 });
 
 describe("upsertNestedRecordList", () => {
+  test("creates a mapping for an empty document or null parent", () => {
+    for (const source of ["", "providers:\n"]) {
+      const out = upsertNestedRecordList(source, "providers", "webSearchOrder", ["google"]);
+      assert.deepEqual(parseYaml(out).providers.webSearchOrder, ["google"]);
+    }
+  });
+
   test("inserts a block-form list into an existing block record", () => {
     const source = "providers:\n  tinyModel: online\n";
     const out = upsertNestedRecordList(source, "providers", "webSearchOrder", ["perplexity", "exa"]);
@@ -1638,7 +1739,8 @@ describe("upsertNestedRecordList", () => {
   test("updates an entry inside an inline record form", () => {
     const source = "providers: { tinyModel: online }\n";
     const out = upsertNestedRecordList(source, "providers", "webSearchOrder", ["perplexity", "exa"]);
-    assert.equal(out, "providers: { tinyModel: online, webSearchOrder: [perplexity, exa] }\n");
+    assert.deepEqual(parseYaml(out), { providers: { tinyModel: "online", webSearchOrder: ["perplexity", "exa"] } });
+    assert.match(out, /^providers: \{/);
   });
 
   test("appends block form when the record is absent", () => {
@@ -1695,6 +1797,22 @@ describe("web search config", () => {
       assert.match(raw, /# a comment/);
       assert.match(raw, /tinyModel: online/);
       assert.match(raw, /web: web\/google/);
+    });
+  });
+
+  test("blank SearXNG fields save when the parent is missing or null", async () => {
+    await withDir(async (dir, service) => {
+      for (const source of ["", "other: true\n", "searxng:\n"]) {
+        const path = join(dir, "config.yml");
+        await writeFile(path, source);
+        await service.setWebSearch({ searxng: {
+          endpoint: "", basicUsername: "", categories: "", engines: "", language: "", safesearch: null,
+        } });
+        const saved = parseYaml(await readFile(path, "utf8"));
+        assert.equal(saved?.searxng?.endpoint, undefined);
+        assert.equal((await service.get()).webSearch.advanced.searxng?.endpoint, "");
+        if (source.includes("other:")) assert.equal(saved.other, true);
+      }
     });
   });
 
@@ -1835,7 +1953,8 @@ describe("web search config", () => {
       assert.equal(byId.get("brave")?.loginId, "brave");
       assert.equal(byId.get("brave")?.apiKeyId, "brave");
       assert.equal(byId.get("codex")?.loginId, "openai-codex");
-      assert.equal(byId.get("gemini")?.loginId, "google-gemini-cli");
+      assert.equal(byId.get("gemini")?.loginId, "google-ai-ultra");
+      assert.ok(byId.get("gemini")?.credentialProviders?.includes("google-gemini-cli"));
       assert.equal(byId.get("firecrawl")?.loginId, "firecrawl");
       assert.equal(byId.get("firecrawl")?.apiKeyId, "firecrawl");
       assert.equal(byId.get("tavily")?.loginId, "tavily");
@@ -1906,5 +2025,103 @@ test("pi-native discovery takes precedence over preset and saved discovery route
     const local = await service.probeProvider({ providerId: "local" });
     assert.deepEqual(calls, ["https://gateway.invalid/v1/pi/models"]);
     assert.deepEqual(local.models.map(row => row.id), ["local-model"]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("record edits retain quoted commas, nested siblings and comments", () => {
+  const source = 'modelRoles: { default: "gateway/a,b", smol: local/x } # roles\nother: { smol: untouched }\n';
+  const next = upsertYamlRecordEntry(source, "modelRoles", "smol", "gateway/new:high");
+  assert.deepEqual(parseYaml(next), {
+    modelRoles: { default: "gateway/a,b", smol: "gateway/new:high" },
+    other: { smol: "untouched" },
+  });
+  assert.match(next, /# roles/);
+  const removed = deleteYamlRecordEntry('modelRoles:\n  default: x/y\nother:\n  smol: keep\n', "modelRoles", "smol");
+  assert.equal(parseYaml(removed).other.smol, "keep");
+});
+
+test("provider saves preserve comments, unknown fields, CRLF and stored credentials", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-provider-document-"));
+  const modelsPath = join(directory, "models.yml");
+  const original = '# user configuration\r\nproviders:\r\n  gateway: # keep provider note\r\n    api: openai-completions\r\n    apiKey: "sk-local-test"\r\n    extensionData: { nested: "a,b#c" }\r\n# custom root field\r\ncustom: keep\r\n';
+  try {
+    await writeFile(modelsPath, original, "utf8");
+    const service = createOmpModelsService({ agentDir: directory });
+    await service.upsertProvider({ id: "gateway", name: "Updated gateway", api: "openai-completions", auth: { type: "api-key" } });
+    const written = await readFile(modelsPath, "utf8");
+    assert.match(written, /# user configuration/);
+    assert.match(written, /# keep provider note/);
+    assert.match(written, /# custom root field/);
+    assert.equal(written.replace(/\r\n/g, "").includes("\n"), false);
+    const parsed = parseYaml(written);
+    assert.equal(parsed.providers.gateway.name, "Updated gateway");
+    assert.equal(parsed.providers.gateway.apiKey, parseYaml(original).providers.gateway.apiKey);
+    assert.deepEqual(parsed.providers.gateway.extensionData, { nested: "a,b#c" });
+    assert.equal(parsed.custom, "keep");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("custom request bodies and root image budgets survive a provider edit and support explicit clearing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-extra-body-models-"));
+  const service = createOmpModelsService({ agentDir: directory });
+  try {
+    const provider = { id: "image-gateway", name: "Image gateway", api: "openai-completions", auth: { type: "none" as const } };
+    const extraBody = { image_options: { mode: "native", dimensions: [1920, 1080] } };
+    await service.upsertProvider({ ...provider, models: [{ id: "generate", kind: "image", extraBody }], modelOverrides: { preset: { extraBody: { style: "natural" } } } });
+    const written = await service.writeModelsYml({ fallbackImageCountBudget: "off" });
+    const read = await service.get();
+    assert.equal(read.fallbackImageCountBudget, "off");
+    assert.deepEqual(read.providers[0]?.models[0]?.extraBody, extraBody);
+    assert.deepEqual(read.providers[0]?.modelOverrides?.preset?.extraBody, { style: "natural" });
+    await service.upsertProvider({ ...provider, models: [{ id: "generate", kind: "image" }] });
+    assert.deepEqual((await service.get()).providers[0]?.models[0]?.extraBody, extraBody);
+    await service.upsertProvider({ ...provider, models: [{ id: "generate", kind: "image", extraBody: {} }] });
+    assert.equal((await service.get()).providers[0]?.models[0]?.extraBody, undefined);
+    await service.writeModelsYml({ fallbackImageCountBudget: 4 });
+    assert.equal((await service.get()).fallbackImageCountBudget, 4);
+    await assert.rejects(async () => service.writeModelsYml({ fallbackImageCountBudget: 0 }), { code: "INVALID_ARGUMENT" });
+    await assert.rejects(async () => service.upsertProvider({ ...provider, models: [{ id: "generate", extraBody: { text: "z".repeat(65537) } }] }), { code: "INVALID_ARGUMENT" });
+    await assert.rejects(async () => service.writeModelsYml({ fallbackImageCountBudget: null, expectedHash: written.contentHash! }), { code: "STATE_VERSION_CONFLICT" });
+    await service.writeModelsYml({ fallbackImageCountBudget: null });
+    assert.equal((await service.get()).fallbackImageCountBudget, undefined);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("provider choice and Exa mode round-trip without rewriting the existing search chain", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-search-options-"));
+  try {
+    const service = createOmpModelsService({ agentDir: directory });
+    const initial = (await service.get()).webSearch;
+    assert.equal(initial.providerChoice, false);
+    assert.equal(initial.advanced.exa?.searchMode, "lite");
+    await service.setWebSearch({ providerChoice: true, exa: { searchMode: "full" } });
+    const changed = (await service.get()).webSearch;
+    assert.equal(changed.providerChoice, true);
+    assert.equal(changed.advanced.exa?.searchMode, "full");
+    assert.deepEqual(changed.routing, initial.routing);
+    await service.setWebSearch({ providerChoice: false, exa: { searchMode: "lite" } });
+    const reset = (await service.get()).webSearch;
+    assert.equal(reset.providerChoice, false);
+    assert.equal(reset.advanced.exa?.searchMode, "lite");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+
+test("native names and scheduled disable dates reach configured and runtime-only providers", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-provider-labels-"));
+  try {
+    await writeFile(join(directory, "models.yml"), "providers:\n  umans: {}\n  inception: {}\n");
+    const service = createOmpModelsService({ agentDir: directory });
+    const config = await service.get();
+    assert.equal(config.loginProviders[0]?.id, "google-ai-ultra");
+    assert.equal(config.providers.find(row => row.id === "umans")?.name, "Umans AI");
+    assert.equal(config.providers.find(row => row.id === "inception")?.deprecation?.sunsetDate, "2026-12-29T00:00:00.000Z");
+    const ids = ["opencode-zen", "yolo-auto"];
+    const result = withRuntimeModels(config, { sessionId: "s", version: "v", truncated: false, total: ids.length, models: ids.map(provider => ({ id: "model", provider, selector: provider + "/model", api: "openai-completions", kind: "chat", name: "model", reasoning: false, image: false, source: "registry" })) });
+    assert.equal(result.providers.find(row => row.id === "opencode-zen")?.name, "OpenCode Console");
+    assert.equal(result.providers.find(row => row.id === "yolo-auto")?.deprecation?.sunsetDate, "2026-12-18T00:00:00.000Z");
+    await assert.rejects(async () => service.logout({ providerId: "google-ai-ultra" }), { code: "CAPABILITY_UNAVAILABLE" });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -1,10 +1,10 @@
-import type { GitHubTarget, GitHubRepositories, QueryInput } from "@omp-studio/client-contract";
+import type { ForgeTarget, ForgeRepositories, QueryInput } from "@omp-studio/client-contract";
 import { GithubReads } from "./github-reads.js";
 import type {
   ClientError,
   CommandRequestId,
-  GitHubAuthReadModel,
-  GitHubCheckRecord,
+  ForgeAuthReadModel,
+  ForgeCheck,
   GitHubChecksReadModel,
   GitHubExecuteInput,
   GitHubOperationResult,
@@ -80,6 +80,13 @@ function assertSafeArg(value: string, label: string): string {
   return value;
 }
 
+/** Optional project-relative repository scope carried by scoped GitHub reads and commands. */
+function repositoryPathOf(input: unknown): string | undefined {
+  if (input === null || typeof input !== "object" || !("repositoryPath" in input)) return undefined;
+  const value = input.repositoryPath;
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
 function assertSafeText(value: string, label: string): string {
   if (!value || value.includes("\0")) {
     throw clientError("INVALID_ARGUMENT", `Invalid ${label}`);
@@ -128,7 +135,7 @@ function pullRequest(value: unknown): GitHubPullRequestRecord {
   };
 }
 
-function checkRecord(value: unknown): GitHubCheckRecord {
+function checkRecord(value: unknown): ForgeCheck {
   const row = value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const bucket = row.bucket === "pass" || row.bucket === "fail" || row.bucket === "pending" || row.bucket === "skipping" || row.bucket === "cancel" ? row.bucket : "pending";
   return {
@@ -145,7 +152,7 @@ export class DesktopGithubService implements HostGitHubService {
   readonly #runner: HostProcessRunner;
   readonly #queue: GitWriteQueue;
   readonly #reads = new GithubReads(
-    input => this.#repository(input, input.remote),
+    input => this.#repository(input.workspaceId, input.remote, repositoryPathOf(input)),
     async <T>(repo: { host: string; cwd: string }, args: readonly string[]): Promise<T> => {
       const result = await this.#run(["api", "--hostname", repo.host, ...args], { cwd: repo.cwd });
       const value = JSON.parse(result.stdout);
@@ -159,8 +166,8 @@ export class DesktopGithubService implements HostGitHubService {
   discussion(input: QueryInput<"github.discussion.list">) { assertPrNumber(input.number); return this.#reads.discussion(input); }
   files(input: QueryInput<"github.pr.files">) { assertPrNumber(input.number); return this.#reads.files(input); }
   fileDiff(input: QueryInput<"github.pr.diff">) { assertPrNumber(input.number); return this.#reads.fileDiff(input); }
-  async repositories(input: GitHubTarget): Promise<GitHubRepositories> {
-    const cwd = await this.#scopeDirectory(input);
+  async repositories(input: ForgeTarget): Promise<ForgeRepositories> {
+    const cwd = await this.#scopeDirectory(input.workspaceId, repositoryPathOf(input));
     const repositories = [];
     try {
       const names = await this.#runner.run({ command: "git", args: ["remote"], cwd, readOnly: true, timeoutMs: 15_000 });
@@ -192,11 +199,11 @@ export class DesktopGithubService implements HostGitHubService {
     } catch (error) { throw safeMessage(error, options.cwd); }
   }
 
-  async #scopeDirectory(input: { readonly workspaceId: WorkspaceId; readonly repositoryPath?: string }): Promise<string> {
-    const workspace = this.options.registry.get(input.workspaceId);
-    if (workspace === undefined) throw clientError("INVALID_ARGUMENT", "Unknown workspace id");
+  async #scopeDirectory(workspaceId: WorkspaceId, repositoryPath?: string): Promise<string> {
+    const workspace = this.options.registry.get(workspaceId);
+    if (workspace === undefined || workspace.managed === "chat") throw clientError("INVALID_ARGUMENT", "Unknown workspace id");
     const root = await realpath(workspace.canonicalPath).catch(() => resolve(workspace.canonicalPath));
-    const value = input.repositoryPath;
+    const value = repositoryPath;
     if (value === undefined || value === "") return root;
     const normalized = value.replaceAll("\\", "/").replace(/^\.\//u, "");
     if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized)) {
@@ -214,9 +221,9 @@ export class DesktopGithubService implements HostGitHubService {
     return target;
   }
 
-  async #repository(input: { readonly workspaceId: WorkspaceId; readonly repositoryPath?: string }, remoteName = "origin"): Promise<GithubRepository> {
+  async #repository(workspaceId: WorkspaceId, remoteName = "origin", repositoryPath?: string): Promise<GithubRepository> {
     assertSafeArg(remoteName, "remote name");
-    const cwd = await this.#scopeDirectory(input);
+    const cwd = await this.#scopeDirectory(workspaceId, repositoryPath);
     let remote: string;
     let commonDir: string;
     try {
@@ -236,10 +243,10 @@ export class DesktopGithubService implements HostGitHubService {
     return { cwd, host: parsed.host, ownerRepo: parsed.ownerRepo, commonDir, remote: remoteName, url: `https://${parsed.host}/${parsed.ownerRepo}` };
   }
 
-  async auth(input: QueryInput<"github.auth.get">): Promise<GitHubAuthReadModel> {
+  async auth(input: QueryInput<"github.auth.get">): Promise<ForgeAuthReadModel> {
     let host = "github.com";
     if (input.workspaceId !== undefined) {
-      try { host = (await this.#repository({ workspaceId: input.workspaceId, ...(input.repositoryPath === undefined ? {} : { repositoryPath: input.repositoryPath }) }, input.remote)).host; } catch { /* use github.com */ }
+      try { host = (await this.#repository(input.workspaceId, input.remote, repositoryPathOf(input))).host; } catch { /* use github.com */ }
     }
     try {
       const result = await this.#run(["auth", "status", "--hostname", host, "--json", "hosts"], { allowedExitCodes: [1] });
@@ -270,7 +277,7 @@ export class DesktopGithubService implements HostGitHubService {
 
   async pullRequest(input: QueryInput<"github.pr.get">): Promise<GitHubPullRequestDetailReadModel> {
     const number = assertPrNumber(input.number);
-    const repo = await this.#repository(input, input.remote);
+    const repo = await this.#repository(input.workspaceId, input.remote, repositoryPathOf(input));
     const result = await this.#run(["pr", "view", String(number), "--repo", `${repo.host}/${repo.ownerRepo}`, "--json", PR_FIELDS], { cwd: repo.cwd });
     const checks = await this.checks(input);
     return { workspaceId: input.workspaceId, pullRequest: pullRequest(JSON.parse(result.stdout)), checks: checks.checks };
@@ -278,7 +285,7 @@ export class DesktopGithubService implements HostGitHubService {
 
   async checks(input: QueryInput<"github.pr.checks">): Promise<GitHubChecksReadModel> {
     const number = assertPrNumber(input.number);
-    const repo = await this.#repository(input, input.remote);
+    const repo = await this.#repository(input.workspaceId, input.remote, repositoryPathOf(input));
     const result = await this.#run(["pr", "checks", String(number), "--repo", `${repo.host}/${repo.ownerRepo}`, "--json", "bucket,name,state,link,workflow"], { cwd: repo.cwd, allowedExitCodes: [8, 1] });
     if (result.exitCode === 1 && !result.stdout.trim() && !/no checks reported/iu.test(result.stderr)) throw clientError("INTERNAL_ERROR", result.stderr || "Unable to read PR checks");
     const rows = result.stdout.trim() ? JSON.parse(result.stdout) as unknown : [];
@@ -308,7 +315,7 @@ export class DesktopGithubService implements HostGitHubService {
         return { operation: operation.kind, message: "GitHub account signed out" };
       }
       if (input.workspaceId === undefined) throw clientError("INVALID_ARGUMENT", "workspaceId is required for PR operations");
-      const repo = await this.#repository({ workspaceId: input.workspaceId, ...(input.repositoryPath === undefined ? {} : { repositoryPath: input.repositoryPath }) }, input.remote);
+      const repo = await this.#repository(input.workspaceId, input.remote, repositoryPathOf(input));
       const repoArg = `${repo.host}/${repo.ownerRepo}`;
       let args: string[];
       let stdin: string | undefined;

@@ -397,6 +397,11 @@ img.profile-edit-avatar-img { display: block; }
 }
 .avatar-crop-foot { justify-content: space-between; }
 
+.home-projects-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
 .proj-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
@@ -428,7 +433,8 @@ img.profile-edit-avatar-img { display: block; }
 .proj-card .pc-name { font-weight: var(--fw-semibold); font-size: var(--fs-14); display: flex; align-items: center; gap: var(--sp-8); }
 .proj-card .pc-icon { width: 20px; height: 20px; border-radius: 5px; flex: none; object-fit: contain; }
 .proj-card .pc-path { display: block; font-family: var(--font-mono); font-size: var(--fs-11); color: var(--text-3); margin: 2px 0 var(--sp-10); }
-.proj-card .pc-flags { display: flex; flex-wrap: wrap; gap: var(--sp-6); }
+.proj-card .pc-flags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-6); }
+.proj-card[aria-busy="true"] { cursor: progress; }
 .proj-card .pc-foot {
   display: flex; align-items: center; gap: var(--sp-8);
   margin-top: var(--sp-10); padding-top: var(--sp-10);
@@ -683,8 +689,38 @@ img.profile-edit-avatar-img { display: block; }
 }
 .hist-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-8); margin-bottom: var(--sp-14); }
 .hist-search { flex: 1; min-width: 0; }
-.hist-tabs { display: flex; gap: var(--sp-6); flex-shrink: 0; }
-.hist-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-6); flex-shrink: 0; }
+.hist-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  flex-shrink: 0;
+}
+.hist-tabs .btn.small {
+  height: 22px;
+  padding: 0 var(--sp-10);
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-3);
+}
+.hist-tabs .btn.small:hover {
+  color: var(--text);
+  background: transparent;
+}
+.hist-tabs .btn.small.primary {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+:root[data-theme="dark"] .hist-tabs .btn.small.primary {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
 .tt-heading { font-size: var(--fs-14); font-weight: var(--fw-semibold); margin-bottom: var(--sp-4); }
 .tt-desc { margin-bottom: var(--sp-14); }
 
@@ -698,6 +734,8 @@ img.profile-edit-avatar-img { display: block; }
   border: 1px solid var(--border);
   border-radius: var(--r-8);
   margin-bottom: var(--sp-8);
+  transition: border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 .hist-row:hover,
 .hist-row:focus-within { border-color: var(--accent-border); }
@@ -802,7 +840,7 @@ img.profile-edit-avatar-img { display: block; }
 /* 能力中心 / 设置：.page-body 不再滚动。标题与侧栏钉在视口里，
    每个标签面板自己滚 —— 切页时两层叠在同一视口里交叉淡入，
    高度塌缩不会把整页弹回顶部。 */
-.page-body:has(.cap-layout),
+.page-body[data-route="capabilities"],
 .page-body:has(.set-layout),
 .page-body:has(.stats-page),
 .page-body:has(.hub-page.is-chat-preview),
@@ -820,14 +858,14 @@ img.profile-edit-avatar-img { display: block; }
   width: 100%;
   min-height: 0;
 }
-.page-body:has(.cap-layout) > .page-wide {
+.page-body > .cap-page {
   flex: 1;
   min-height: 0;
   width: 100%;
   display: flex;
   flex-direction: column;
 }
-.page-body:has(.cap-layout) > .page-wide > :not(.cap-layout) {
+.cap-page > :not(.cap-layout) {
   flex-shrink: 0;
 }
 .page-body:has(.set-layout) > .page-wide {

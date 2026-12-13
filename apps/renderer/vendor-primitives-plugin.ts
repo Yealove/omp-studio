@@ -1,0 +1,19 @@
+import { fileURLToPath } from "node:url";
+import type { Plugin } from "vite";
+
+/** Vite bundles the native implementations. tsconfig.app maps the same imports to declarations. */
+export function vendorPrimitivesPlugin(): Plugin {
+  return {
+    name: "omp-vendor-browser-primitives",
+    config: () => ({
+      resolve: {
+        alias: [
+          { find: "@omp-vendor/auto-graph", replacement: fileURLToPath(new URL("./vendor-auto-graph.ts", import.meta.url)) },
+          { find: "@omp-vendor/secrets-detect", replacement: fileURLToPath(new URL("./vendor-secret-detection.ts", import.meta.url)) },
+          { find: "@oh-my-pi/pi-ai/utils/credential-pattern", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/ai/src/utils/credential-pattern.ts", import.meta.url)) },
+          { find: "@omp-vendor/svg-source", replacement: fileURLToPath(new URL("../../omp-patch/vendor/oh-my-pi/packages/coding-agent/src/ui/transcript/figures/svg-source.ts", import.meta.url)) },
+        ],
+      },
+    }),
+  };
+}

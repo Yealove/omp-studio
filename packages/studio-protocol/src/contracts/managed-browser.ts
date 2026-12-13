@@ -1,4 +1,4 @@
-import type { BrowserInspectionView, BrowserPageDescriptor, BrowserPageInspection } from "./browser-observation.js";
+import type { BrowserDownloadWarnings, BrowserInspectionView, BrowserPageDescriptor, BrowserPageInspection } from "./browser-observation.js";
 
 export type ManagedBrowserControl = "agent" | "waiting" | "human";
 export type ManagedBrowserConnection = "disconnected" | "connecting" | "connected";
@@ -26,7 +26,7 @@ export interface ManagedBrowserPage {
   /** Native identity for all new pages; absent only in legacy saved/read models. */
   descriptor?: BrowserPageDescriptor;
 }
-export interface ManagedBrowserDownload {
+export interface ManagedBrowserDownload extends BrowserDownloadWarnings {
   id: string;
   pageId: string;
   name: string;
@@ -34,7 +34,7 @@ export interface ManagedBrowserDownload {
   path: string;
   receivedBytes: number;
   totalBytes: number;
-  state: "progressing" | "completed" | "cancelled" | "interrupted";
+  state: "progressing" | "completed" | "cancelled" | "interrupted" | "blocked" | "dangerous";
 }
 export interface ManagedBrowserPermission { spaceId: string; origin: string; permission: string; allowed: boolean; }
 export interface ManagedBrowserSettings { maxTabs: number; downloadDirectory: string; askDownloadLocation: boolean; }
@@ -104,6 +104,7 @@ export interface ManagedBrowserApi {
   available(): Promise<boolean>;
   read(sessionId: string): Promise<ManagedBrowserState>;
   execute(command: ManagedBrowserCommand): Promise<ManagedBrowserState>;
+  snapshot?(input: { sessionId: string; pageId: string }): Promise<string | null>;
   present(presentation: ManagedBrowserPresentation): Promise<void>;
   /** Fixed local read channel; bounded rows never enter the shared page state or a transcript. */
   inspect?(request: ManagedBrowserInspectionRequest): Promise<BrowserPageInspection>;

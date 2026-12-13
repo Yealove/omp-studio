@@ -1,4 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { StudioAgentHubError } from "../src/studio/services/agent-hub-service";
+import { StudioJobError } from "../src/studio/services/job-service";
+import { StudioRewindError } from "../src/studio/services/rewind-service";
+import { StudioOmfgError } from "../src/studio/services/omfg-service";
+import { SessionControlError } from "../src/studio/services/session-control-service";
+import { describe, expect, test, spyOn } from "bun:test";
+import { AgentBusyError } from "@oh-my-pi/pi-agent-core";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Settings } from "../src/config/settings";
+import { StudioSecretsService } from "../src/studio/services/secrets-service";
+import { StudioResourceService } from "../src/studio/services/resource-service";
+import type { SecretsOperation } from "../src/studio/secrets-protocol";
+import type { WorkbenchOperation } from "../src/studio/workbench-protocol";
+import { encodeRawPng } from "../src/utils/png-encode";
+import * as imageResize from "../src/utils/image-resize";
 import { StudioBridgeDispatcher } from "@oh-my-pi/pi-coding-agent/studio/bridge-dispatcher";
 import type {
 	StudioEventEnvelope,
@@ -13,6 +29,7 @@ import { StudioStateProjector } from "@oh-my-pi/pi-coding-agent/studio/state-pro
 import type { StudioHostRuntime } from "@oh-my-pi/pi-coding-agent/studio/studio-host-mode";
 
 class FakeSession {
+	sessionId = "session-control-test";
 	isStreaming = false;
 	isCompacting = false;
 	queuedMessageCount = 0;
@@ -25,6 +42,16 @@ class FakeSession {
 	promptCalls = 0;
 	promptError: Error | undefined;
 	retryResult = true;
+	readonly executed: string[] = [];
+
+	async executeBash(code: string, _onChunk: unknown, options: { excludeFromContext: boolean }): Promise<void> {
+		this.executed.push(`bash:${code}:${options.excludeFromContext}`);
+	}
+
+	async executePython(code: string, _onChunk: unknown, options: { excludeFromContext: boolean }): Promise<void> {
+		this.executed.push(`python:${code}:${options.excludeFromContext}`);
+	}
+
 	newSessionCalls = 0;
 	waitForIdleCalls = 0;
 
@@ -104,6 +131,8 @@ function fakeLoopService(): StudioLoopService {
 
 function fixture() {
 	const session = new FakeSession();
+	const secrets = new StudioSecretsService(session as never);
+	const resources = new StudioResourceService(session as never);
 	const serviceCalls: string[] = [];
 	let shutdownRequests = 0;
 	const modes = {
@@ -151,12 +180,24 @@ function fixture() {
 		runtimeEpoch: 7,
 		sessionId: "session-control-test",
 		session,
+		sessionManager: { getLeafId: () => "new-leaf", getCwd: () => "C:/project" },
 		waitForShutdown: () => new Promise<void>(() => {}),
 		requestShutdown: () => {
 			shutdownRequests += 1;
 		},
 		services: {
+			conversation: {
+				onEvent: () => () => {},
+				resetBranch: (leaf: string | null) => {
+					serviceCalls.push(`reset:${leaf}`);
+				},
+			},
 			workbench: {
+				secrets,
+				execute: (operation: WorkbenchOperation) =>
+					operation.kind === "resource.read"
+						? resources.read(operation)
+						: secrets.execute(operation as SecretsOperation),
 				modelAuth: { dispose: () => {} },
 				views: { cancelClose: () => {} },
 				agentBtw: { settle: async () => {} },
@@ -174,6 +215,8 @@ function fixture() {
 			permissions,
 			tree: {
 				cancelReanswer: () => {},
+				resumeAfterReanswer: () => {},
+
 				getTree: () => {
 					serviceCalls.push("session.tree.get");
 					return { leafId: null, roots: [] };
@@ -186,6 +229,12 @@ function fixture() {
 					serviceCalls.push(`session.tree.branch:${commandId}`);
 					return { cancelled: false, sessionId: "branched-session", editorText: "hello" };
 				},
+			},
+			rewind: {
+				execute: async () => {
+					throw new StudioRewindError("REWIND_CONFLICT", "changed");
+				},
+				undo: async () => ({}),
 			},
 			fork: {
 				fork: async () => {
@@ -305,6 +354,7 @@ function fixture() {
 	});
 	return {
 		session,
+		runtime,
 		loop: runtime.services.loop,
 		projector,
 		frames,
@@ -316,6 +366,51 @@ function fixture() {
 		shutdownRequests: () => shutdownRequests,
 	};
 }
+
+test("Ask re-answer resets and publishes its receipt before an immediate resumed turn", async () => {
+	const f = fixture();
+	const navigate = spyOn(f.runtime.services.tree, "navigate").mockResolvedValue({
+		cancelled: false,
+		askReanswerCommitted: true,
+		leafId: "new-leaf",
+	});
+	const resume = spyOn(f.runtime.services.tree, "resumeAfterReanswer").mockImplementation(() => {
+		expect(f.serviceCalls).toContain("reset:new-leaf");
+		expect((f.frames.at(-1)!.body as StudioReceipt).status).toBe("completed");
+		f.serviceCalls.push("new-turn");
+	});
+	try {
+		await f.dispatcher.dispatch(f.request("ask-tree", { kind: "session.tree.navigate", targetId: "ask-result" }));
+		expect(resume).toHaveBeenCalledTimes(1);
+		expect(f.serviceCalls.at(-1)).toBe("new-turn");
+	} finally {
+		navigate.mockRestore();
+		resume.mockRestore();
+		f.loop.dispose();
+		f.dispatcher.dispose();
+		f.projector.dispose();
+	}
+});
+
+test("rewind conflicts retain their code after acceptance; compaction rejects before acceptance", async () => {
+	const f = fixture();
+	try {
+		await f.dispatcher.dispatch(
+			f.request("rewind-conflict", { kind: "session.rewind.execute", targetId: "user", restoreFiles: true }),
+		);
+		expect(f.frames.map(frame => (frame.body as StudioReceipt).status)).toEqual(["accepted", "failed"]);
+		expect((f.frames.at(-1)!.body as StudioReceipt).error?.code).toBe("REWIND_CONFLICT");
+		f.frames.length = 0;
+		f.session.isCompacting = true;
+		await f.dispatcher.dispatch(f.request("rewind-busy", { kind: "session.rewind.undo", rewindId: "undo" }));
+		expect(f.frames.map(frame => (frame.body as StudioReceipt).status)).toEqual(["rejected"]);
+		expect((f.frames.at(-1)!.body as StudioReceipt).error?.code).toBe("BUSY_COMPACTING");
+	} finally {
+		f.loop.dispose();
+		f.dispatcher.dispose();
+		f.projector.dispose();
+	}
+});
 
 describe("WP-021/022/023/024/025 Studio Bridge dispatcher", () => {
 	test("abort keeps the loop paused when an earlier prompt finishes late", async () => {
@@ -397,6 +492,101 @@ describe("WP-021/022/023/024/025 Studio Bridge dispatcher", () => {
 		expect(session.steerCalls).toBe(1);
 	});
 
+	test("richText.submit uses the shared pending-preference hooks and preserves busy codes", async () => {
+		const { session, serviceCalls, frames, dispatcher, request } = fixture();
+		try {
+			await dispatcher.dispatch(
+				request("rich-follow-up", {
+					kind: "richText.submit",
+					sessionId: session.sessionId,
+					mode: "followUp",
+					text: "authored message",
+					richText: ["authored message"],
+				}),
+			);
+			expect(serviceCalls).toEqual(["session.model.applyPending", "mode.applyPending", "permissions.applyPending"]);
+			expect(session.followUpCalls).toBe(1);
+			expect(frames.at(-1)!.body).toMatchObject({ status: "completed", result: { started: false } });
+			serviceCalls.length = 0;
+			session.isStreaming = true;
+			session.steer = async () => {
+				throw new AgentBusyError();
+			};
+			await dispatcher.dispatch(
+				request("rich-steer-busy", {
+					kind: "richText.submit",
+					sessionId: session.sessionId,
+					mode: "steer",
+					text: "next message",
+					richText: ["next message"],
+				}),
+			);
+			expect(serviceCalls).toEqual(["session.model.applyPending", "mode.applyPending", "permissions.applyPending"]);
+			expect(frames.at(-1)!.body).toMatchObject({ status: "failed", error: { code: "BUSY_STREAMING" } });
+		} finally {
+			dispatcher.dispose();
+		}
+	});
+
+	test("resource reads retain bilingual binary errors and uppercase PNG MIME through the dispatcher", async () => {
+		const { session, frames, dispatcher, request } = fixture();
+		const root = await mkdtemp(join(tmpdir(), "studio-dispatch-resources-"));
+		const previous = process.env.OMP_STUDIO_LOCALE;
+		const resize = spyOn(imageResize, "resizeImage");
+		try {
+			await mkdir(join(root, "local"));
+			await writeFile(join(root, "local", "program.bin"), Uint8Array.of(1, 0, 2));
+			await writeFile(join(root, "local", "image.PNG"), encodeRawPng(new Uint8Array(256 * 256 * 3), 256, 256, 3));
+			Object.assign(session, {
+				studioToolSession: {
+					cwd: root,
+					settings: Settings.isolated(),
+					getArtifactsDir: () => root,
+					getSessionId: () => session.sessionId,
+					getSessionFile: () => undefined,
+					skills: [],
+					activeRules: [],
+				},
+			});
+			for (const [locale, message] of [
+				["zh", "二进制资源，请使用反汇编器或其原生应用"],
+				["en", "Binary resource; use the Disassembler panel or its native application"],
+				["zh", "二进制资源，请使用反汇编器或其原生应用"],
+			]) {
+				process.env.OMP_STUDIO_LOCALE = locale;
+				await dispatcher.dispatch(
+					request(crypto.randomUUID(), {
+						kind: "resource.read",
+						sessionId: session.sessionId,
+						uri: "local://program.bin",
+					}),
+				);
+				expect(frames.at(-1)!.body).toMatchObject({
+					status: "failed",
+					error: { code: "CAPABILITY_UNAVAILABLE", message },
+				});
+			}
+			await dispatcher.dispatch(
+				request("png-resource", {
+					kind: "resource.read",
+					sessionId: session.sessionId,
+					uri: "local://image.PNG",
+				}),
+			);
+			expect(frames.at(-1)!.body).toMatchObject({
+				status: "completed",
+				result: { image: { mimeType: "image/png" } },
+			});
+			expect(resize).toHaveBeenCalledWith(expect.objectContaining({ mimeType: "image/png" }), expect.any(Object));
+		} finally {
+			resize.mockRestore();
+			dispatcher.dispose();
+			if (previous === undefined) delete process.env.OMP_STUDIO_LOCALE;
+			else process.env.OMP_STUDIO_LOCALE = previous;
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	test("turn.retry with nothing to retry completes with an explicit result and no state bump", async () => {
 		const { session, projector, frames, events, dispatcher, request } = fixture();
 		session.retryResult = false;
@@ -417,6 +607,38 @@ describe("WP-021/022/023/024/025 Studio Bridge dispatcher", () => {
 		expect(session.retryCalls).toBe(1);
 		expect(projector.stateVersion).toBe(1);
 		expect(events).toHaveLength(1);
+	});
+
+	test("user commands wait for confirmation and run on the chosen interpreter without prompting the agent", async () => {
+		const { session, allEvents, dispatcher, request } = fixture();
+		for (const [index, language] of (["bash", "python", "bash"] as const).entries()) {
+			const code = language === "bash" ? "echo ok" : "print(1)";
+			const pending = dispatcher.dispatch(
+				request(`exec-${index}`, {
+					kind: "session.execute",
+					sessionId: session.sessionId,
+					language,
+					code,
+					excludeFromContext: language === "python",
+				}),
+			);
+			await Promise.resolve();
+			expect(session.executed).toHaveLength(index);
+			const interaction = allEvents.findLast(e => e.event.kind === "interaction.required")?.event;
+			if (interaction?.kind !== "interaction.required") throw new Error("Missing execution confirmation");
+			await dispatcher.dispatch(
+				request(`confirm-${index}`, {
+					kind: "interaction.respond",
+					interactionId: interaction.request.interactionId,
+					commandId: interaction.request.commandId,
+					decision: "submit",
+					value: index < 2,
+				}),
+			);
+			await pending;
+		}
+		expect(session.executed).toEqual(["bash:echo ok:false", "python:print(1):true"]);
+		expect(session.promptCalls).toBe(0);
 	});
 
 	test("session.drop waits for a destructive interaction and executes only after explicit approval", async () => {
@@ -688,6 +910,64 @@ describe("WP-021/022/023/024/025 Studio Bridge dispatcher", () => {
 			status: "starting",
 		});
 		expect((completed[8]!.body as StudioReceipt).result).toEqual({ cancelled: true, jobId: "job-1" });
+	});
+
+	test("failed receipts retain corrective context, partial writes and retryability", async () => {
+		const { runtime, dispatcher, frames, request } = fixture();
+		const snapshot = { ...runtime.services.agents.get("Child-1"), generation: 2 };
+		const action = { kind: "release", agentId: "Child-1", generation: 2, risk: "destructive" } as const;
+		const getAgent = spyOn(runtime.services.agents, "get").mockImplementation(() => {
+			throw new StudioAgentHubError("CONFIRMATION_REQUIRED", "Confirm release", snapshot, action);
+		});
+		const getJob = spyOn(runtime.services.jobs, "get").mockImplementation(() => {
+			throw new StudioJobError("JOB_GENERATION_CONFLICT", "Refresh job");
+		});
+		const commit = spyOn(runtime.services.omfg, "commit").mockImplementation(async () => {
+			throw new StudioOmfgError("INTERNAL_ERROR", "Rule registration failed", true);
+		});
+		const execute = spyOn(runtime.services.workbench, "execute").mockImplementation(async () => {
+			throw new SessionControlError("COMMAND_BLOCKED", "Retry after reconnect", true, { reason: "connection" });
+		});
+		try {
+			await dispatcher.dispatch(request("agent-error", { kind: "agent.get", agentId: "Child-1" }));
+			expect((frames.at(-1)!.body as StudioReceipt).error).toEqual({
+				code: "COMMAND_BLOCKED",
+				message: "Confirm release",
+				retryable: false,
+				details: { reason: "CONFIRMATION_REQUIRED", snapshot, action },
+			});
+			await dispatcher.dispatch(request("job-error", { kind: "job.get", jobId: "job-1" }));
+			expect((frames.at(-1)!.body as StudioReceipt).error).toEqual({
+				code: "JOB_GENERATION_CONFLICT",
+				message: "Refresh job",
+				retryable: false,
+				details: { reason: "JOB_GENERATION_CONFLICT" },
+			});
+			await dispatcher.dispatch(
+				request("rule-error", { kind: "omfg.commit", candidateId: "rule-1", scope: "project", overwrite: false }),
+			);
+			expect((frames.at(-1)!.body as StudioReceipt).error).toEqual({
+				code: "INTERNAL_ERROR",
+				message: "Rule registration failed",
+				retryable: false,
+				details: { partial: true },
+			});
+			await dispatcher.dispatch(
+				request("resource-error", { kind: "resource.read", sessionId: runtime.sessionId, uri: "local://test.txt" }),
+			);
+			expect((frames.at(-1)!.body as StudioReceipt).error).toEqual({
+				code: "COMMAND_BLOCKED",
+				message: "Retry after reconnect",
+				retryable: true,
+				details: { reason: "connection" },
+			});
+		} finally {
+			getAgent.mockRestore();
+			getJob.mockRestore();
+			commit.mockRestore();
+			execute.mockRestore();
+			dispatcher.dispose();
+		}
 	});
 
 	test("Live control fails start closed without media and keeps stop idempotent", async () => {

@@ -7,7 +7,8 @@ import { afterEach, expect, test } from "bun:test";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { Settings } from "../src/config/settings";
 import { AsyncJobManager } from "../src/async/job-manager";
-import { runHeadlessBashPty, type HeadlessPtyControl, type HeadlessPtyState } from "../src/tools/bash-interactive";
+import { type HeadlessPtyControl, type HeadlessPtyState, setHeadlessPtyRunner } from "../src/tools/bash-interactive";
+import { runHeadlessBashPty } from "../src/studio/services/headless-bash-pty";
 import { canUseHeadlessBashPty, canUseInteractiveBashPty } from "../src/tools/bash-pty-selection";
 import { StudioRemoteExtensionUiContext, type StudioUiGateway } from "../src/studio/remote-extension-ui";
 import { inputStudioJob, inspectStudioJob, readStudioPtyInputWaits } from "../src/studio/services/job-inspect";
@@ -128,8 +129,9 @@ test("BashTool pty runs as an inspectable native job in Studio and accepts user 
 		getSessionSpawns: () => "*",
 		getAgentId: () => "Main",
 		asyncJobManager: manager,
-		settings: Settings.isolated({ "bash.autoBackground.enabled": false }),
+		settings: Settings.isolated({}),
 	};
+	setHeadlessPtyRunner(runHeadlessBashPty);
 	const tool = new BashTool(toolSession);
 	const ui = new StudioRemoteExtensionUiContext({} as StudioUiGateway, "pty-route");
 	const outputReady = Promise.withResolvers<void>();
@@ -141,13 +143,10 @@ test("BashTool pty runs as an inspectable native job in Studio and accepts user 
 			JSON.stringify(process.execPath.replaceAll(String.fromCharCode(92), "/")) +
 			" " +
 			JSON.stringify(script.replaceAll(String.fromCharCode(92), "/"));
-		const result = await tool.execute(
-			"pty-route",
-			{ command, pty: true, async: true, timeout: 15 },
-			undefined,
-			undefined,
-			{ hasUI: true, ui } as unknown as AgentToolContext,
-		);
+		const result = await tool.execute("pty-route", { command, pty: true, timeout: 15 }, undefined, undefined, {
+			hasUI: true,
+			ui,
+		} as unknown as AgentToolContext);
 		const jobId = result.details!.async!.jobId;
 		const job = manager.getJob(jobId)!;
 		await Promise.race([
@@ -169,6 +168,7 @@ test("BashTool pty runs as an inspectable native job in Studio and accepts user 
 		expect(job.resultText).toContain("ROUTE_INPUT=through-tool");
 	} finally {
 		stop();
+		setHeadlessPtyRunner(undefined);
 		releaseShellSessions(sessionId);
 	}
 }, 25000);

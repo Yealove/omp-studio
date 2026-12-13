@@ -13,6 +13,7 @@ import type {
 	EvaluationNativeSnapshot,
 	EvaluationResultPage,
 	EvaluationWorkspaceResultMap,
+	EvaluationSpec,
 	RatchetEvaluationSpec,
 } from "../src/studio/evaluation-workspace-protocol";
 import { EvaluationRatchetRunner } from "../src/studio/services/evaluation-ratchet-runner";
@@ -88,6 +89,31 @@ const makeSession = () => {
 		},
 	} as unknown as AgentSession;
 };
+
+it("evaluation failures keep actionable domain codes and the current locale", async () => {
+	vi.spyOn(EvaluationRatchetRunner, "restore").mockResolvedValue(undefined);
+	const service = new StudioEvaluationWorkspaceService(makeSession());
+	const previous = process.env.OMP_STUDIO_LOCALE;
+	try {
+		for (const [locale, selection, expired] of [
+			["zh", "请至少选择一个模型。", "评测已不再驻留，请使用已保存的报告。"],
+			["en", "Select at least one model", "Evaluation is no longer resident; use its saved report"],
+		]) {
+			process.env.OMP_STUDIO_LOCALE = locale;
+			await expect(
+				service.execute({ kind: "evaluation.runtime.plan", spec: { kind: "instruction", models: [] } }),
+			).rejects.toMatchObject({ name: "SessionControlError", code: "INVALID_ARGUMENT", message: selection });
+			await expect(
+				service.execute({ kind: "evaluation.runtime.read", id: "7d843df1-05ee-4456-8e18-a62e0049304c" }),
+			).rejects.toMatchObject({ name: "SessionControlError", code: "CAPABILITY_UNAVAILABLE", message: expired });
+		}
+	} finally {
+		service.dispose();
+		if (previous === undefined) delete process.env.OMP_STUDIO_LOCALE;
+		else process.env.OMP_STUDIO_LOCALE = previous;
+	}
+});
+
 async function settle(service: StudioEvaluationWorkspaceService, id: string) {
 	for (let i = 0; i < 100; i++) {
 		const result = (await service.execute({ kind: "evaluation.runtime.read", id })) as EvaluationNativeSnapshot;
@@ -218,6 +244,88 @@ it("cancelling instruction work aborts the native request instead of scheduling 
 		expect((await settle(service, id)).state).toBe("cancelled");
 	} finally {
 		service.dispose();
+	}
+});
+
+for (const [spec, requests] of [
+	[{ kind: "wm-bench", models: ["mock/bench"], max: 32, refine: 1 }, 4],
+	[{ kind: "size-bench", models: ["mock/bench"], probes: 6, probeConcurrency: 1 }, 12],
+] satisfies [EvaluationSpec, number][]) {
+	it(`${spec.kind} plans native probes and cancels the active stream and queued probes`, async () => {
+		const started = Promise.withResolvers<AbortSignal>();
+		let requestsStarted = 0;
+		const service = new StudioEvaluationWorkspaceService(makeSession(), {
+			streamSimple: (_model, _context, options) => {
+				requestsStarted++;
+				const signal = options!.signal!;
+				return Object.assign(
+					(async function* () {
+						const cancelled = Promise.withResolvers<void>();
+						signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+						started.resolve(signal);
+						await cancelled.promise;
+						yield { type: "done", message };
+					})(),
+					{ result: async () => message },
+				) as unknown as AssistantMessageEventStream;
+			},
+		});
+		const id = crypto.randomUUID();
+		try {
+			const plan = await service.execute({ kind: "evaluation.runtime.plan", spec });
+			expect(plan).toMatchObject({ requests, resolvedModels: ["mock/bench"] });
+			await service.execute({ kind: "evaluation.runtime.start", id, title: spec.kind, spec });
+			const signal = await started.promise;
+			await service.execute({ kind: "evaluation.runtime.control", id, action: "cancel" });
+			expect(signal.aborted).toBe(true);
+			expect(await settle(service, id)).toMatchObject({ state: "cancelled", completed: 0, failed: 0 });
+			expect(requestsStarted).toBe(1);
+		} finally {
+			service.dispose();
+		}
+	});
+}
+
+it("missing evaluation reports and verified patches have distinct localized errors", async () => {
+	const id = "7d843df1-05ee-4456-8e18-a62e0049304c";
+	const runner = {
+		spec: { kind: "ratchet", flow: "missing-export" },
+		read: async () => ({
+			state: "completed",
+			completed: 0,
+			total: 0,
+			failed: 0,
+			cost: 0,
+			metrics: [],
+			detail: {},
+			rows: [],
+			report: undefined,
+		}),
+		patch: async () => undefined,
+		stop: () => {},
+	} as unknown as EvaluationRatchetRunner;
+	vi.spyOn(EvaluationRatchetRunner, "restore").mockResolvedValue(runner);
+	const service = new StudioEvaluationWorkspaceService(makeSession());
+	const previous = process.env.OMP_STUDIO_LOCALE;
+	try {
+		for (const [locale, report, patch] of [
+			["zh", "没有可用的评估报告。", "没有可用的已验证最佳版本补丁。"],
+			["en", "No evaluation report is available", "No verified best-version patch is available"],
+		]) {
+			process.env.OMP_STUDIO_LOCALE = locale;
+			await expect(service.execute({ kind: "evaluation.runtime.report", id })).rejects.toMatchObject({
+				code: "CAPABILITY_UNAVAILABLE",
+				message: report,
+			});
+			await expect(service.execute({ kind: "evaluation.runtime.patch", id })).rejects.toMatchObject({
+				code: "CAPABILITY_UNAVAILABLE",
+				message: patch,
+			});
+		}
+	} finally {
+		service.dispose();
+		if (previous === undefined) delete process.env.OMP_STUDIO_LOCALE;
+		else process.env.OMP_STUDIO_LOCALE = previous;
 	}
 });
 
@@ -391,7 +499,7 @@ it("judgment polling appends new pages without idle revisions or consuming the n
 	let requests = 0;
 	const pages = vi.spyOn(JudgmentBatch.prototype, "readItems");
 	vi.spyOn(registry, "getAvailable").mockReturnValue([model]);
-	vi.spyOn(ai, "completeSimple").mockImplementation(async (_model, _context, _options) => {
+	vi.spyOn(ai, "completeSimple").mockImplementation(async () => {
 		if (++requests > 51) await remaining.promise;
 		const reply = {
 			...message,

@@ -14,6 +14,8 @@ import {
 import { resolveBenchTargets, type BenchRuntime } from "../../cli/bench-runtime";
 import { initialArray } from "../../if-bench/actions";
 import { runIfBench, type IfBenchModelReport } from "../../if-bench/runner";
+import { runSizeBench } from "../../size-bench/runner";
+import { doublingRungs, runWmBench } from "../../wm-bench/runner";
 import {
 	getJudgmentBatch,
 	runEvalJudgmentBatch,
@@ -29,11 +31,17 @@ import type {
 	EvaluationNativeSnapshot,
 	EvaluationWorkspaceOperation,
 	EvaluationResultRow,
+	EvaluationMetricRow,
+	ModelSizeEvaluationSpec,
+	WorkingMemoryEvaluationSpec,
 } from "../evaluation-workspace-protocol";
+import { calibrationOptions } from "../evaluation-workspace-protocol";
 import { EvaluationRatchetRunner } from "./evaluation-ratchet-runner";
 import { validateBenchmarkAccountSelection } from "../benchmarks-protocol";
 import { cfgModelRoles } from "../../config/model-settings";
 import { cfgTierOpenai, cfgTierAnthropic, cfgTierGoogle } from "../../session/settings";
+import { runtimeText } from "../locale";
+import { SessionControlError } from "./session-control-service";
 
 interface Task {
 	spec: EvaluationSpec;
@@ -53,7 +61,8 @@ interface Task {
 }
 const positive = (value: number | undefined, fallback: number) => {
 	if (value === undefined) return fallback;
-	if (!Number.isSafeInteger(value) || value < 1) throw new Error("Expected a positive integer");
+	if (!Number.isSafeInteger(value) || value < 1)
+		throw new SessionControlError("INVALID_ARGUMENT", runtimeText("请输入正整数。", "Expected a positive integer"));
 	return value;
 };
 export function benchmarkCommand(spec: PerformanceEvaluationSpec): BenchCommandArgs {
@@ -85,7 +94,11 @@ export function benchmarkCommand(spec: PerformanceEvaluationSpec): BenchCommandA
 export function evaluationPlan(spec: EvaluationSpec): EvaluationPlan {
 	if (spec.kind === "benchmark") {
 		if (spec.account !== undefined) validateBenchmarkAccountSelection(spec.account);
-		if (!spec.models.length) throw new Error("Select at least one model");
+		if (!spec.models.length)
+			throw new SessionControlError(
+				"INVALID_ARGUMENT",
+				runtimeText("请至少选择一个模型。", "Select at least one model"),
+			);
 		const plan = resolveBenchPlan(benchmarkCommand(spec));
 		return {
 			spec,
@@ -112,7 +125,11 @@ export function evaluationPlan(spec: EvaluationSpec): EvaluationPlan {
 		};
 	}
 	if (spec.kind === "instruction") {
-		if (!spec.models.length) throw new Error("Select at least one model");
+		if (!spec.models.length)
+			throw new SessionControlError(
+				"INVALID_ARGUMENT",
+				runtimeText("请至少选择一个模型。", "Select at least one model"),
+			);
 		const length = positive(spec.length, 24);
 		initialArray(length);
 		const turns = positive(spec.turns, 24),
@@ -126,14 +143,37 @@ export function evaluationPlan(spec: EvaluationSpec): EvaluationPlan {
 			notes: ["Each model stops at its first failed turn. Native refusal retries may add requests."],
 		};
 	}
+	if (spec.kind === "wm-bench" || spec.kind === "size-bench") {
+		let phase: EvaluationPlan["phases"][number];
+		if (spec.kind === "wm-bench") {
+			const { start, max, refine, maxTokens, par } = calibrationOptions(spec);
+			const requests = doublingRungs(start, max).length + (start < max ? refine : 0);
+			phase = { name: spec.kind, requests, concurrency: par, maxTokens };
+		} else {
+			const { probesPerFamily, probePar } = calibrationOptions(spec);
+			phase = { name: spec.kind, requests: 2 * probesPerFamily, concurrency: probePar };
+		}
+		return {
+			spec,
+			requests: phase.requests * spec.models.length,
+			upperBound: spec.kind === "wm-bench",
+			phases: [phase],
+			notes: [],
+		};
+	}
 	if (spec.kind === "judgment") {
 		if (!spec.attachId) {
-			if (!spec.items.length) throw new Error("Add at least one item");
+			if (!spec.items.length)
+				throw new SessionControlError("INVALID_ARGUMENT", runtimeText("请至少添加一项。", "Add at least one item"));
 			parseQuestions(spec.questions);
 			const keys = new Set<string>();
 			for (const item of spec.items) {
 				parseState(item.state);
-				if (keys.has(String(item.key))) throw new Error("Item keys must be unique");
+				if (keys.has(String(item.key)))
+					throw new SessionControlError(
+						"INVALID_ARGUMENT",
+						runtimeText("项目键不能重复。", "Item keys must be unique"),
+					);
 				keys.add(String(item.key));
 			}
 		}
@@ -152,12 +192,24 @@ export function evaluationPlan(spec: EvaluationSpec): EvaluationPlan {
 		};
 	}
 	if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(spec.flow))
-		throw new Error("Use a lowercase flow name with letters, digits, hyphens or underscores");
+		throw new SessionControlError(
+			"INVALID_ARGUMENT",
+			runtimeText(
+				"流程名称只能使用小写字母、数字、连字符或下划线。",
+				"Use a lowercase flow name with letters, digits, hyphens or underscores",
+			),
+		);
 	if (
 		!spec.assist &&
 		(!spec.command || !spec.metric || !spec.cases.length || !spec.harness.length || !spec.change.length)
 	)
-		throw new Error("Choose inputs, runner, change paths and a target metric");
+		throw new SessionControlError(
+			"INVALID_ARGUMENT",
+			runtimeText(
+				"请选择输入、运行器、改动路径与目标指标。",
+				"Choose inputs, runner, change paths and a target metric",
+			),
+		);
 	return {
 		spec,
 		requests: null,
@@ -214,7 +266,7 @@ export class StudioEvaluationWorkspaceService {
 					cachePrefixContent: await readBoundedUtf8File(op.spec.cachePrefixFile, op.spec.cachePrefixBytes ?? 8192),
 				};
 			}
-			if (op.spec.kind === "benchmark" || op.spec.kind === "instruction") {
+			if ("models" in op.spec) {
 				const targets = await resolveBenchTargets(
 					op.spec.models,
 					this.session.modelRegistry,
@@ -236,7 +288,11 @@ export class StudioEvaluationWorkspaceService {
 			}
 			return plan;
 		}
-		if (!/^[a-f0-9-]{36}$/.test(op.id)) throw new Error("Invalid evaluation identity");
+		if (!/^[a-f0-9-]{36}$/.test(op.id))
+			throw new SessionControlError(
+				"INVALID_ARGUMENT",
+				runtimeText("评测标识无效。", "Invalid evaluation identity"),
+			);
 		if (op.kind === "evaluation.runtime.start") {
 			if (this.#tasks.has(op.id)) return this.#tasks.get(op.id)!.view;
 			evaluationPlan(op.spec);
@@ -264,7 +320,14 @@ export class StudioEvaluationWorkspaceService {
 		let task = this.#tasks.get(op.id);
 		if (!task) {
 			const runner = await EvaluationRatchetRunner.restore(this.session, op.id);
-			if (!runner) throw new Error("Evaluation is no longer resident; use its saved report");
+			if (!runner)
+				throw new SessionControlError(
+					"CAPABILITY_UNAVAILABLE",
+					runtimeText(
+						"评测已不再驻留，请使用已保存的报告。",
+						"Evaluation is no longer resident; use its saved report",
+					),
+				);
 			task = {
 				spec: runner.spec,
 				title: runner.spec.flow,
@@ -320,7 +383,13 @@ export class StudioEvaluationWorkspaceService {
 				}
 				text = task.reportJson?.text;
 			}
-			if (text === undefined) throw new Error("No verified best-version patch is available");
+			if (text === undefined)
+				throw new SessionControlError(
+					"CAPABILITY_UNAVAILABLE",
+					op.kind === "evaluation.runtime.patch"
+						? runtimeText("没有可用的已验证最佳版本补丁。", "No verified best-version patch is available")
+						: runtimeText("没有可用的评估报告。", "No evaluation report is available"),
+				);
 			const offset = Math.min(requestedOffset, text.length);
 			const chunk = text.slice(offset, offset + 48000);
 			const nextOffset = offset + chunk.length;
@@ -339,11 +408,19 @@ export class StudioEvaluationWorkspaceService {
 		} else if (task.ratchet) {
 			task.abort = new AbortController();
 			if (op.action === "configure") {
-				if (!op.spec) throw new Error("Configuration required");
+				if (!op.spec)
+					throw new SessionControlError(
+						"INVALID_ARGUMENT",
+						runtimeText("需要提供配置。", "Configuration required"),
+					);
 				await task.ratchet.configure(op.spec);
 				task.spec = op.spec;
 			} else if (op.action === "approve") {
-				if (!op.stage) throw new Error("Choose an approval stage");
+				if (!op.stage)
+					throw new SessionControlError(
+						"INVALID_ARGUMENT",
+						runtimeText("请选择审批阶段。", "Choose an approval stage"),
+					);
 				// Return immediately: the native InteractionPort owns the pending review.
 				task.done = task.ratchet
 					.approve(op.stage)
@@ -357,7 +434,14 @@ export class StudioEvaluationWorkspaceService {
 					.catch(error => this.#error(op.id, task!, error));
 			}
 			await this.#refreshRatchet(op.id, task);
-		} else throw new Error("This action requires a Ratchet flow; retry creates a new reviewed evaluation");
+		} else
+			throw new SessionControlError(
+				"COMMAND_BLOCKED",
+				runtimeText(
+					"此操作需要 Ratchet 流程；重试会创建新的待审核评测。",
+					"This action requires a Ratchet flow; retry creates a new reviewed evaluation",
+				),
+			);
 		return task.view;
 	}
 	#error(id: string, task: Task, error: unknown): void {
@@ -369,7 +453,9 @@ export class StudioEvaluationWorkspaceService {
 	async #run(id: string, task: Task): Promise<void> {
 		try {
 			if (task.spec.kind === "benchmark") await this.#benchmark(id, task, task.spec);
-			else if (task.spec.kind === "instruction") {
+			else if (task.spec.kind === "wm-bench" || task.spec.kind === "size-bench") {
+				await this.#calibration(id, task, task.spec);
+			} else if (task.spec.kind === "instruction") {
 				const spec = task.spec,
 					runtime = this.#runtime();
 				const targets = await resolveBenchTargets(spec.models, runtime.modelRegistry, runtime.settings, () => {});
@@ -437,7 +523,11 @@ export class StudioEvaluationWorkspaceService {
 			} else if (task.spec.kind === "judgment") {
 				const spec = task.spec,
 					source = this.session.studioToolSession;
-				if (!source) throw new Error("Judge Runtime is not initialized");
+				if (!source)
+					throw new SessionControlError(
+						"CAPABILITY_UNAVAILABLE",
+						runtimeText("Judge 运行时尚未初始化。", "Judge Runtime is not initialized"),
+					);
 				const native: ToolSession = spec.judgeModel
 					? { ...source, settings: source.settings.overlay({ "modelRoles.judge": spec.judgeModel }) }
 					: source;
@@ -456,7 +546,14 @@ export class StudioEvaluationWorkspaceService {
 							},
 							{ session: native },
 						)) as JudgmentBatchStatus);
-				if (!batch) throw new Error("The native batch does not belong to this evaluation session");
+				if (!batch)
+					throw new SessionControlError(
+						"COMMAND_BLOCKED",
+						runtimeText(
+							"原生批次不属于此评测会话。",
+							"The native batch does not belong to this evaluation session",
+						),
+					);
 				task.batchId = batch.id;
 				if (task.abort.signal.aborted) getJudgmentBatch(batch.id, native)?.cancel();
 				const finished = Promise.withResolvers<void>();
@@ -476,7 +573,11 @@ export class StudioEvaluationWorkspaceService {
 				const refresh = () => {
 					try {
 						const current = getJudgmentBatch(batch.id, native);
-						if (!current) throw new Error("Native batch was closed");
+						if (!current)
+							throw new SessionControlError(
+								"CAPABILITY_UNAVAILABLE",
+								runtimeText("原生批次已关闭。", "Native batch was closed"),
+							);
 						const status = current.status();
 						// The clock alone is not new evaluation data. Costs/errors/terminal state still publish.
 						const { elapsedS: _elapsedS, ...progress } = status;
@@ -589,6 +690,146 @@ export class StudioEvaluationWorkspaceService {
 		} catch (error) {
 			this.#error(id, task, error);
 		}
+	}
+	async #calibration(
+		id: string,
+		task: Task,
+		spec: WorkingMemoryEvaluationSpec | ModelSizeEvaluationSpec,
+	): Promise<void> {
+		const runtime = this.#runtime();
+		const targets = await resolveBenchTargets(spec.models, runtime.modelRegistry, runtime.settings, () => {});
+		const requestsPerModel = evaluationPlan(spec).phases[0]!.requests;
+		task.view.total = targets.length * requestsPerModel;
+		const signal = task.abort.signal;
+		signal.throwIfAborted();
+		const common = {
+			targets,
+			runtime,
+			signal,
+			stream: this.dependencies.streamSimple ?? streamSimple,
+			now: this.dependencies.now ?? (() => performance.now()),
+			randomSessionId: () => Bun.randomUUIDv7(),
+		};
+		const recordProbe = (row: EvaluationResultRow, failed: boolean) => {
+			task.rows.push(row);
+			task.view.completed++;
+			if (failed) task.view.failed++;
+			this.#changed(id, task);
+		};
+		const recordModel = (row: EvaluationMetricRow, cost: number) => {
+			task.view.metrics.push(row);
+			task.view.cost = (task.view.cost ?? 0) + cost;
+			this.#changed(id, task);
+		};
+		if (spec.kind === "wm-bench") {
+			task.report = await runWmBench({
+				...common,
+				...calibrationOptions(spec),
+				observer: {
+					probeFinished: (label, attempt) =>
+						recordProbe(
+							{
+								key: `${label}:${attempt.size}`,
+								model: label,
+								phase: attempt.phase,
+								data: attempt,
+							},
+							attempt.result.status === "provider",
+						),
+					modelFinished: report => {
+						if (report.attempts.length === 0) return;
+						const failed = report.attempts.filter(attempt => attempt.result.status === "provider").length;
+						// The native runner reports a missing credential without starting a request.
+						if (!task.rows.some(row => row.model === report.label)) {
+							const attempt = report.attempts[0]!;
+							recordProbe(
+								{
+									key: `${report.label}:${attempt.size}`,
+									model: report.label,
+									phase: attempt.phase,
+									data: attempt,
+								},
+								true,
+							);
+						}
+						recordModel(
+							{
+								id: report.selector,
+								label: report.label,
+								state: signal.aborted ? "cancelled" : failed ? "failed" : "completed",
+								completed: report.attempts.length,
+								total: requestsPerModel,
+								failed,
+								metrics: {
+									span: report.estimate.span,
+									lowerBound: report.estimate.lowerBound,
+									upperBound: report.estimate.upperBound,
+									cost: report.cost,
+								},
+								detail: { estimate: report.estimate },
+							},
+							report.cost,
+						);
+					},
+				},
+			});
+			return;
+		}
+		const progress = new Map<string, number>();
+		task.report = await runSizeBench({
+			...common,
+			...calibrationOptions(spec),
+			observer: {
+				probeFinished: (label, family, status) => {
+					const index = (progress.get(label) ?? 0) + 1;
+					progress.set(label, index);
+					recordProbe(
+						{ key: `${label}:${index}`, model: label, phase: family, data: { index, status } },
+						status === "error",
+					);
+				},
+				modelFinished: report => {
+					if (report.preflightError) {
+						recordProbe(
+							{
+								key: `${report.label}:preflight`,
+								model: report.label,
+								data: { status: "error", error: report.preflightError },
+							},
+							true,
+						);
+					}
+					const completed = progress.get(report.label) ?? Number(!!report.preflightError);
+					if (!completed) return;
+					const { estimate } = report;
+					recordModel(
+						{
+							id: report.selector,
+							label: report.label,
+							state: signal.aborted ? "cancelled" : report.providerErrors ? "partial" : "completed",
+							completed,
+							total: requestsPerModel,
+							failed: report.providerErrors,
+							metrics: {
+								totalB: signal.aborted ? null : estimate.totalB,
+								pi90LowB: signal.aborted ? null : estimate.pi90LowB,
+								pi90HighB: signal.aborted ? null : estimate.pi90HighB,
+								factAccuracy: report.factAnswered ? report.factAccuracy : null,
+								verbatimAccuracy: report.verbatimAnswered ? report.verbatimAccuracy : null,
+								cost: report.cost,
+							},
+							detail: {
+								factAnswered: report.factAnswered,
+								verbatimAnswered: report.verbatimAnswered,
+								...(!signal.aborted && { estimate }),
+								...(report.preflightError && { error: report.preflightError }),
+							},
+						},
+						report.cost,
+					);
+				},
+			},
+		});
 	}
 	async #benchmark(id: string, task: Task, spec: PerformanceEvaluationSpec): Promise<void> {
 		const project = (rows: readonly BenchTableRow[]) => {

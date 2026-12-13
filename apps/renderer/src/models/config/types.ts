@@ -18,6 +18,8 @@ export type Draft = {
   website: string;
   note: string;
   api: string;
+  type: string;
+  icon: string;
   endpointUrl: string;
   local: boolean;
   enabled: boolean;
@@ -56,6 +58,16 @@ export type SharedModelForm = {
   extendedCacheTtlBeta: "" | "true" | "false";
   statefulResponses: "" | "true" | "false";
   preferWebsockets: "" | "true" | "false";
+  supportsNoneToolChoice: "" | "true" | "false";
+  supportsPromptCacheBreakpoints: "" | "true" | "false";
+  neutralizeDeepseekSpecialTokens: "" | "true" | "false";
+  thinkingFormat: string;
+  promptCacheSessionHeader: string;
+  sessionHeader: string;
+  extraBodyText: string;
+  hadExtraBody: boolean;
+  voice: string;
+  speechFormats: string[];
   name: string;
   costIn: string;
   costOut: string;

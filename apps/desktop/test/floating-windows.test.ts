@@ -1,3 +1,4 @@
+import { floatWindowChromeOptions, TRAFFIC_LIGHT_POSITION } from "../src/platform/window-chrome.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
@@ -58,11 +59,23 @@ test("independent windows remain interactive while the main window is hidden; to
   assert.equal(creation.overrideBrowserWindowOptions?.width, 800); assert.equal(creation.overrideBrowserWindowOptions?.x, 120);
   control("ready"); parent.hide();
   assert.equal(child.isVisible(), true); assert.equal(parent.webContents.throttled, false);
-  control("topmost", { topmost: true }); assert.equal(child.topmost, true);
+  control("topmost", { topmost: true }); assert.equal(child.topmost, !("frame" in floatWindowChromeOptions(process.platform, "light")));
   control("topmost", { topmost: false }); assert.equal(child.topmost, false); assert.equal(child.destroyed, false);
   control("minimize"); assert.equal(child.minimized, true); assert.equal(parent.webContents.throttled, true);
   control("focus"); assert.equal(child.minimized, false); assert.equal(child.focused, true);
   control("showMain"); assert.equal(parent.shown, true);
+  manager.dispose();
+});
+
+test("a crashed opener releases pinned windows without showing a hidden Linux workbench", () => {
+  const { parent, child, manager, control } = setup(true);
+  control("ready"); parent.hide();
+  const events = parent.webContents.events.length;
+  parent.webContents.emit("render-process-gone");
+  assert.equal(child.isDestroyed(), true);
+  assert.equal(manager.hasWindows(), false);
+  assert.equal(parent.shown, false);
+  assert.equal(parent.webContents.events.length, events);
   manager.dispose();
 });
 test("native close first requests panel handback; only acknowledgement destroys the window", () => {
@@ -118,4 +131,65 @@ test("display removal keeps native windows that still overlap a connected displa
   manager.rehomeOffscreen();
   assert.equal(parent.webContents.events.some(event => event.kind === "rehome"), false);
   manager.dispose();
+});
+test("onThrottleChange delegates throttling coordination without overwriting parent throttling directly", () => {
+  const parent = new Window();
+  parent.webContents.throttled = false; // e.g., held unthrottled by active background attention
+  const handlers = new Map<string, (event: { sender: Contents }, input: unknown) => unknown>();
+  const ipc = { handle: (key: string, handler: (event: { sender: Contents }, input: unknown) => unknown) => handlers.set(key, handler), removeHandler: (key: string) => handlers.delete(key) };
+  const throttleSignals: boolean[] = [];
+  const manager = registerFloatingWindows({
+    parent: parent as unknown as BrowserWindow,
+    ipcMain: ipc as unknown as IpcMain,
+    allowedOrigin: "http://localhost:5173",
+    preloadPath: "preload.js",
+    areas: () => [{ x: 0, y: 0, width: 1920, height: 1040 }],
+    isQuitting: () => false,
+    openExternal: () => {},
+    onThrottleChange: (hasVisible) => { throttleSignals.push(hasVisible); },
+  });
+  const call = (channel: string, input: unknown) => handlers.get(channel)!({ sender: parent.webContents }, input);
+  const ticket = call(CHANNELS.prepare, { id: "real:group", title: "Terminal", topmost: false, minimized: false, maximized: false }) as FloatWindowTicket;
+  parent.webContents.handler({ url: ticket.url, frameName: ticket.key });
+  const child = new Window();
+  child.webContents.url = ticket.url;
+  parent.webContents.emit("did-create-window", child, { frameName: ticket.key });
+  call(CHANNELS.control, { key: ticket.key, action: "ready" });
+  call(CHANNELS.control, { key: ticket.key, action: "close" });
+  assert.equal(throttleSignals.includes(true), true);
+  assert.equal(throttleSignals.at(-1), false);
+  // Direct setBackgroundThrottling was NOT clobbered to true by floating-windows.
+  assert.equal(parent.webContents.throttled, false);
+  manager.dispose();
+});
+
+test("continuous bounds changes publish the final rectangle once", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { parent, child, manager, control } = setup();
+  control("ready");
+  const events = parent.webContents.events;
+  const before = events.length;
+  for (let x = 200; x < 210; x++) {
+    child.normalBounds = { ...child.normalBounds, x };
+    child.emit("move");
+    t.mock.timers.tick(100);
+  }
+  assert.equal(events.length, before);
+  t.mock.timers.tick(150);
+  assert.equal(events.length, before + 1);
+  const last = events.at(-1);
+  assert.ok(last?.kind === "state");
+  assert.deepEqual(last.rect, child.normalBounds);
+  child.emit("resize");
+  t.mock.timers.tick(250);
+  assert.equal(events.length, before + 1);
+  manager.dispose();
+});
+
+test("floating chrome follows the host session and keeps the macOS traffic lights", () => {
+  const win = floatWindowChromeOptions("win32", "dark");
+  assert.ok("titleBarOverlay" in win && win.titleBarStyle === "hidden");
+  assert.deepEqual(floatWindowChromeOptions("darwin", "light"), { titleBarStyle: "hiddenInset", trafficLightPosition: TRAFFIC_LIGHT_POSITION });
+  assert.deepEqual(floatWindowChromeOptions("linux", "light", { WAYLAND_DISPLAY: "wayland-0" }), { frame: false });
+  assert.ok("titleBarOverlay" in floatWindowChromeOptions("linux", "light", { XDG_SESSION_TYPE: "x11" }));
 });

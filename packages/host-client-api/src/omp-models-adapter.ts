@@ -1,7 +1,10 @@
-import { createModelCatalogService, createModelOriginStore } from "./model-adaptation.js";
-import { hostText } from "./locale.js";
-import { modelParameterValues, parseModelThinkingConfig, providerModelYamlNode, providerOverrideYamlNode } from "@omp-studio/client-contract";
-import type { ModelParameterValues, ModelParameterSources } from "@omp-studio/client-contract";
+import { MODEL_COMPAT_BOOLEAN_KEYS, MODEL_COMPAT_TEXT_KEYS, modelRequestOptions, type ModelRequestOptions } from "@omp-studio/client-contract";
+import { BUILTIN_MODEL_CATALOG } from "./model-catalog.generated.js";
+import { createModelCatalogService, createModelOriginStore, type CatalogSourceDescriptor } from "./model-adaptation.js";
+import { isOpenRouterPlaceholderMaxTokens, parseOpenRouterPricing, parseOpenRouterReasoning } from "./model-catalog-sources.js";
+import { hostText, isHostLocaleZh } from "./locale.js";
+import { modelParameterValues, modelThinkingYamlNode, parseModelThinkingConfig, providerIconYamlMap, providerUpsertYamlNode } from "@omp-studio/client-contract";
+import type { ModelCatalogDocument, ModelParameterValues, ModelParameterSources } from "@omp-studio/client-contract";
 import { migrateModelRoleConfig } from "./model-role-migration.js";
 import { readWebRouting, writeWebRouting } from "./web-routing.js";
 /**
@@ -14,7 +17,7 @@ import { readWebRouting, writeWebRouting } from "./web-routing.js";
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
@@ -25,13 +28,13 @@ import type {
   ModelApiKind,
   ModelAuthType,
   ModelCatalogEntry,
+  ModelCatalogRefreshResult,
   ModelExecutionMetadata,
   ModelConfigReadModel,
   ModelCostMeta,
   ModelDiscoveryModel,
   ModelDiscoveryResult,
   ModelFallbackRevertPolicy,
-  ModelOverridePatch,
   ModelPresetGroup,
   ModelProviderProbeInput,
   ModelProviderRecord,
@@ -50,14 +53,25 @@ import type {
 } from "@omp-studio/client-contract";
 import { BUILTIN_MODEL_ROLES, parseModelKind, isModelEnvConfigName, isModelEnvReference, parseCacheThinkingEfforts, parseModelThinkingEfforts, parseModelPricing } from "@omp-studio/client-contract";
 
-import { parse as parseYaml, stringify as stringifyYaml, parseDocument } from "yaml";
-import { parseModelsYml, redactModelsYmlText, restoreRedactedApiKeys, serializeModelsYml, type YamlValue } from "./models-yml.js";
+import { parse as parseYaml, parseDocument } from "yaml";
+import { parseModelsYml, parseModelConfig, restoreRedactedApiKeys, serializeModelsYml, type YamlValue } from "./models-yml.js";
 import { getAgentDir, getProjectConfigDir } from "./omp-discovery/paths.js";
 import type { HostModelsService } from "./services.js";
 import type { ModelAvailablePage } from "@omp-studio/studio-protocol";
+import { deleteYamlRecordEntry, patchYamlRoot, replaceYamlRecordStrings, upsertYamlRecordEntry, upsertYamlScalar, upsertYamlStringList } from "./model-config-yaml.js";
+import { readProviderIconPreview } from "./provider-icon-preview.js";
 import { toClientError } from "./services.js";
 
+export { deleteYamlRecordEntry, replaceYamlRecordStrings, upsertNestedRecordList, upsertYamlRecordEntry, upsertYamlScalar, upsertYamlStringList } from "./model-config-yaml.js";
+
 const execFileAsync = promisify(execFile);
+
+const catalogProviders = new Map(BUILTIN_MODEL_CATALOG.nativeProviders?.map(provider => [provider.id, provider]));
+
+function providerDeprecation(id: string): ModelProviderRecord["deprecation"] {
+  const sunsetDate = catalogProviders.get(id)?.disabledFrom;
+  return sunsetDate ? { sunsetDate, status: Date.now() >= Date.parse(sunsetDate) ? "sunset" : "sunsetting" } : undefined;
+}
 
 const ROLE_DESC_EN: Readonly<Record<string, string>> = {
   default: "Default primary model",
@@ -102,7 +116,7 @@ const WEB_SEARCH_PROVIDER_CATALOG: ReadonlyArray<{
 }> = [
   { id: "parallel", name: "Parallel", description: "Keyless search with optional PARALLEL_API_KEY authentication", credentialFree: true },
   { id: "perplexity", name: "Perplexity", description: "Uses auth when configured; explicit selection falls back to anonymous search", credentialFree: false },
-  { id: "gemini", name: "Gemini", description: "Google Search grounding via Gemini (uses google-gemini-cli or google-antigravity OAuth)", credentialFree: false },
+  { id: "gemini", name: "Gemini", description: "Google Search grounding via Gemini", credentialFree: false },
   { id: "anthropic", name: "Anthropic", description: "Claude's native web_search tool (uses Anthropic OAuth or ANTHROPIC_API_KEY)", credentialFree: false },
   { id: "codex", name: "OpenAI", description: "OpenAI's native web_search (uses ChatGPT OAuth via /login openai-codex)", credentialFree: false },
   { id: "xai", name: "xAI", description: "Grok web search via xAI Responses API (uses SuperGrok/X Premium+ OAuth via /login xai-oauth, or XAI_API_KEY)", credentialFree: false },
@@ -158,7 +172,7 @@ const WEB_SEARCH_ENV_CREDENTIALS: Readonly<Record<string, readonly string[]>> = 
 /** agent.db auth ids that satisfy a search provider's credential (OAuth/登录). */
 const WEB_SEARCH_AUTH_IDS: Readonly<Record<string, readonly string[]>> = {
   anthropic: ["anthropic"],
-  gemini: ["google-gemini-cli", "google-antigravity", "google"],
+  gemini: ["google-ai-ultra", "google-gemini-cli", "google-antigravity", "google"],
   codex: ["openai-codex"],
   xai: ["xai-oauth", "xai"],
   zai: ["zai"],
@@ -217,10 +231,22 @@ function hasWebSearchCredential(
   return authIds.some((id) => authenticated.has(id));
 }
 
+const presetIndexes = new Map<boolean, Map<string, ModelPresetGroup["items"][number]>>();
+function presetById(id: string) {
+  const zh = isHostLocaleZh();
+  let index = presetIndexes.get(zh);
+  if (!index) {
+    index = new Map(presetGroups().flatMap(group => group.items).map(item => [item.id, item]));
+    presetIndexes.set(zh, index);
+  }
+  return index.get(id);
+}
+
 const presetGroups = (): ReadonlyArray<ModelPresetGroup> => [
   {
     group: hostText("官方 / 主流", "Official / Popular"),
     items: [
+      { id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)", desc: hostText("使用此设备上的 Google AI Ultra 订阅", "Use your Google AI Ultra subscription on this device"), api: "google-interactions", auth: ["oauth"], oauth: true, configurationMode: "managed" },
       { id: "mistral", name: "Mistral", desc: hostText("Mistral Vibe 浏览器登录或 API Key", "Mistral Vibe browser login or API key"), api: "openai-completions", auth: ["oauth", "api-key"], oauth: true, endpoint: "https://api.mistral.ai/v1" },
       { id: "devin", name: "Devin", desc: hostText("导入 Devin CLI 凭据或使用 Windsurf 企业账号", "Import Devin CLI credentials or use Windsurf enterprise account"), api: "devin", auth: ["oauth", "api-key"], oauth: true },
       { id: "muse-code", name: "Muse Code", desc: hostText("Muse Spark 订阅、账号模型发现与额度", "Muse Spark subscription, account model discovery, and quota"), api: "openai-responses", auth: ["oauth"], oauth: true },
@@ -282,6 +308,10 @@ export interface OmpModelsAdapterOptions {
   /** Agent config directory; defaults to `~/.omp/agent` (test injection). */
   readonly agentDir?: string;
   readonly catalogCachePath?: string;
+  readonly catalogSources?: readonly CatalogSourceDescriptor[];
+  readonly catalogTimeoutMs?: number;
+  readonly catalogBuiltin?: ModelCatalogDocument;
+  readonly now?: () => Date;
   /** Active workspace cwd for project-scoped role writes. */
   readonly getCwd?: () => string | undefined;
   /** Auth sqlite path; defaults to `{agentDir}/agent.db`. */
@@ -474,9 +504,8 @@ function probeReasoning(row: Record<string, unknown>): boolean | undefined {
   const capabilities = probeRecord(row.capabilities);
   if (typeof capabilities?.reasoning === "boolean" && row.reasoning === undefined && metadata?.reasoning === undefined) return capabilities.reasoning;
   if (typeof (metadata?.reasoning ?? row.reasoning) === "boolean") return (metadata?.reasoning ?? row.reasoning) as boolean;
-  if (Array.isArray(row.supported_parameters)) {
-    return row.supported_parameters.some((item) => typeof item === "string" && item.toLowerCase().includes("reasoning"));
-  }
+  const openRouterReasoning = parseOpenRouterReasoning(row);
+  if (openRouterReasoning.reasoning !== undefined) return openRouterReasoning.reasoning;
   if (Array.isArray(row.capabilities)) {
     return row.capabilities.some(
       (item) => typeof item === "string" && (item.toLowerCase() === "thinking" || item.toLowerCase() === "reasoning"),
@@ -500,17 +529,30 @@ function probeModelMeta(row: Record<string, unknown>): Omit<ModelDiscoveryModel,
     probePositiveInt(row.max_context_length) ??
     probePositiveInt(row.inputTokenLimit) ??
     probePositiveInt(topProvider?.context_length);
-  const maxTokens =
+  const rawMaxTokens =
     probePositiveInt(row.maxTokens) ??
     probePositiveInt(topProvider?.max_completion_tokens) ??
     probePositiveInt(row.max_output_tokens) ??
     probePositiveInt(row.outputTokenLimit) ??
     probePositiveInt(row.max_tokens);
+  const maxTokens = rawMaxTokens !== undefined && !(topProvider?.max_completion_tokens !== undefined && isOpenRouterPlaceholderMaxTokens(rawMaxTokens, contextWindow))
+    ? rawMaxTokens
+    : undefined;
+  const openRouterReasoning = parseOpenRouterReasoning(row, typeof row.api === "string" ? row.api : "openrouter");
   const reasoning = probeReasoning(row);
   const levels = Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels.map(value => typeof value === "string" ? value.toLowerCase() : typeof probeRecord(value)?.effort === "string" ? String(probeRecord(value)?.effort).toLowerCase() : "").filter(value => ["minimal", "low", "medium", "high", "xhigh", "max"].includes(value)) : [];
   const defaultLevel = typeof row.default_reasoning_level === "string" ? row.default_reasoning_level.toLowerCase() : undefined;
-  const thinkingConfig = reasoning === false ? undefined : parseModelThinkingConfig(row.thinking) ?? parseModelThinkingConfig({ mode: "effort", efforts: levels, defaultLevel, effortMap: row.reasoning_effort_map, ...(typeof row.reasoning_required === "boolean" ? { requiresEffort: row.reasoning_required } : {}) });
+  const thinkingConfig = reasoning === false
+    ? undefined
+    : parseModelThinkingConfig(row.thinking)
+      ?? openRouterReasoning.thinkingConfig
+      ?? parseModelThinkingConfig({ mode: "effort", efforts: levels, defaultLevel, effortMap: row.reasoning_effort_map, ...(typeof row.reasoning_required === "boolean" ? { requiresEffort: row.reasoning_required } : {}) });
   const image = probeImageInput(row) ?? (typeof probeRecord(row.capabilities)?.vision === "boolean" ? probeRecord(row.capabilities)!.vision as boolean : undefined);
+  const supportedParams = Array.isArray(row.supported_parameters)
+    ? row.supported_parameters.filter((item): item is string => typeof item === "string").map(item => item.toLowerCase())
+    : undefined;
+  const tools = supportedParams ? supportedParams.includes("tools") : undefined;
+  const cost = parseOpenRouterPricing(row.pricing);
   const nativeInfo = probeRecord(row.model_info);
   const judge = row.type === "decision" || row.mode === "decisions" || nativeInfo?.mode === "decisions";
   return {
@@ -522,6 +564,8 @@ function probeModelMeta(row: Record<string, unknown>): Omit<ModelDiscoveryModel,
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(image === undefined ? {} : { image }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(cost ? { cost } : {}),
   };
 }
 
@@ -631,7 +675,7 @@ function webSearchProviderRecord(
   return {
     id: provider.id,
     name: provider.name,
-    description: provider.description,
+    description: provider.id === "gemini" ? hostText("通过 Google AI Ultra、Gemini API Key 或 Gemini OAuth 使用 Google 搜索接地。", "Ground searches with Google AI Ultra, a Gemini API key, or Gemini OAuth.") : provider.description,
     credentialFree: provider.credentialFree,
     ...(provider.siteRoute ? { siteRoute: provider.siteRoute } : {}),
     hasCredential: hasWebSearchCredential(provider.id, authenticated),
@@ -800,6 +844,7 @@ function cacheCost(value: unknown): ModelCostMeta | undefined {
 export function executionMetadata(value: unknown): ModelExecutionMetadata {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const model = value as Record<string, unknown>;
+  const score = model.intelligenceScore ?? model.int;
   const tiers = Array.isArray(model.serviceTiers) ? model.serviceTiers.filter((value): value is string => typeof value === "string" && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f]/u.test(value)).slice(0,32) : undefined;
   const cache = (value: unknown): { short?: number; long?: number } | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -810,7 +855,9 @@ export function executionMetadata(value: unknown): ModelExecutionMetadata {
   const promptCache = cache(model.promptCache), promptCacheConfig = cache(model.promptCacheConfig);
   const source = { ...model, ...(asRecord(model.compat) ?? {}), ...(asRecord(model.compatibility) ?? {}) };
   const compatibility = { ...(typeof source.supportsMessageThreads === "boolean" ? { supportsMessageThreads: source.supportsMessageThreads } : {}), ...(typeof source.toolNamePrefix === "string" ? { toolNamePrefix: source.toolNamePrefix } : {}), ...(typeof source.statefulResponses === "boolean" ? { statefulResponses: source.statefulResponses } : {}), ...(typeof source.preferWebsockets === "boolean" ? { preferWebsockets: source.preferWebsockets } : {}), ...(typeof source.useResponsesLite === "boolean" ? { useResponsesLite: source.useResponsesLite } : {}), ...(source.toolMode === "code_mode_only" ? { toolMode: "code_mode_only" as const } : {}) };
-  return { ...(tiers === undefined ? {} : { serviceTiers: tiers }), ...(promptCache === undefined ? {} : { promptCache }), ...(promptCacheConfig === undefined ? {} : { promptCacheConfig }), ...(Object.keys(compatibility).length ? { compatibility } : {}) };
+  return { ...(typeof score === "number" && Number.isFinite(score) ? { intelligenceScore: score } : {}),
+    ...(typeof model.extraBodySupported === "boolean" ? { extraBodySupported: model.extraBodySupported } : model.api === "openai-images" ? { extraBodySupported: true } : {}),
+    ...(tiers === undefined ? {} : { serviceTiers: tiers }), ...(promptCache === undefined ? {} : { promptCache }), ...(promptCacheConfig === undefined ? {} : { promptCacheConfig }), ...(Object.keys(compatibility).length ? { compatibility } : {}) };
 }
 
 /** Project imported catalog metadata for display only. This helper does not establish availability. */
@@ -834,6 +881,8 @@ export function availableFromCacheModel(
   const maxContextWindow = cacheNumber(model.maxContextWindow);
   return {
     ...executionMetadata(model),
+    pricingStatus: model.pricingStatus === "free" || model.pricingStatus === "included" || model.pricingStatus === "variable" || model.pricingStatus === "unknown" || model.pricingStatus === "fixed" || model.pricingStatus === "known"
+      ? model.pricingStatus : cost && Object.values(cost).some(rate => rate > 0) ? "known" : "unknown",
     provider: providerOf,
     id,
     selector: typeof model.selector === "string" && model.selector.length > 0 ? model.selector : `${providerOf}/${id}`,
@@ -868,6 +917,7 @@ export function catalogEntryFromAvailable(model: AvailableModelRecord): ModelCat
 export function availableFromCatalogEntry(providerId: string, model: ModelCatalogEntry): AvailableModelRecord {
   return {
     ...executionMetadata(model),
+    ...(model.pricingStatus ? { pricingStatus: model.pricingStatus } : {}),
     provider: providerId,
     id: model.id,
     selector: model.selector,
@@ -904,7 +954,33 @@ function costOf(value: YamlValue | undefined): ModelCostMeta | undefined {
   };
 }
 
-function extrasFromYaml(entry: Record<string, YamlValue>): {
+/** Limit both traversal and encoded size before sending user-defined provider JSON over the Bridge. */
+function boundedExtraBody(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  let nodesLeft = 4096;
+  let charactersLeft = 65536;
+  function visit(node: unknown, depth: number): boolean {
+    if (--nodesLeft < 0 || depth > 12) return false;
+    if (node === null || typeof node === "boolean") return true;
+    if (typeof node === "string") return (charactersLeft -= node.length) >= 0;
+    if (typeof node === "number") return Number.isFinite(node);
+    if (Array.isArray(node)) return node.length <= nodesLeft && node.every(child => visit(child, depth + 1));
+    if (!node || typeof node !== "object" || (Object.getPrototypeOf(node) !== null && Object.getPrototypeOf(node) !== Object.prototype)) return false;
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (key === "__proto__" || key === "constructor" || key === "prototype" || (charactersLeft -= key.length) < 0) return false;
+      if (!visit((node as Record<string, unknown>)[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return visit(value, 0) && Buffer.byteLength(JSON.stringify(value)) <= 65536;
+}
+
+function imageFallback(value: unknown): value is number | "off" {
+  return value === "off" || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
+}
+
+function extrasFromYaml(entry: Record<string, YamlValue>): ModelRequestOptions & {
   bedrockMessagesApi?: boolean;
   requiresThinkingPresence?: boolean;
   extendedCacheTtlBeta?: boolean;
@@ -928,13 +1004,18 @@ function extrasFromYaml(entry: Record<string, YamlValue>): {
   const remoteCompaction = remoteCompactionOf(entry.remoteCompaction);
   const api = stringOf(entry.api);
   const baseUrl = stringOf(entry.baseUrl);
+  const compat = asRecord(entry.compat) ?? {};
+  const requestOptions: ModelRequestOptions = {
+    ...(boundedExtraBody(compat.extraBody) ? { extraBody: compat.extraBody } : {}),
+    ...Object.fromEntries(MODEL_COMPAT_BOOLEAN_KEYS.filter(key => typeof compat[key] === "boolean").map(key => [key, compat[key]])),
+    ...Object.fromEntries(MODEL_COMPAT_TEXT_KEYS.filter(key => typeof compat[key] === "string").map(key => [key, compat[key]])),
+    ...(typeof entry.voice === "string" ? { voice: entry.voice } : {}),
+    ...(Array.isArray(entry.speechFormats) ? { speechFormats: entry.speechFormats as string[] } : {}),
+  };
   return {
-    ...(typeof asRecord(entry.compat)?.requiresThinkingPresence === "boolean" ? { requiresThinkingPresence: asRecord(entry.compat)!.requiresThinkingPresence as boolean } : {}),
+    ...requestOptions,
     ...(typeof entry.preferWebsockets === "boolean" ? { preferWebsockets: entry.preferWebsockets } : {}),
-    ...(typeof asRecord(entry.compat)?.statefulResponses === "boolean" ? { statefulResponses: asRecord(entry.compat)!.statefulResponses as boolean } : {}),
-    ...(typeof asRecord(entry.compat)?.extendedCacheTtlBeta === "boolean" ? { extendedCacheTtlBeta: asRecord(entry.compat)!.extendedCacheTtlBeta as boolean } : {}),
     ...(typeof entry.omitMaxOutputTokens === "boolean" ? { omitMaxOutputTokens: entry.omitMaxOutputTokens } : {}),
-    ...(typeof asRecord(entry.compat)?.bedrockMessagesApi === "boolean" ? {bedrockMessagesApi: asRecord(entry.compat)!.bedrockMessagesApi as boolean} : {}),
     ...(premiumMultiplier === undefined ? {} : { premiumMultiplier }),
     ...(imageCountBudget === undefined ? {} : { imageCountBudget }),
     ...(headers ? { headers } : {}),
@@ -946,16 +1027,15 @@ function extrasFromYaml(entry: Record<string, YamlValue>): {
   };
 }
 
-function writeOverrideRow(override: ModelOverridePatch, previous?: Record<string, YamlValue>): Record<string, YamlValue> | undefined {
-  const row = providerOverrideYamlNode(override, previous) as Record<string, YamlValue>;
-  return Object.keys(row).length ? row : undefined;
-}
-
 function parametersFromYaml(row: Record<string, YamlValue>): ModelParameterValues {
   const thinkingConfig = parseModelThinkingConfig(row.thinking);
   const shape = asRecord(row.snapcompactShape);
   const variant = stringOf(shape?.variant);
   const frameSize = numberOf(shape?.frameSize);
+  const input = row.input;
+  const image = Array.isArray(input) ? input.includes("image") : undefined;
+  const tools = typeof row.supportsTools === "boolean" ? row.supportsTools : undefined;
+  const cost = costOf(row.cost);
   return {
     ...(variant ? { snapcompactShape: { variant, ...(frameSize === undefined ? {} : { frameSize }) } } : {}),
     ...(numberOf(row.contextWindow) === undefined ? {} : { contextWindow: numberOf(row.contextWindow)! }),
@@ -963,6 +1043,9 @@ function parametersFromYaml(row: Record<string, YamlValue>): ModelParameterValue
     ...(numberOf(row.maxTokens) === undefined ? {} : { maxTokens: numberOf(row.maxTokens)! }),
     ...(typeof row.reasoning === "boolean" ? { reasoning: row.reasoning } : {}),
     ...(thinkingConfig ? { thinkingConfig } : {}),
+    ...(image === undefined ? {} : { image }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(cost ? { cost } : {}),
   };
 }
 
@@ -998,10 +1081,7 @@ function yamlModels(id: string, models: Array<Record<string, YamlValue>> | undef
       ...(extras.api === undefined ? {} : { api: extras.api }),
       ...(extras.baseUrl === undefined ? {} : { baseUrl: extras.baseUrl }),
       ...(extras.omitMaxOutputTokens === undefined ? {} : { omitMaxOutputTokens: extras.omitMaxOutputTokens }),
-      ...(extras.bedrockMessagesApi === undefined ? {} : { bedrockMessagesApi: extras.bedrockMessagesApi }),
-      ...(extras.requiresThinkingPresence === undefined ? {} : { requiresThinkingPresence: extras.requiresThinkingPresence }),
-      ...(extras.extendedCacheTtlBeta === undefined ? {} : { extendedCacheTtlBeta: extras.extendedCacheTtlBeta }),
-      ...(extras.statefulResponses === undefined ? {} : { statefulResponses: extras.statefulResponses }),
+      ...modelRequestOptions(extras),
       ...(extras.preferWebsockets === undefined ? {} : { preferWebsockets: extras.preferWebsockets }),
       ...(extras.premiumMultiplier === undefined ? {} : { premiumMultiplier: extras.premiumMultiplier }),
       ...(extras.imageCountBudget === undefined ? {} : { imageCountBudget: extras.imageCountBudget }),
@@ -1045,10 +1125,7 @@ function yamlModelOverrides(raw: YamlValue | undefined): ModelProviderRecord["mo
       ...(image === undefined ? {} : { image }),
       ...(cost ? { cost } : {}),
       ...(extras.omitMaxOutputTokens === undefined ? {} : { omitMaxOutputTokens: extras.omitMaxOutputTokens }),
-      ...(extras.bedrockMessagesApi === undefined ? {} : { bedrockMessagesApi: extras.bedrockMessagesApi }),
-      ...(extras.requiresThinkingPresence === undefined ? {} : { requiresThinkingPresence: extras.requiresThinkingPresence }),
-      ...(extras.extendedCacheTtlBeta === undefined ? {} : { extendedCacheTtlBeta: extras.extendedCacheTtlBeta }),
-      ...(extras.statefulResponses === undefined ? {} : { statefulResponses: extras.statefulResponses }),
+      ...modelRequestOptions(extras),
       ...(extras.preferWebsockets === undefined ? {} : { preferWebsockets: extras.preferWebsockets }),
       ...(extras.premiumMultiplier === undefined ? {} : { premiumMultiplier: extras.premiumMultiplier }),
       ...(extras.imageCountBudget === undefined ? {} : { imageCountBudget: extras.imageCountBudget }),
@@ -1084,7 +1161,7 @@ function applyOverrideToCatalog(
     ...(override.image === undefined ? {} : { image: override.image }),
     ...(override.cost === undefined ? {} : { cost: override.cost }),
     ...(override.omitMaxOutputTokens === undefined ? {} : { omitMaxOutputTokens: override.omitMaxOutputTokens }),
-    ...(override.bedrockMessagesApi === undefined ? {} : { bedrockMessagesApi: override.bedrockMessagesApi }),
+    ...modelRequestOptions(override),
     ...(override.premiumMultiplier === undefined ? {} : { premiumMultiplier: override.premiumMultiplier }),
     ...(override.imageCountBudget === undefined ? {} : { imageCountBudget: override.imageCountBudget }),
     ...(override.headers ? { headers: override.headers } : {}),
@@ -1118,6 +1195,7 @@ function providerFromYaml(
 ): ModelProviderRecord {
   const yaml: ProviderYaml = {};
   const baseUrl = stringOf(raw.baseUrl);
+  const type = stringOf(raw.type);
   const apiKey = stringOf(raw.apiKey);
   const api = stringOf(raw.api);
   const authName = stringOf(raw.auth);
@@ -1155,7 +1233,7 @@ function providerFromYaml(
   } else if (hasAvailable) {
     statusDetail = hostText("OMP 已解析到可用模型", "Available models resolved by OMP");
   }
-  const preset = presetGroups().flatMap((group) => group.items).find((item) => item.id === id);
+  const preset = presetById(id);
   const yamlName = stringOf(raw.name);
   const yamlWebsite = stringOf(raw.website);
   const yamlNote = typeof raw.note === "string" ? raw.note : undefined;
@@ -1166,14 +1244,17 @@ function providerFromYaml(
   const remoteCompaction = remoteCompactionOf(raw.remoteCompaction);
   return {
     id,
-    name: yamlName ?? preset?.name ?? id,
+    name: yamlName ?? preset?.name ?? catalogProviders.get(id)?.name ?? id,
+    deprecation: providerDeprecation(id),
     source: preset ? "builtin" : "custom",
     status,
     statusDetail,
     // No `api:` means the provider has no chat protocol of its own: each model
     // then names one (OMP only accepts chat protocols at provider level).
-    api: (yaml.api ?? preset?.api) ? mapApi(yaml.api ?? preset?.api) : "",
-    configurationMode: id === "antigravity-cli" || yaml.api === "antigravity-acp" ? "managed" : "http",
+    api: (yaml.api ?? type ?? preset?.api) ? mapApi(yaml.api ?? (type ? "openai-completions" : preset?.api)) : "",
+    ...(type && yaml.api === undefined ? { engineDefaultsApi: true } : {}),
+    ...(type ? { type, engine: { type, source: "explicit" as const } } : {}),
+    configurationMode: preset?.configurationMode === "managed" || yaml.api === "antigravity-acp" ? "managed" : "http",
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     local: Boolean(preset?.local ?? raw.local === true),
     enabled: !disabled.has(id),
@@ -1214,17 +1295,18 @@ function providersFromAvailable(
     byProvider.set(model.provider, list);
   }
   return [...byProvider.entries()].map(([id, models]) => {
-    const preset = presetGroups().flatMap((group) => group.items).find((item) => item.id === id);
+    const preset = presetById(id);
     const authType = preset?.auth[0] ?? (authenticated.has(id) ? "oauth" : "api-key");
     const oauthOk = authType === "oauth" && authenticated.has(id);
     return {
       id,
-      name: preset?.name ?? id,
+      name: preset?.name ?? catalogProviders.get(id)?.name ?? id,
+      deprecation: providerDeprecation(id),
       source: (preset ? "builtin" : "runtime") as ModelProviderRecord["source"],
       status: disabled.has(id) ? "disabled" : "available",
       statusDetail: disabled.has(id) ? hostText("已禁用", "Disabled") : hostText("OMP 已解析到可用模型", "Available models resolved by OMP"),
       api: models[0]?.api ?? mapApi(preset?.api),
-      configurationMode: models[0]?.api === "antigravity-acp" ? "managed" : "http",
+      configurationMode: preset?.configurationMode === "managed" || models[0]?.api === "antigravity-acp" ? "managed" : "http",
       ...(models[0]?.api === "antigravity-acp" || preset?.endpoint === undefined ? {} : { endpointUrl: preset.endpoint }),
       local: Boolean(preset?.local),
       enabled: !disabled.has(id),
@@ -1240,11 +1322,17 @@ function providersFromAvailable(
 }
 
 /** Combine configuration with one current, complete Runtime generation. Recommendations never authorize selectors. */
-export function withRuntimeModels(config: ModelConfigReadModel, snapshot?: Pick<ModelAvailablePage, "sessionId" | "version" | "total" | "truncated" | "models">, reason?: string): ModelConfigReadModel {
+export function withRuntimeModels(config: ModelConfigReadModel, snapshot?: Pick<ModelAvailablePage, "sessionId" | "version" | "total" | "truncated" | "models" | "providerEngines">, reason?: string): ModelConfigReadModel {
   const available = (snapshot?.models ?? []) as ReadonlyArray<AvailableModelRecord>;
   const bySelector = new Map(available.map(model => [model.selector, model]));
+  const byProvider = new Map<string, AvailableModelRecord[]>();
+  for (const model of available) {
+    const group = byProvider.get(model.provider);
+    if (group) group.push(model);
+    else byProvider.set(model.provider, [model]);
+  }
   const providers: ModelProviderRecord[] = config.providers.map(provider => {
-    const selected = available.filter(model => model.provider === provider.id);
+    const selected = byProvider.get(provider.id) ?? [];
     const known = new Set(provider.models.map(model => model.selector));
     const models: ModelCatalogEntry[] = provider.models.map(model => {
       const native = bySelector.get(model.selector);
@@ -1256,7 +1344,7 @@ export function withRuntimeModels(config: ModelConfigReadModel, snapshot?: Pick<
     const api = selected[0]?.api ?? provider.api;
     return {
       ...provider, api, models,
-      configurationMode: api === "antigravity-acp" || provider.id === "antigravity-cli" ? "managed" as const : "http" as const,
+      configurationMode: provider.configurationMode === "managed" || api === "antigravity-acp" ? "managed" as const : "http" as const,
       status: selected.length ? "available" as const : provider.status === "available" ? "offline" as const : provider.status,
       statusDetail: selected.length
         ? hostText("当前 Runtime 已解析到可用模型", "Available models resolved by the current Runtime")
@@ -1270,7 +1358,11 @@ export function withRuntimeModels(config: ModelConfigReadModel, snapshot?: Pick<
     return { ...role, issue: { kind: "model-missing" as const, detail: hostText(`${role.primary} 当前不在可用模型列表中`, `${role.primary} is not currently in the available models list`) } };
   });
   return {
-    ...config, providers, roles, availableModels: available,
+    ...config, providers: providers.map(provider => {
+      const engine = provider.type ? provider.engine : snapshot?.providerEngines?.[provider.id];
+      const icon = config.providerIcons?.[provider.id];
+      return { ...provider, ...(engine && { engine }), ...(icon && { icon }) };
+    }), roles, availableModels: available,
     availability: snapshot
       ? { status: "verified", source: "runtime", sessionId: snapshot.sessionId, version: snapshot.version, total: snapshot.total, truncated: snapshot.truncated }
       : { status: "unverified", source: "none", reason: reason ?? hostText("尚未从当前 Runtime 验证模型可用性", "Model availability has not been verified by the current Runtime") },
@@ -1278,117 +1370,7 @@ export function withRuntimeModels(config: ModelConfigReadModel, snapshot?: Pick<
 }
 
 export function toYamlProvider(input: ModelProviderUpsertInput, previous: Record<string, YamlValue> | undefined): Record<string, YamlValue> {
-  const next: Record<string, YamlValue> = { ...(previous ?? {}) };
-  if (input.name) next.name = input.name;
-  if (input.website !== undefined) {
-    if (input.website) next.website = input.website;
-    else delete next.website;
-  }
-  if (input.note !== undefined) {
-    if (input.note) next.note = input.note;
-    else delete next.note;
-  }
-  if (input.endpointUrl !== undefined) {
-    if (input.endpointUrl) next.baseUrl = input.endpointUrl;
-    else delete next.baseUrl;
-  }
-  // OMP's provider-level `api` is chat-only; image, speech and other runner
-  // APIs live on each model. An empty value writes no provider protocol.
-  if (input.api) next.api = mapApi(input.api);
-  else delete next.api;
-  delete next.enabled;
-  if (typeof input.local === "boolean") {
-    if (input.local) next.local = true;
-    else delete next.local;
-  }
-  if (input.discovery) {
-    next.discovery = {
-      ...(asRecord(next.discovery) ?? {}),
-      type: input.discovery.type,
-      ...(input.discovery.advertisedReasoning === undefined ? {} : { advertisedReasoning: input.discovery.advertisedReasoning }),
-      ...(input.discovery.timeoutMs === undefined ? {} : { timeoutMs: input.discovery.timeoutMs }),
-    };
-  } else if (input.discovery === null) {
-    delete next.discovery;
-  }
-  // A `!command` credential is only valid while the provider's auth type is
-  // `command`. When the type switches away without carrying a new credential,
-  // drop the stale command so authFromYaml doesn't re-read it as a `command`
-  // credential under another auth mode.
-  const prevApiKey = typeof next.apiKey === "string" ? next.apiKey : undefined;
-  const prevWasCommand = prevApiKey !== undefined && prevApiKey.startsWith("!");
-  const prevWasEnv = prevApiKey !== undefined && !prevWasCommand && isEnvConfigName(prevApiKey);
-  if (input.auth.type === "none") {
-    next.auth = "none";
-    delete next.apiKey;
-  } else if (input.auth.type === "oauth") {
-    next.auth = "oauth";
-    // A leftover bearer/env-name would win over OAuth in OMP resolution.
-    delete next.apiKey;
-  } else if (input.auth.type === "command") {
-    if (input.auth.command) {
-      next.apiKey = input.auth.command.startsWith("!") ? input.auth.command : `!${input.auth.command}`;
-    } else if (!prevWasCommand) {
-      delete next.apiKey;
-    }
-    delete next.auth;
-  } else if (input.auth.type === "api-key") {
-    if (input.auth.clearSecret) delete next.apiKey;
-    else if (input.auth.apiKey) next.apiKey = input.auth.apiKey;
-    else if (prevWasCommand || prevWasEnv) delete next.apiKey;
-    delete next.auth;
-  } else if (input.auth.type === "env") {
-    const name = input.auth.envName?.trim();
-    next.apiKey = name && isModelEnvConfigName(name) ? name : envNameForProvider(input.id);
-    delete next.auth;
-  }
-  if (input.headers !== undefined) {
-    if (Object.keys(input.headers).length > 0) next.headers = { ...input.headers };
-    else delete next.headers;
-  }
-  if (input.disableStrictTools !== undefined) {
-    if (input.disableStrictTools) next.disableStrictTools = true;
-    else delete next.disableStrictTools;
-  }
-  if (input.transport !== undefined) {
-    if (input.transport === "pi-native") next.transport = "pi-native";
-    else delete next.transport;
-  }
-  if (input.remoteCompaction !== undefined) {
-    if (input.remoteCompaction === null) {
-      delete next.remoteCompaction;
-    } else {
-      const rc: Record<string, YamlValue> = {};
-      if (input.remoteCompaction.enabled !== undefined) rc.enabled = input.remoteCompaction.enabled;
-      if (input.remoteCompaction.endpoint) rc.endpoint = input.remoteCompaction.endpoint;
-      if (input.remoteCompaction.model) rc.model = input.remoteCompaction.model;
-      if (Object.keys(rc).length > 0) next.remoteCompaction = rc;
-      else delete next.remoteCompaction;
-    }
-  }
-  if (input.models) {
-    const prevModelsList = Array.isArray(previous?.models) ? previous.models : undefined;
-    next.models = input.models.map((model) => {
-      const prevModel = prevModelsList?.find((item): item is Record<string, YamlValue> => Boolean(item) && typeof item === "object" && !Array.isArray(item) && (item as Record<string, YamlValue>).id === model.id);
-      return providerModelYamlNode(model, prevModel) as Record<string, YamlValue>;
-    });
-  }
-  if (input.modelOverrides !== undefined) {
-    if (input.modelOverrides === null || Object.keys(input.modelOverrides).length === 0) {
-      delete next.modelOverrides;
-    } else {
-      const mapped: Record<string, YamlValue> = {};
-      const prevOverrides = asRecord(previous?.modelOverrides);
-      for (const [modelId, override] of Object.entries(input.modelOverrides)) {
-        const prevOverride = asRecord(prevOverrides?.[modelId]);
-        const row = writeOverrideRow(override, prevOverride);
-        if (row) mapped[modelId] = row;
-      }
-      if (Object.keys(mapped).length > 0) next.modelOverrides = mapped;
-      else delete next.modelOverrides;
-    }
-  }
-  return next;
+  return providerUpsertYamlNode(input, previous, { isEnvConfigName }) as Record<string, YamlValue>;
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -1428,337 +1410,86 @@ async function defaultLocateOmp(): Promise<string | undefined> {
   return undefined;
 }
 
-function quoteInline(value: string): string {
-  if (value.length === 0 || /[:{},#]|^\s|\s$/.test(value)) return JSON.stringify(value);
-  return value;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
-/**
- * Upsert `recordKey.entryKey = entryValue` into a YAML mapping without
- * rewriting the whole file (config.yml carries unrelated keys and comments).
- * Handles both the block form (`recordKey:` on its own line) and the inline
- * map form (`recordKey: { ... }`). Missing records are appended as block form.
- */
-export function upsertYamlRecordEntry(source: string, recordKey: string, entryKey: string, entryValue: string): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const lines = source.split(/\r?\n/);
-  const escapedRecord = escapeRegExp(recordKey);
-  const escapedEntry = escapeRegExp(entryKey);
-
-  // Block form: `recordKey:` on its own line followed by indented entries.
-  const headerAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*$`).test(line));
-  if (headerAt >= 0) {
-    let cursor = headerAt + 1;
-    let found: number | undefined;
-    // First blank line (or first non-indented line) is the insertion boundary;
-    // a blank line never terminates a block mapping, so keep searching past
-    // blanks for an existing entry but remember the earliest splice point.
-    let insertAt: number | undefined;
-    while (cursor < lines.length) {
-      const line = lines[cursor] ?? "";
-      if (line.trim().length === 0) {
-        if (insertAt === undefined) insertAt = cursor;
-        cursor += 1;
-        continue;
-      }
-      if (!/^[ \t]/.test(line)) {
-        if (insertAt === undefined) insertAt = cursor;
-        break;
-      }
-      if (new RegExp(`^[ \\t]+${escapedEntry}:\\s*`).test(line)) {
-        found = cursor;
-        break;
-      }
-      cursor += 1;
-    }
-    const nextLine = `  ${entryKey}: ${entryValue}`;
-    if (found !== undefined) lines[found] = nextLine;
-    else lines.splice(insertAt ?? cursor, 0, nextLine);
-    return lines.join(newline);
-  }
-
-  // Inline map form: `recordKey: { key: value, ... }` on a single line.
-  const inlineAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*\\{.*\\}\\s*$`).test(line));
-  if (inlineAt >= 0) {
-    const line = lines[inlineAt] ?? "";
-    const open = line.indexOf("{");
-    const close = line.lastIndexOf("}");
-    const body = line.slice(open + 1, close).trim();
-    const entryRe = new RegExp(`(^|,\\s*)${escapedEntry}\\s*:\\s*[^,]*`);
-    let nextBody: string;
-    if (entryRe.test(body)) {
-      nextBody = body.replace(entryRe, (_match, prefix: string) => `${prefix}${entryKey}: ${quoteInline(entryValue)}`);
-    } else {
-      nextBody = body.length > 0 ? `${body}, ${entryKey}: ${quoteInline(entryValue)}` : `${entryKey}: ${quoteInline(entryValue)}`;
-    }
-    lines[inlineAt] = `${recordKey}: { ${nextBody.trim()} }`;
-    return lines.join(newline);
-  }
-
-  // Missing: append block form.
-  const suffix = source.endsWith("\n") ? "" : newline;
-  return `${source}${suffix}${recordKey}:${newline}  ${entryKey}: ${entryValue}${newline}`;
-}
-
-/**
- * Replace a string-list at `recordKey.entryKey` (e.g. `providers.webSearchOrder`)
- * with a targeted splice, so unrelated keys and comments in config.yml stay.
- * Handles the block record form (`providers:`), the inline record form
- * (`providers: { ... }`), and both block and inline list entries. A missing
- * record is appended as block form. Unlike `upsertYamlRecordEntry`, a
- * block-form list entry (`  entryKey:` + indented `- items`) is consumed
- * entirely so no stray items are left behind.
- */
-export function upsertNestedRecordList(
-  source: string,
-  recordKey: string,
-  entryKey: string,
-  items: ReadonlyArray<string>,
-): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const lines = source.split(/\r?\n/);
-  const escapedRecord = escapeRegExp(recordKey);
-  const escapedEntry = escapeRegExp(entryKey);
-  const entryHeader = items.length === 0 ? `  ${entryKey}: []` : `  ${entryKey}:`;
-  const itemLines = items.map((item) => `    - ${item}`);
-
-  // Block record form: `recordKey:` on its own line followed by indented entries.
-  const headerAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*$`).test(line));
-  if (headerAt >= 0) {
-    let cursor = headerAt + 1;
-    let found: number | undefined;
-    let insertAt: number | undefined;
-    while (cursor < lines.length) {
-      const line = lines[cursor] ?? "";
-      if (line.trim().length === 0) {
-        if (insertAt === undefined) insertAt = cursor;
-        cursor += 1;
-        continue;
-      }
-      if (!/^[ \t]/.test(line)) {
-        if (insertAt === undefined) insertAt = cursor;
-        break;
-      }
-      if (new RegExp(`^[ \\t]+${escapedEntry}:\\s*`).test(line)) {
-        found = cursor;
-        break;
-      }
-      cursor += 1;
-    }
-    if (found !== undefined) {
-      let end = found + 1;
-      // Consume the trailing indented `- item` lines owned by a block list entry.
-      if (new RegExp(`^[ \\t]+${escapedEntry}:\\s*$`).test(lines[found] ?? "")) {
-        while (end < lines.length) {
-          const line = lines[end] ?? "";
-          if (line.trim().length === 0) break;
-          if (!/^[ \t]+-/.test(line)) break;
-          end += 1;
-        }
-      }
-      lines.splice(found, end - found, entryHeader, ...itemLines);
-      return lines.join(newline);
-    }
-    lines.splice(insertAt ?? cursor, 0, entryHeader, ...itemLines);
-    return lines.join(newline);
-  }
-
-  // Inline record form: `recordKey: { key: value, ... }` on a single line.
-  const inlineAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*\\{.*\\}\\s*$`).test(line));
-  if (inlineAt >= 0) {
-    const line = lines[inlineAt] ?? "";
-    const open = line.indexOf("{");
-    const close = line.lastIndexOf("}");
-    const body = line.slice(open + 1, close).trim();
-    const encoded = `[${items.join(", ")}]`;
-    const entryRe = new RegExp(`(^|,\\s*)${escapedEntry}\\s*:\\s*[^,]*`);
-    let nextBody: string;
-    if (entryRe.test(body)) {
-      nextBody = body.replace(entryRe, (_match, prefix: string) => `${prefix}${entryKey}: ${encoded}`);
-    } else {
-      nextBody = body.length > 0 ? `${body}, ${entryKey}: ${encoded}` : `${entryKey}: ${encoded}`;
-    }
-    lines[inlineAt] = `${recordKey}: { ${nextBody.trim()} }`;
-    return lines.join(newline);
-  }
-
-  // Missing record: append block form.
-  const suffix = source.endsWith("\n") ? "" : newline;
-  return `${source}${suffix}${recordKey}:${newline}${entryHeader}${itemLines.length > 0 ? newline + itemLines.join(newline) : ""}${newline}`;
-}
-
-/**
- * Replace a top-level YAML string-list (`recordKey:`) with the given items
- * using a targeted splice, so unrelated keys and comments in config.yml are
- * left untouched. Handles the block form (`  - item`), the inline form
- * (`recordKey: [ ... ]`) and a missing key (appends block form).
- */
-export function upsertYamlStringList(source: string, recordKey: string, items: ReadonlyArray<string>): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const lines = source.split(/\r?\n/);
-  const escapedRecord = escapeRegExp(recordKey);
-
-  const headerAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*$`).test(line));
-  if (headerAt >= 0) {
-    let end = headerAt + 1;
-    // A blank line (or a non-indented line) ends the block; trailing blanks
-    // and following keys are preserved as-is.
-    while (end < lines.length) {
-      const line = lines[end] ?? "";
-      if (line.trim().length === 0) break;
-      if (!/^[ \t]/.test(line)) break;
-      end += 1;
-    }
-    if (items.length === 0) {
-      lines.splice(headerAt, end - headerAt, `${recordKey}: []`);
-    } else {
-      lines.splice(headerAt + 1, end - (headerAt + 1), ...items.map((item) => `  - ${item}`));
-    }
-    return lines.join(newline);
-  }
-
-  const inlineAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*\\[.*\\]\\s*$`).test(line));
-  if (inlineAt >= 0) {
-    lines.splice(inlineAt, 1, `${recordKey}:`, ...items.map((item) => `  - ${item}`));
-    return lines.join(newline);
-  }
-
-  const suffix = source.endsWith("\n") ? "" : newline;
-  if (items.length === 0) return `${source}${suffix}${recordKey}: []${newline}`;
-  return `${source}${suffix}${recordKey}:${newline}${items.map((item) => `  - ${item}`).join(newline)}${newline}`;
-}
-
-export function deleteYamlRecordEntry(source: string, recordKey: string, entryKey: string): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const lines = source.split(/\r?\n/);
-  const escapedRecord = escapeRegExp(recordKey);
-  const escapedEntry = escapeRegExp(entryKey);
-  const headerAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*$`).test(line));
-  if (headerAt >= 0) {
-    const found = lines.findIndex((line, index) => index > headerAt && new RegExp(`^[ \\t]+${escapedEntry}:\\s*`).test(line));
-    if (found > headerAt) {
-      lines.splice(found, 1);
-      return lines.join(newline);
-    }
-  }
-  const inlineAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*\\{.*\\}\\s*$`).test(line));
-  if (inlineAt >= 0) {
-    const line = lines[inlineAt] ?? "";
-    const open = line.indexOf("{");
-    const close = line.lastIndexOf("}");
-    const parts = line.slice(open + 1, close).split(",").map((part) => part.trim()).filter((part) => part.length > 0 && !new RegExp(`^${escapedEntry}\\s*:`).test(part));
-    lines[inlineAt] = `${recordKey}: { ${parts.join(", ")} }`;
-    return lines.join(newline);
-  }
-  return source;
-}
-
-export function replaceYamlRecordStrings(source: string, recordKey: string, entries: Readonly<Record<string, string>>): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const escapedRecord = escapeRegExp(recordKey);
-  const keys = Object.keys(entries);
-  const block = keys.length === 0
-    ? `${recordKey}: {}`
-    : [`${recordKey}:`, ...keys.map((key) => `  ${key}: ${quoteInline(entries[key] ?? "")}`)].join(newline);
-  const lines = source.split(/\r?\n/);
-  const headerAt = lines.findIndex((line) => new RegExp(`^${escapedRecord}:\\s*$`).test(line) || new RegExp(`^${escapedRecord}:\\s*\\{.*\\}\\s*$`).test(line) || new RegExp(`^${escapedRecord}:\\s*\\{\\}\\s*$`).test(line));
-  if (headerAt >= 0) {
-    let end = headerAt + 1;
-    if (!/\{/.test(lines[headerAt] ?? "")) {
-      while (end < lines.length) {
-        const line = lines[end] ?? "";
-        if (line.trim().length === 0) break;
-        if (!/^[ \t]/.test(line)) break;
-        end += 1;
-      }
-    }
-    lines.splice(headerAt, end - headerAt, ...block.split(newline));
-    return lines.join(newline);
-  }
-  const suffix = source.endsWith("\n") ? "" : newline;
-  return `${source}${suffix}${block}${newline}`;
-}
-
-export function upsertYamlScalar(source: string, key: string, value: string): string {
-  const newline = source.includes("\r\n") ? "\r\n" : "\n";
-  const lines = source.split(/\r?\n/);
-  const escapedKey = escapeRegExp(key);
-  const at = lines.findIndex((line) => new RegExp(`^${escapedKey}:\\s*`).test(line));
-  const nextLine = `${key}: ${value}`;
-  if (at >= 0) {
-    lines[at] = nextLine;
-    return lines.join(newline);
-  }
-  const suffix = source.endsWith("\n") ? "" : newline;
-  return `${source}${suffix}${nextLine}${newline}`;
-}
-
-function patchYamlRoot(source: string, mutator: (root: Record<string, unknown>) => void): string {
-  const doc: import("yaml").Document = parseDocument(source || "{}");
-  if (doc.errors.length) throw new Error("Invalid config.yml");
-  const original = doc.toJS() as unknown;
-  if (original !== null && (typeof original !== "object" || Array.isArray(original))) throw new Error("config.yml must be a mapping");
-  const before = (original ?? {}) as Record<string, unknown>;
-  const root = structuredClone(before);
-  mutator(root);
-  const isMap = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-  const sync = (previous: Record<string, unknown>, next: Record<string, unknown>, path: string[]) => {
-    for (const key of Object.keys(previous)) if (!Object.hasOwn(next, key)) doc.deleteIn([...path, key]);
-    for (const [key, value] of Object.entries(next)) {
-      const old = previous[key]; const target = [...path, key];
-      if (isMap(old) && isMap(value)) sync(old, value, target);
-      else if (JSON.stringify(old) !== JSON.stringify(value)) doc.setIn(target, value);
-    }
-  };
-  if (!doc.contents) doc.contents = doc.createNode({});
-  sync(before, root, []);
-  const out = doc.toString();
-  return source.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out;
-}
-
 export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): HostModelsService {
   const locateOmp = options.locateOmp ?? defaultLocateOmp;
   const openUrl = options.openUrl;
   const doFetch = options.fetch ?? globalThis.fetch;
   const agentDirectory = options.agentDir ?? defaultAgentDir();
-  const catalog = createModelCatalogService({ cachePath: options.catalogCachePath ?? join(agentDirectory, "studio-model-catalog.v1.json"), fetch: doFetch });
+  const catalog = createModelCatalogService({
+    cachePath: options.catalogCachePath ?? join(agentDirectory, "studio-model-catalog.v1.json"),
+    fetch: doFetch,
+    ...(options.catalogSources ? { sources: options.catalogSources } : {}),
+    ...(options.catalogTimeoutMs === undefined ? {} : { timeoutMs: options.catalogTimeoutMs }),
+    ...(options.catalogBuiltin ? { builtin: options.catalogBuiltin } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  });
   const origins = createModelOriginStore(agentDirectory);
 
 
   async function resolvePaths(): Promise<{ agentDir: string; modelsPath: string; configPath: string } | undefined> {
     const agentDir = options.agentDir ?? defaultAgentDir();
-    if (!(await fileExists(agentDir))) return undefined;
     const modelsYml = join(agentDir, "models.yml");
     const modelsYaml = join(agentDir, "models.yaml");
     const configYml = join(agentDir, "config.yml");
     const configYaml = join(agentDir, "config.yaml");
+    const [exists, yml, yaml, config, alternate] = await Promise.all(
+      [agentDir, modelsYml, modelsYaml, configYml, configYaml].map(fileExists),
+    );
+    if (!exists) return undefined;
     return {
       agentDir,
-      modelsPath: (await fileExists(modelsYml)) ? modelsYml : (await fileExists(modelsYaml)) ? modelsYaml : modelsYml,
-      configPath: (await fileExists(configYml)) ? configYml : (await fileExists(configYaml)) ? configYaml : configYml,
+      modelsPath: !yml && yaml ? modelsYaml : modelsYml,
+      configPath: !config && alternate ? configYaml : configYml,
     };
   }
 
-  async function readYamlFile(path: string): Promise<{ text: string; hash: string; root: Record<string, YamlValue> }> {
-    let text = "";
+  async function fingerprint(path: string) {
     try {
-      text = await readFile(path, "utf8");
+      const info = await stat(path);
+      return [path, info.mtimeMs, info.size, info.ctimeMs];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return [path];
     }
-    const root = text.trim().length === 0 ? {} : parseModelsYml(text);
-    return { text, hash: hashText(text), root };
+  }
+
+  function cachedYaml<T>(parse: (text: string) => T) {
+    const files = new Map<string, { revision: string; value: T }>();
+    let generation = 0;
+    async function read(path: string) {
+      const started = generation;
+      const revision = JSON.stringify(await fingerprint(path));
+      const hit = files.get(path);
+      if (hit?.revision === revision) return hit.value;
+      const value = parse(await readConfigText(path));
+      if (started === generation) {
+        if (files.size >= 16) files.delete(files.keys().next().value!);
+        files.set(path, { revision, value });
+      }
+      return value;
+    }
+    async function write(path: string, text: string) {
+      await mkdir(join(path, ".."), { recursive: true });
+      await writeFile(path, text, "utf8");
+      // Equal-length edits can share timestamps. Also fence reads already in progress.
+      generation++;
+      files.delete(path);
+    }
+    return { read, write };
   }
 
   type ParsedConfig = Record<string, unknown>;
+  const { read: readConfig, write: writeConfigText } = cachedYaml(text => {
+    const root = parseYaml(text);
+    return { root: (root && typeof root === "object" && !Array.isArray(root) ? root : {}) as ParsedConfig, hash: hashText(text) };
+  });
+  const { read: readModelSnapshot, write: writeModelsText } = cachedYaml(text => ({
+    ...parseModelConfig(text.trim() ? text : "providers: {}\n"), text, hash: hashText(text),
+  }));
 
   async function readRolesFromConfigFile(configPath: string, parsedOverride?: ParsedConfig): Promise<Record<string, string>> {
     try {
-      const parsed = migrateModelRoleConfig(parsedOverride ?? (await readYamlFile(configPath)).root);
+      const parsed = migrateModelRoleConfig(parsedOverride ?? (await readConfig(configPath)).root);
       const roles = asRecord(parsed.modelRoles as YamlValue | undefined);
       if (!roles) return {};
       const mapped: Record<string, string> = {};
@@ -1791,8 +1522,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const next = upsertYamlStringList(text, key, items);
-    await mkdir(join(configPath, ".."), { recursive: true });
-    await writeFile(configPath, next, "utf8");
+    await writeConfigText(configPath, next);
   }
 
   /** Provider on/off is `config.yml` `disabledProviders`, not a models.yml field. */
@@ -1807,23 +1537,36 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
     return readStringList(configPath, "cycleOrder", parsedOverride);
   }
 
-  async function readModelsFile(modelsPath: string): Promise<{ text: string; hash: string; root: Record<string, YamlValue> }> {
-    let text = "";
-    try {
-      text = await readFile(modelsPath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    const root = text.trim().length === 0 ? { providers: {} } : parseModelsYml(text);
-    if (!("providers" in root) || root.providers === undefined) root.providers = {};
-    return { text, hash: hashText(text), root };
+  // Writers mutate the tree. Never expose the cached root to them.
+  async function readModelsFile(path: string) {
+    const file = await readModelSnapshot(path);
+    return { ...file, root: structuredClone(file.root) };
   }
 
-  async function writeModelsFile(modelsPath: string, root: Record<string, YamlValue>, expectedHash?: string): Promise<string> {
+  function applyProviderIcon(root: Record<string, YamlValue>, input: ModelProviderUpsertInput): void {
+    if (input.icon === undefined) return;
+    const icons = providerIconYamlMap(asRecord(root.providerIcons), input.id, input.icon) as Record<string, YamlValue>;
+    if (Object.keys(icons).length) root.providerIcons = icons;
+    else delete root.providerIcons;
+  }
+
+  async function writeModelsFile(modelsPath: string, root: Record<string, YamlValue>, expectedHash?: string, source?: string): Promise<string> {
+    if (root.fallbackImageCountBudget !== undefined && !imageFallback(root.fallbackImageCountBudget)) {
+      throw { code: "INVALID_ARGUMENT", message: hostText("图片预算必须是正整数或 off。", "The image budget must be a positive integer or off.") };
+    }
+    if (root.providerIcons != null && !Object.entries(asRecord(root.providerIcons) ?? { invalid: null }).every(([, icon]) =>
+      typeof icon === "string" && !/[\u0000-\u001f\u007f]/u.test(icon) && icon.length <= 1024)) {
+      throw { code: "INVALID_ARGUMENT", message: hostText("providerIcons 必须是从供应商 ID 到图标名称或文件路径的映射。", "providerIcons must map provider IDs to icon names or file paths.") };
+    }
     for (const [id, value] of Object.entries(asRecord(root.providers) ?? {})) {
       const provider = asRecord(value) ?? {};
       const models = Array.isArray(provider.models) ? provider.models : [];
       const overrides = Object.values(asRecord(provider.modelOverrides) ?? {});
+      for (const row of [...models, ...overrides]) {
+        const body = asRecord(asRecord(row)?.compat)?.extraBody;
+        if (body !== undefined && !boundedExtraBody(body))
+          throw { code: "INVALID_ARGUMENT", message: hostText("extraBody 必须是 64 KiB 内、最多 12 层的 JSON 对象。", "extraBody must be a JSON object within 64 KiB and 12 levels.") };
+      }
       if (id === "antigravity-cli" || provider.api === "antigravity-acp" || [...models, ...overrides].some(model => asRecord(model)?.api === "antigravity-acp")) {
         throw { code: "INVALID_ARGUMENT", message: hostText("Antigravity ACP 由 Runtime 托管，不能保存为 models.yml HTTP 供应商。", "Antigravity ACP is managed by Runtime and cannot be saved as a models.yml HTTP provider.") };
       }
@@ -1838,9 +1581,8 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       const error = { code: "STATE_VERSION_CONFLICT", message: "models.yml changed since it was last read" };
       throw error;
     }
-    const next = serializeModelsYml(root);
-    await mkdir(join(modelsPath, ".."), { recursive: true });
-    await writeFile(modelsPath, next, "utf8");
+    const next = serializeModelsYml(root, source ?? previous);
+    await writeModelsText(modelsPath, next);
     return hashText(next);
   }
 
@@ -1859,11 +1601,6 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return "";
     }
-  }
-
-  async function writeConfigText(configPath: string, text: string): Promise<void> {
-    await mkdir(join(configPath, ".."), { recursive: true });
-    await writeFile(configPath, text, "utf8");
   }
 
   async function readScalar(configPath: string, key: string, parsedOverride?: ParsedConfig): Promise<string | undefined> {
@@ -1936,11 +1673,14 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
     const safesearchRaw = await readNested(configPath, ["searxng", "safesearch"], parsedOverride);
     const searxngSafesearch =
       (safesearchRaw === 0 || safesearchRaw === 1 || safesearchRaw === 2) ? safesearchRaw : undefined;
+    const providerChoice = await readNestedBool(configPath, ["providers", "webSearchProviderChoice"], false, parsedOverride);
+    const exaMode = await readNestedString(configPath, ["exa", "searchMode"], parsedOverride);
     const exaEnabled = await readNestedBool(configPath, ["exa", "enabled"], true, parsedOverride);
     const exaSearchDelayMs = await readNestedNumber(configPath, ["exa", "searchDelayMs"], 1000, parsedOverride);
     return {
       routing: readWebRouting(parsedOverride ?? parseYaml(await readConfigText(configPath))),
       enabled,
+      providerChoice,
       order,
       exclude,
       timeoutSeconds,
@@ -1957,7 +1697,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
           language: searxngLanguage,
           ...(searxngSafesearch !== undefined ? { safesearch: searxngSafesearch } : {}),
         },
-        exa: { enabled: exaEnabled, searchDelayMs: exaSearchDelayMs },
+        exa: { enabled: exaEnabled, searchMode: exaMode === "full" ? "full" : "lite", searchDelayMs: exaSearchDelayMs },
       },
     };
   }
@@ -2025,92 +1765,37 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
     }
   }
 
-  async function readAuthenticatedProviders(agentDir: string): Promise<Set<string>> {
-    const db = await openAuthDb(agentDir, true);
-    if (!db) return new Set();
-    try {
-      const rows = db
-        .prepare("SELECT DISTINCT provider FROM auth_credentials WHERE disabled_cause IS NULL")
-        .all() as unknown as Array<{ provider: string }>;
-      return new Set(rows.map((row) => row.provider).filter((id) => typeof id === "string" && id.length > 0));
-    } catch {
-      return new Set();
-    } finally {
-      try {
-        db.close();
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  /** provider → enabled credential types ({"api_key","oauth"}) in agent.db. */
-  async function readAuthCredentialKinds(agentDir: string): Promise<Map<string, Set<string>>> {
-    const db = await openAuthDb(agentDir, true);
-    if (!db) return new Map();
-    try {
-      const rows = db
-        .prepare("SELECT DISTINCT provider, credential_type FROM auth_credentials WHERE disabled_cause IS NULL")
-        .all() as unknown as Array<{ provider: string; credential_type: string }>;
-      const kinds = new Map<string, Set<string>>();
-      for (const row of rows) {
-        if (typeof row.provider !== "string" || row.provider.length === 0) continue;
-        const set = kinds.get(row.provider) ?? new Set<string>();
-        set.add(row.credential_type);
-        kinds.set(row.provider, set);
-      }
-      return kinds;
-    } catch {
-      return new Map();
-    } finally {
-      try {
-        db.close();
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  async function readAuthData(agentDir: string): Promise<{
-    authenticated: Set<string>;
-    authKinds: Map<string, Set<string>>;
-  }> {
+  let authCache: { revision: string; authenticated: Set<string>; authKinds: Map<string, Set<string>> } | undefined;
+  async function readAuthData(agentDir: string) {
+    const path = authDbOf(agentDir);
+    const revision = await Promise.all([path, path + "-wal", path + "-shm"].map(fingerprint))
+      .then(parts => JSON.stringify(parts), () => undefined);
+    if (authCache && authCache.revision === revision) return authCache;
     const authenticated = new Set<string>();
     const authKinds = new Map<string, Set<string>>();
     const db = await openAuthDb(agentDir, true);
     if (!db) return { authenticated, authKinds };
     try {
-      const providers = db
-        .prepare("SELECT DISTINCT provider FROM auth_credentials WHERE disabled_cause IS NULL")
-        .all() as unknown as Array<{ provider: string }>;
-      for (const row of providers) {
-        if (typeof row.provider !== "string" || row.provider.length === 0) continue;
-        authenticated.add(row.provider);
-      }
+      let rows;
       try {
-        const rows = db
-          .prepare("SELECT DISTINCT provider, credential_type FROM auth_credentials WHERE disabled_cause IS NULL")
-          .all() as unknown as Array<{ provider: string; credential_type: string }>;
-        for (const row of rows) {
-          if (typeof row.provider !== "string" || row.provider.length === 0) continue;
-          authenticated.add(row.provider);
-          if (typeof row.credential_type !== "string" || row.credential_type.length === 0) continue;
-          const kinds = authKinds.get(row.provider) ?? new Set<string>();
-          kinds.add(row.credential_type);
-          authKinds.set(row.provider, kinds);
-        }
-      } catch {
-        // Older auth databases may not have credential_type; provider auth is
-        // still valid and is already populated by the first query.
+        rows = db.prepare("SELECT DISTINCT provider, credential_type FROM auth_credentials WHERE disabled_cause IS NULL").all();
+      } catch (error) {
+        if (!/no such column: credential_type/i.test(String(error))) throw error;
+        rows = db.prepare("SELECT DISTINCT provider FROM auth_credentials WHERE disabled_cause IS NULL").all();
       }
+      for (const { provider, credential_type: kind } of rows) {
+        if (typeof provider !== "string" || !provider) continue;
+        authenticated.add(provider);
+        if (typeof kind !== "string" || !kind) continue;
+        const kinds = authKinds.get(provider) ?? new Set<string>();
+        kinds.add(kind);
+        authKinds.set(provider, kinds);
+      }
+      if (revision) authCache = { revision, authenticated, authKinds };
     } catch {
-      // Keep empty auth state, matching the forgiving individual readers.
+      // A locked or uninitialized database should be retried on the next read.
     } finally {
-      try {
-        db.close();
-      } catch {
-        /* ignore */
-      }
+      db.close();
     }
     return { authenticated, authKinds };
   }
@@ -2166,7 +1851,153 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       return true;
   }
 
+  /**
+   * Fill strictly missing fields (e.g. cost, multimodal input, capacity, thinking)
+   * on already-configured custom models in `models.yml` using exact catalog matches.
+   * Never overwrites any existing field, never touches `modelOverrides`, skips
+   * pricing for `local: true` providers, and preserves YAML comments/formatting.
+   */
+  async function backfillIncompleteModels(): Promise<number> {
+    const paths = await resolvePaths();
+    if (!paths || !(await fileExists(paths.modelsPath))) return 0;
+    let file;
+    try {
+      file = await readModelsFile(paths.modelsPath);
+    } catch {
+      return 0;
+    }
+    if (!file.text.trim()) return 0;
+    const doc: import("yaml").Document = parseDocument(file.text, { prettyErrors: false });
+    if (doc.errors.length > 0) return 0;
+    const providers = asRecord(file.root.providers);
+    if (!providers) return 0;
+
+    const savedSources = await origins.reader();
+    let updatedModels = 0;
+    const originUpdates = new Map<string, Record<string, { values: ModelParameterValues; sources: ModelParameterSources }>>();
+
+    for (const [providerId, rawProvider] of Object.entries(providers)) {
+      const provider = asRecord(rawProvider);
+      if (!provider || !Array.isArray(provider.models) || provider.models.length === 0) continue;
+      const providerApi = stringOf(provider.api);
+      const isLocal = provider.local === true;
+      let providerTouched = false;
+      const providerOriginRecords: Record<string, { values: ModelParameterValues; sources: ModelParameterSources }> = {};
+
+      for (let idx = 0; idx < provider.models.length; idx++) {
+        const row = asRecord(provider.models[idx]);
+        if (!row) continue;
+        const modelId = stringOf(row.id);
+        if (!modelId) continue;
+        const beforeValues = parametersFromYaml(row);
+        const existingSources = savedSources(providerId, modelId, beforeValues);
+        const kind = parseModelKind(row.kind);
+        if (kind !== undefined && kind !== "chat" && kind !== "tiny") {
+          providerOriginRecords[modelId] = { values: beforeValues, sources: existingSources };
+          continue;
+        }
+        const modelApi = mapApi(stringOf(row.api) ?? providerApi);
+        const modelName = stringOf(row.name);
+        const resolved = await catalog.resolve({ providerId, api: modelApi, modelId, ...(modelName ? { name: modelName } : {}) });
+        if (resolved.status !== "matched") {
+          providerOriginRecords[modelId] = { values: beforeValues, sources: existingSources };
+          continue;
+        }
+        const rec = resolved.values;
+        const nextSources: Record<string, import("@omp-studio/client-contract").ModelParameterOrigin> = { ...existingSources };
+        let modelTouched = false;
+        const setMissing = (yamlKey: string, paramField: import("@omp-studio/client-contract").ModelParameterField, yamlVal: unknown) => {
+          doc.setIn(["providers", providerId, "models", idx, yamlKey], yamlVal);
+          row[yamlKey] = yamlVal as YamlValue;
+          nextSources[paramField] = resolved.sources[paramField] ?? { source: "catalog", catalogVersion: resolved.catalogVersion, catalogModel: resolved.candidates[0]?.key ?? "" };
+          modelTouched = true;
+        };
+
+        if (!Object.hasOwn(row, "contextWindow") && rec.contextWindow !== undefined) {
+          setMissing("contextWindow", "contextWindow", rec.contextWindow);
+        }
+        const effectiveContext = numberOf(row.contextWindow);
+        if (!Object.hasOwn(row, "maxContextWindow") && rec.maxContextWindow !== undefined && (effectiveContext === undefined || rec.maxContextWindow >= effectiveContext)) {
+          setMissing("maxContextWindow", "maxContextWindow", rec.maxContextWindow);
+        }
+        if (!Object.hasOwn(row, "maxTokens") && rec.maxTokens !== undefined) {
+          setMissing("maxTokens", "maxTokens", rec.maxTokens);
+        }
+        if (!Object.hasOwn(row, "reasoning") && rec.reasoning !== undefined) {
+          setMissing("reasoning", "reasoning", rec.reasoning);
+        }
+        const effectiveReasoning = typeof row.reasoning === "boolean" ? row.reasoning : undefined;
+        if (!Object.hasOwn(row, "thinking") && rec.thinkingConfig && effectiveReasoning !== false) {
+          const thinkingNode = modelThinkingYamlNode(rec.thinkingConfig, undefined, undefined);
+          if (thinkingNode) setMissing("thinking", "thinkingConfig", thinkingNode);
+        }
+        if (!Object.hasOwn(row, "input") && rec.image === true) {
+          setMissing("input", "image", ["text", "image"]);
+        }
+        if (!Object.hasOwn(row, "supportsTools") && rec.tools === false) {
+          setMissing("supportsTools", "tools", false);
+        }
+        if (!Object.hasOwn(row, "cost") && !isLocal && rec.cost) {
+          setMissing("cost", "cost", {
+            input: rec.cost.input ?? 0,
+            output: rec.cost.output ?? 0,
+            cacheRead: rec.cost.cacheRead ?? 0,
+            cacheWrite: rec.cost.cacheWrite ?? 0,
+          });
+        }
+
+        if (modelTouched) {
+          updatedModels += 1;
+          providerTouched = true;
+        }
+        providerOriginRecords[modelId] = { values: parametersFromYaml(row), sources: nextSources };
+      }
+
+      if (providerTouched) {
+        for (const [overrideId, rawOverride] of Object.entries(asRecord(provider.modelOverrides) ?? {})) {
+          const overrideRow = asRecord(rawOverride);
+          if (!overrideRow) continue;
+          const values = parametersFromYaml(overrideRow);
+          providerOriginRecords[overrideId] = { values, sources: savedSources(providerId, overrideId, values) };
+        }
+        originUpdates.set(providerId, providerOriginRecords);
+      }
+    }
+
+    if (updatedModels === 0) return 0;
+
+    let latestText = "";
+    try { latestText = await readFile(paths.modelsPath, "utf8"); } catch { return 0; }
+    if (hashText(latestText) !== file.hash) return 0;
+    const rendered = doc.toString();
+    const out = file.text.includes("\r\n") ? rendered.replace(/\n/g, "\r\n") : rendered;
+    await writeModelsText(paths.modelsPath, out);
+    for (const [providerId, records] of originUpdates) {
+      try { await origins.save(providerId, records); } catch { /* Provenance sidecar is best-effort. */ }
+    }
+    return updatedModels;
+  }
+
+  async function refreshAndBackfill(refreshed: ModelCatalogRefreshResult): Promise<ModelCatalogRefreshResult> {
+    const backfilledModels = await backfillIncompleteModels();
+    if (backfilledModels === 0) return refreshed;
+    const suffix = hostText(
+      `，并已自动补全 ${backfilledModels} 个自定义模型的缺失参数`,
+      `, and auto-filled missing parameters for ${backfilledModels} custom model(s)`,
+    );
+    return {
+      ...refreshed,
+      backfilledModels,
+      message: `${refreshed.message}${suffix}`,
+    };
+  }
+
   return {
+    async previewProviderIcon(value) {
+      const paths = await resolvePaths();
+      const image = paths ? await readProviderIconPreview(paths.modelsPath, value) : undefined;
+      return image ? { image } : {};
+    },
     async get(): Promise<ModelConfigReadModel> {
       const paths = await resolvePaths();
       if (!paths) {
@@ -2174,26 +2005,22 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       }
       let file;
       try {
-        file = await readModelsFile(paths.modelsPath);
+        file = await readModelSnapshot(paths.modelsPath);
       } catch (error) {
         const reason = error instanceof Error ? error.message : hostText("models.yml 无法解析", "Failed to parse models.yml");
         const fallback = emptyModel(hostText(`models.yml 校验失败：${reason}`, `models.yml validation failed: ${reason}`), false);
         return { ...fallback, generatedModelsYml: "# models.yml could not be parsed\n" };
       }
-      let configRoot: ParsedConfig = {};
-      try {
-        const parsed = parseYaml(await readConfigText(paths.configPath)) as unknown;
-        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) configRoot = parsed as ParsedConfig;
-      } catch {
-        // Keep the same forgiving behavior as the individual config readers.
-      }
+      const configRoot = await readConfig(paths.configPath).then(file => file.root, () => ({}));
       const modelRolesGlobal = await readRolesFromConfigFile(paths.configPath, configRoot);
       const storage = ((await readScalar(paths.configPath, "modelRoleStorage", configRoot)) === "project" ? "project" : "global") as ModelRoleStorage;
       const cwd = cwdOf();
       let modelRoles = { ...modelRolesGlobal };
       const projectKeys = new Set<string>();
-      if (storage === "project" && cwd) {
-        const projectRoles = await readRolesFromConfigFile(join(getProjectConfigDir(cwd), "config.yml"));
+      const projectPath = storage === "project" && cwd ? join(getProjectConfigDir(cwd), "config.yml") : undefined;
+      const project = projectPath ? await readConfig(projectPath).then(file => file.root, () => ({})) : undefined;
+      if (projectPath) {
+        const projectRoles = await readRolesFromConfigFile(projectPath, project);
         for (const [key, value] of Object.entries(projectRoles)) {
           modelRoles[key] = value;
           projectKeys.add(key);
@@ -2202,8 +2029,8 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       const cycleOrder = await readCycleOrder(paths.configPath, configRoot);
       const modelProviderOrder = await readStringList(paths.configPath, "modelProviderOrder", configRoot);
       const fallback = await readFallback(paths.configPath, configRoot);
-      if (storage === "project" && cwd) {
-        const projectFallback = await readFallback(join(getProjectConfigDir(cwd), "config.yml"));
+      if (projectPath) {
+        const projectFallback = await readFallback(projectPath, project);
         Object.assign(fallback.chains, projectFallback.chains);
       }
       const tags = await readModelTags(paths.configPath, configRoot);
@@ -2212,7 +2039,12 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       const providersMap = asRecord(file.root.providers) ?? {};
       // This is configuration, not a second model registry. Only the facade's
       // live Runtime snapshot may populate availableModels or diagnose a role.
-      const providers = Object.keys(providersMap).map((id) => providerFromYaml(id, asRecord(providersMap[id]) ?? {}, [], disabled, authenticated));
+      const providerIcons = stringMapOf(file.root.providerIcons);
+      const providers = Object.keys(providersMap).map((id) => {
+        const record = providerFromYaml(id, asRecord(providersMap[id]) ?? {}, [], disabled, authenticated);
+        const icon = providerIcons?.[id];
+        return icon ? { ...record, icon } : record;
+      });
       const roleDefs = [
         ...builtinRoles().map((role) => ({ ...role, builtin: true })),
         ...Object.entries({ ...Object.fromEntries(Object.keys(modelRoles).map(id => [id, { name: id, desc: hostText("自定义角色", "Custom role") }])), ...tags })
@@ -2282,7 +2114,9 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
             }));
           return [...fromPresets, ...fromYaml];
         })(),
-        generatedModelsYml: redactModelsYmlText(file.text || serializeModelsYml(file.root)),
+        ...(imageFallback(file.root.fallbackImageCountBudget) ? { fallbackImageCountBudget: file.root.fallbackImageCountBudget } : {}),
+        generatedModelsYml: file.redacted,
+        ...(providerIcons && { providerIcons }),
         generatedConfigYml,
         modelsPath: paths.modelsPath,
         contentHash: file.hash,
@@ -2299,7 +2133,24 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
     },
 
     resolveAdaptation: (input) => catalog.resolve(input),
-    refreshCatalog: () => catalog.refresh(),
+    refreshCatalog: async () => refreshAndBackfill(await catalog.refresh()),
+    syncCatalogOnStartup: async (syncOptions) => {
+      const refreshed = await catalog.syncIfStale(syncOptions?.maxAgeMs);
+      if (refreshed) return refreshAndBackfill(refreshed);
+      const backfilledModels = await backfillIncompleteModels();
+      if (backfilledModels === 0) return undefined;
+      const status = await catalog.status();
+      return {
+        updated: false,
+        catalog: status,
+        ...(status.sourceProvider ? { sourceProvider: status.sourceProvider } : {}),
+        backfilledModels,
+        message: hostText(
+          `已自动补全 ${backfilledModels} 个自定义模型的缺失参数`,
+          `Auto-filled missing parameters for ${backfilledModels} custom model(s)`,
+        ),
+      };
+    },
 
     async upsertProvider(input: ModelProviderUpsertInput): Promise<ConfigWriteResult> {
       const paths = await resolvePaths();
@@ -2308,6 +2159,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       const providers = asRecord(file.root.providers) ?? {};
       providers[input.id] = toYamlProvider(input, asRecord(providers[input.id]));
       file.root.providers = providers;
+      applyProviderIcon(file.root, input);
       const contentHash = await writeModelsFile(paths.modelsPath, file.root, input.expectedHash);
       if (typeof input.enabled === "boolean") {
         await applyProviderEnabled(paths.configPath, input.id, input.enabled);
@@ -2328,6 +2180,12 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       const paths = await resolvePaths();
       if (!paths) throw { code: "UNAVAILABLE", message: `config directory is missing: ${defaultAgentDir()}` };
       const file = await readModelsFile(paths.modelsPath);
+      if ("fallbackImageCountBudget" in input) {
+        if (input.fallbackImageCountBudget === null) delete file.root.fallbackImageCountBudget;
+        else file.root.fallbackImageCountBudget = input.fallbackImageCountBudget;
+        const contentHash = await writeModelsFile(paths.modelsPath, file.root, input.expectedHash ?? file.hash, file.text);
+        return { ...writeOk(), contentHash };
+      }
       let root: Record<string, YamlValue>;
       try {
         root = parseModelsYml(input.text);
@@ -2344,8 +2202,9 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
         const providers = asRecord(root.providers) ?? {};
         providers[input.overlay.id] = toYamlProvider(input.overlay, asRecord(providers[input.overlay.id]));
         root.providers = providers;
+        applyProviderIcon(root, input.overlay);
       }
-      const contentHash = await writeModelsFile(paths.modelsPath, root, input.expectedHash);
+      const contentHash = await writeModelsFile(paths.modelsPath, root, input.expectedHash, input.text);
       const sourcesSaved = !input.overlay || await saveProviderOrigins(input.overlay, asRecord(asRecord(root.providers)?.[input.overlay.id])!);
       return { ...writeOk(), contentHash, message: sourcesSaved ? hostText("已写入 models.yml", "Saved models.yml") : hostText("配置已保存，但来源记录未保存；重新打开时将显示为手工配置", "Configuration saved, but origin metadata was not saved; it will appear as manual on reopen") };
     },
@@ -2521,7 +2380,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
             // Fall through to whatever was provided in the request.
           }
         }
-        const preset = presetGroups().flatMap((group) => group.items).find((item) => item.id === input.providerId);
+        const preset = presetById(input.providerId);
         if (!endpointUrl) endpointUrl = preset?.endpoint;
         if (!api) api = preset?.api;
       }
@@ -2693,7 +2552,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
           /* use request fields */
         }
       }
-      const preset = presetGroups().flatMap((group) => group.items).find((item) => item.id === input.providerId);
+      const preset = presetById(input.providerId);
       if (!endpointUrl) endpointUrl = preset?.endpoint;
       if (!api) api = preset?.api;
       if (!discoveryType) discoveryType = preset?.discovery;
@@ -2802,6 +2661,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
     async logout(input): Promise<ConfigWriteResult> {
       const paths = await resolvePaths();
       if (!paths) throw { code: "UNAVAILABLE", message: `config directory is missing: ${defaultAgentDir()}` };
+      if (input.providerId === "google-ai-ultra") throw { code: "CAPABILITY_UNAVAILABLE", message: hostText("请在账户状态中选择要断开的 Google 账户，以撤销设备授权。", "Select the Google account to disconnect in Account Status to revoke its device grant.") };
       const changes = await logoutAuth(paths.agentDir, input.providerId);
       return { ...writeOk(), message: changes > 0 ? hostText(`已登出 ${input.providerId}`, `Logged out of ${input.providerId}`) : hostText(`${input.providerId} 没有已保存凭据`, `No saved credentials for ${input.providerId}`) };
     },
@@ -2946,9 +2806,13 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
         return out;
       };
       let next = await readConfigText(paths.configPath);
+      if (input.providerChoice !== undefined) {
+        if (typeof input.providerChoice !== "boolean") throw { code: "INVALID_ARGUMENT", message: hostText("搜索引擎选择开关必须是布尔值。", "Search provider choice must be a boolean.") };
+        next = upsertYamlRecordEntry(next, "providers", "webSearchProviderChoice", input.providerChoice);
+      }
       // Global tool switch.
       if (input.enabled !== undefined) {
-        next = upsertYamlRecordEntry(next, "web_search", "enabled", input.enabled ? "true" : "false");
+        next = upsertYamlRecordEntry(next, "web_search", "enabled", input.enabled);
       }
       if (input.routing) next = patchYamlRoot(next, root => writeWebRouting(root, input.routing!));
       else if (input.order !== undefined || input.exclude !== undefined || input.geminiModel !== undefined) {
@@ -2966,7 +2830,7 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
         const clamped = Number.isFinite(input.timeoutSeconds)
           ? Math.min(300, Math.max(1, Math.round(input.timeoutSeconds)))
           : 60;
-        next = upsertYamlRecordEntry(next, "providers", "webSearchTimeoutSeconds", String(clamped));
+        next = upsertYamlRecordEntry(next, "providers", "webSearchTimeoutSeconds", clamped);
       }
       // SearXNG advanced: plain-text fields are clearable with an empty string;
       // token and basic password only ever set (blank keeps the existing
@@ -2974,41 +2838,45 @@ export function createOmpModelsService(options: OmpModelsAdapterOptions = {}): H
       if (input.searxng !== undefined) {
         if (input.searxng.endpoint !== undefined) {
           next = input.searxng.endpoint.length > 0
-            ? upsertYamlRecordEntry(next, "searxng", "endpoint", quoteInline(input.searxng.endpoint.trim()))
+            ? upsertYamlRecordEntry(next, "searxng", "endpoint", input.searxng.endpoint.trim())
             : deleteYamlRecordEntry(next, "searxng", "endpoint");
         }
         if (input.searxng.token !== undefined && input.searxng.token.length > 0) {
-          next = upsertYamlRecordEntry(next, "searxng", "token", quoteInline(input.searxng.token.trim()));
+          next = upsertYamlRecordEntry(next, "searxng", "token", input.searxng.token.trim());
         }
         if (input.searxng.basicUsername !== undefined) {
           next = input.searxng.basicUsername.length > 0
-            ? upsertYamlRecordEntry(next, "searxng", "basicUsername", quoteInline(input.searxng.basicUsername.trim()))
+            ? upsertYamlRecordEntry(next, "searxng", "basicUsername", input.searxng.basicUsername.trim())
             : deleteYamlRecordEntry(next, "searxng", "basicUsername");
         }
         if (input.searxng.basicPassword !== undefined && input.searxng.basicPassword.length > 0) {
-          next = upsertYamlRecordEntry(next, "searxng", "basicPassword", quoteInline(input.searxng.basicPassword.trim()));
+          next = upsertYamlRecordEntry(next, "searxng", "basicPassword", input.searxng.basicPassword.trim());
         }
         for (const key of ["categories", "engines", "language"] as const) {
           const value = input.searxng[key];
           if (value === undefined) continue;
           next = value.length > 0
-            ? upsertYamlRecordEntry(next, "searxng", key, quoteInline(value.trim()))
+            ? upsertYamlRecordEntry(next, "searxng", key, value.trim())
             : deleteYamlRecordEntry(next, "searxng", key);
         }
         if (input.searxng.safesearch !== undefined) {
           next = input.searxng.safesearch === null
             ? deleteYamlRecordEntry(next, "searxng", "safesearch")
-            : upsertYamlRecordEntry(next, "searxng", "safesearch", String(Math.min(2, Math.max(0, Math.round(input.searxng.safesearch)))));
+            : upsertYamlRecordEntry(next, "searxng", "safesearch", Math.min(2, Math.max(0, Math.round(input.searxng.safesearch))));
         }
       }
       // Exa advanced.
       if (input.exa !== undefined) {
+        if (input.exa.searchMode !== undefined) {
+          if (input.exa.searchMode !== "lite" && input.exa.searchMode !== "full") throw { code: "INVALID_ARGUMENT", message: hostText("Exa 搜索模式必须是 lite 或 full。", "Exa search mode must be lite or full.") };
+          next = upsertYamlRecordEntry(next, "exa", "searchMode", input.exa.searchMode);
+        }
         if (input.exa.enabled !== undefined) {
-          next = upsertYamlRecordEntry(next, "exa", "enabled", input.exa.enabled ? "true" : "false");
+          next = upsertYamlRecordEntry(next, "exa", "enabled", input.exa.enabled);
         }
         if (input.exa.searchDelayMs !== undefined && Number.isFinite(input.exa.searchDelayMs)) {
           const clamped = Math.min(60000, Math.max(0, Math.round(input.exa.searchDelayMs)));
-          next = upsertYamlRecordEntry(next, "exa", "searchDelayMs", String(clamped));
+          next = upsertYamlRecordEntry(next, "exa", "searchDelayMs", clamped);
         }
       }
       await writeConfigText(paths.configPath, next);

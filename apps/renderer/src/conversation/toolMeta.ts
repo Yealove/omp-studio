@@ -1,11 +1,14 @@
 import type { JsonValue } from "@omp-studio/client-contract";
 import type { TreeGitStatus } from "../git/treeStatus";
-import type { JobActionsView } from "@omp-studio/studio-protocol";
+import { summarizeChain } from "./programChain";
+import { projectWorkTape, type JobActionsView, type WorkTapeDetails } from "@omp-studio/studio-protocol";
 import { actionsViewFromData } from "./jobActionsModel";
 import type { IconName } from "../icons";
 import { fileTypeOf, iconNameFor, isSensitive, type FileTypeId } from "../explorer-types";
 import { jsonRecord, jsonString, type AssistantSegment, type TimelineRow, type ToolStatus, type ToolView } from "./conversationViewModel";
 import { isZh } from "../i18n";
+import type { ImageMimeType } from "../composer/types";
+import { isRasterBase64 } from "../terminalGraphics";
 
 export type ToolKind = string;
 
@@ -94,6 +97,7 @@ export const KIND_ICON: Record<string, IconName> = {
   debug: "bug",
   eval: "flask",
   github: "commit",
+  gitlab: "branch",
   lsp: "cpu",
   inspect_image: "image",
   browser: "globe",
@@ -139,6 +143,7 @@ export const KIND_LABEL: Record<string, string> = {
   debug: "Debug",
   eval: "Eval",
   github: "GitHub",
+  gitlab: "GitLab",
   lsp: "LSP",
   inspect_image: "Inspect",
   browser: "Browser",
@@ -231,6 +236,27 @@ export function toolResultFields(tool: ToolView): { readonly [key: string]: Json
   return inner === undefined ? data : { ...data, ...inner };
 }
 
+export type ToolDeclineNotice =
+  | { readonly kind: "redirect"; readonly toolName: string; readonly reason: string; readonly suggestedTool?: string }
+  | { readonly kind: "user-refusal" };
+
+/** Split native tool-policy guidance from a direct user refusal. */
+export function toolDeclineNotice(tool: ToolView): ToolDeclineNotice | undefined {
+  const fields = toolResultFields(tool);
+  const output = tool.result?.output ?? tool.output ?? jsonString(fields.error) ?? jsonString(fields.message) ?? "";
+  const text = output.trim();
+  const redirect = /^Tool "([^"]+)" is blocked by tool policy\.\s*\r?\nReason: ([\s\S]*)$/u.exec(text);
+  if (redirect) {
+    let reason = redirect[2]!.trim();
+    const suggestion = /\r?\n(?:\(Suggested tool: `([^`]+)`\)|Use the `([^`]+)` tool instead\.)\s*$/u.exec(reason);
+    const suggestedTool = suggestion?.[1] ?? suggestion?.[2];
+    if (suggestion) reason = reason.slice(0, suggestion.index).trim();
+    return { kind: "redirect", toolName: redirect[1]!, reason, ...(suggestedTool ? { suggestedTool } : {}) };
+  }
+  if (/^(?:Tool call rejected by user|Tool "[^"]+" is blocked by user policy\.|Denied by user)$/iu.test(text)) return { kind: "user-refusal" };
+  return undefined;
+}
+
 export function toolActionsView(tool: ToolView): JobActionsView | undefined {
   const data = toolResultFields(tool);
   return actionsViewFromData(data.watch ?? data.actions);
@@ -295,6 +321,81 @@ export function computerToolMedia(tool: ToolView): ComputerToolMediaItem[] {
 }
 export function hasComputerMedia(tool: ToolView): boolean {
   return toolKind(tool) === "computer" || toolKind(tool) === "eval" && computerToolMedia(tool).some(item => item.frame !== undefined);
+}
+
+export type ComputerFrameRef = NonNullable<ComputerToolMediaItem["frame"]>;
+
+/**
+ * 一张模型在工具结果里看过的图，供工具行与批次摘要画缩略图。
+ *
+ * - `inline`：结果里带着字节（Runtime 投影的 `data.media` 等，有大小预算）。
+ * - `frame`：电脑工具的帧引用，字节在 Computer 面板里按需读取。
+ * - `file`：字节因预算被省略，但工具参数指向一张图片文件，可以打开文件查看。
+ * - `omitted`：看过但界面拿不到（超出预算、格式不支持、归档里剥掉了），只计数。
+ */
+export type ToolImage =
+  | { readonly kind: "inline"; readonly key: string; readonly mimeType: ImageMimeType; readonly data: string; readonly url: string; readonly frame?: ComputerFrameRef }
+  | { readonly kind: "frame"; readonly key: string; readonly frame: ComputerFrameRef }
+  | { readonly kind: "file"; readonly key: string; readonly path: string }
+  | { readonly kind: "omitted"; readonly key: string; readonly count: number };
+
+export type ToolImages = { readonly items: readonly ToolImage[]; readonly count: number };
+
+const NO_TOOL_IMAGES: ToolImages = { items: [], count: 0 };
+const IMAGE_FILE_PATH = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+// 派生层复用 ToolView 对象（流式期间只有在跑的那张卡换对象），按身份缓存就不会每帧
+// 重扫 base64，也不会每帧拼出新的 data: URL 让 <img> 重新解码。
+const toolImagesCache = new WeakMap<ToolView, ToolImages>();
+
+export function toolImages(tool: ToolView): ToolImages {
+  const cached = toolImagesCache.get(tool);
+  if (cached !== undefined) return cached;
+  const items: ToolImage[] = [];
+  const seen = new Set<string>();
+  const pushInline = (value: JsonValue | undefined, frame?: ComputerFrameRef): boolean => {
+    const row = jsonRecord(value);
+    if (row === undefined || !isRasterBase64(row.data, row.mimeType)) return false;
+    const data = row.data, mimeType = row.mimeType as ImageMimeType;
+    const key = `${mimeType}:${data.length}:${data.slice(0, 24)}:${data.slice(-24)}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+    items.push({ kind: "inline", key, mimeType, data, url: `data:${mimeType};base64,${data}`, ...(frame === undefined ? {} : { frame }) });
+    return true;
+  };
+  const data = jsonRecord(tool.result?.data);
+  if (hasComputerMedia(tool)) {
+    for (const media of computerToolMedia(tool)) {
+      if (media.image !== undefined && pushInline(media.image, media.frame)) continue;
+      if (media.frame !== undefined) items.push({ kind: "frame", key: media.key, frame: media.frame });
+    }
+  } else {
+    const fields = toolFields(tool);
+    const each = (value: JsonValue | undefined) => {
+      if (Array.isArray(value)) for (const entry of value) pushInline(entry);
+      else pushInline(value);
+    };
+    each(data?.media);
+    each(fields.media);
+    each(fields.image);
+    each(fields.images);
+    each(fields.screenshot);
+    if (typeof fields.screenshotData === "string") pushInline({ data: fields.screenshotData, mimeType: fields.mimeType ?? null });
+  }
+  let omitted = jsonNumber(data?.mediaOmitted) ?? (data?.omitted === "image" ? 1 : 0);
+  if (omitted > 0 && items.length === 0) {
+    const kind = toolKind(tool);
+    const path = kind === "read" || kind === "inspect_image" ? toolHeaderFileTarget(tool)?.meta.path : undefined;
+    if (path !== undefined && IMAGE_FILE_PATH.test(path)) {
+      items.push({ kind: "file", key: `file:${path}`, path });
+      omitted -= 1;
+    }
+  }
+  if (omitted > 0) items.push({ kind: "omitted", key: "omitted", count: omitted });
+  const result = items.length === 0
+    ? NO_TOOL_IMAGES
+    : { items, count: items.reduce((total, item) => total + (item.kind === "omitted" ? item.count : 1), 0) };
+  toolImagesCache.set(tool, result);
+  return result;
 }
 
 const PLAN_PROPOSE_PATH = /^xd:\/\/propose\/?$/i;
@@ -421,6 +522,7 @@ export function toolKind(tool: ToolView): ToolKind {
   const raw = tool.toolName.trim().toLowerCase();
   if (raw === "read" || raw === "write") {
     const target = jsonString(jsonRecord(tool.arguments)?.path) ?? "";
+    if (raw === "read" && /^mr:\/\//iu.test(target)) return "gitlab";
     if (/^proc:\/\//iu.test(target)) return "process";
     if (/^agent:\/\//iu.test(target)) return "agent_message";
     if (/^omp:\/\//iu.test(target)) return "documentation";
@@ -478,6 +580,13 @@ export function jsonNumber(value: JsonValue | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+export function durationText(value: JsonValue | undefined): string | undefined {
+  const milliseconds = jsonNumber(value);
+  if (milliseconds === undefined) return undefined;
+  if (milliseconds < 1000) return `${Math.round(milliseconds)}ms`;
+  return `${(milliseconds / 1000).toFixed(milliseconds % 1000 === 0 ? 1 : 2)}s`;
+}
+
 export function jsonStringArray(value: JsonValue | undefined): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const items = value.filter((entry): entry is string => typeof entry === "string");
@@ -507,7 +616,19 @@ export function askQuestionText(args: { readonly [key: string]: JsonValue } | un
   return undefined;
 }
 
+/** Native forms associate each option note with the name of its field. */
+export function askFormRows(tool: ToolView) {
+  const data = toolResultFields(tool);
+  if (!Array.isArray(data.answers)) return [];
+  const answers = data.answers as { name: string; question: string; answer: string }[];
+  const notes = (data.notes ?? []) as { name: string; option: string; text: string }[];
+  return answers.map(row => ({ ...row, notes: notes.filter(note => note.name === row.name) }))
+    .filter(row => row.answer || row.notes.length);
+}
+
 export function askAnswer(tool: ToolView): string | undefined {
+  const rows = askFormRows(tool);
+  if (rows.length) return rows.map(row => row.answer || row.notes[0]?.text).join(" · ").replace(/\s+/gu, " ").slice(0, 240);
   const fields = toolFields(tool);
   const answer = jsonString(fields.answer);
   if (answer) return answer;
@@ -760,45 +881,125 @@ export function resolveFileIconMeta(
   return { path: cleaned, name, icon: iconNameFor(ftype, name), ftype, secret };
 }
 
-export function toolHeaderFileMeta(tool: ToolView): FileIconMeta | undefined {
+function isVirtualNonDiskScheme(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  const arrowRight = trimmed.includes(" → ") ? trimmed.split(" → ").at(-1)!.trim() : trimmed;
+  const withoutCount = arrowRight.replace(MULTI_FILE_COUNT_RE, "").trim();
+  if (/^file:\/\//i.test(withoutCount)) return false;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(withoutCount) || NON_FILE_SCHEME_RE.test(withoutCount);
+}
+
+export function extractFileLineNumber(rawPath: string): number | undefined {
+  const trimmed = unwrapQuotes(rawPath.trim()).replace(HASHLINE_TAG_RE, "");
+  const hashLine = /#L(\d+)(?:C\d+)?(?:-L?\d+)?$/i.exec(trimmed);
+  if (hashLine) {
+    const line = Number(hashLine[1]);
+    return Number.isInteger(line) && line >= 1 ? line : undefined;
+  }
+  const base = trimmed.replace(LINE_ANCHOR_RE, "");
+  const schemeIndex = base.indexOf("://");
+  const minColon = schemeIndex >= 0 ? schemeIndex + 3 : 1;
+  let candidate = base;
+  let line: number | undefined;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const colon = candidate.lastIndexOf(":");
+    if (colon < minColon) break;
+    if (colon === 1 && /^[A-Za-z]:/.test(candidate)) break;
+    const part = candidate.slice(colon + 1);
+    if (!READ_SELECTOR_RE.test(part)) break;
+    const match = /^(\d+)(?:[-+:]\d+)?/.exec(part);
+    if (match) {
+      const value = Number(match[1]);
+      if (Number.isInteger(value) && value >= 1) line = value;
+    }
+    candidate = candidate.slice(0, colon);
+  }
+  return line;
+}
+
+export function openableToolFilePath(
+  rawPath: string | undefined,
+  options?: { readonly allowBareName?: boolean; readonly allowDirectory?: boolean },
+): string | undefined {
+  if (rawPath === undefined || isVirtualNonDiskScheme(rawPath)) return undefined;
+  const meta = resolveFileIconMeta(rawPath, options);
+  return meta?.path;
+}
+
+export type ToolHeaderFileTarget = {
+  readonly meta: FileIconMeta;
+  readonly openablePath: string | undefined;
+  readonly line?: number;
+};
+
+export function toolHeaderFileTarget(tool: ToolView): ToolHeaderFileTarget | undefined {
   const kind = toolKind(tool);
   const fields = toolFields(tool);
+  let candidate: string | undefined;
+  let allowBareName = false;
+  let fallbackLine: number | undefined;
   if (kind === "read") {
-    const candidate = jsonString(fields.resolvedPath) ?? jsonString(fields.path) ?? jsonString(fields.file_path) ?? jsonString(fields.target);
-    return candidate ? resolveFileIconMeta(candidate, { allowBareName: true }) : undefined;
-  }
-  if (kind === "write") {
+    candidate = jsonString(fields.resolvedPath) ?? jsonString(fields.path) ?? jsonString(fields.file_path) ?? jsonString(fields.target);
+    allowBareName = true;
+    const rawLine = jsonNumber(fields.offset) ?? jsonNumber(fields.startLine) ?? jsonNumber(jsonRecord(fields.displayContent)?.startLine);
+    if (rawLine !== undefined && Number.isInteger(rawLine) && rawLine >= 1) fallbackLine = rawLine;
+  } else if (kind === "write") {
     if (fields.touchesNoFiles === true || isPlanProposeTool(tool)) return undefined;
-    const candidate = jsonString(fields.resolvedPath) ?? jsonString(fields.path) ?? jsonString(fields.file_path) ?? jsonString(fields.target);
-    return candidate ? resolveFileIconMeta(candidate, { allowBareName: true }) : undefined;
-  }
-  if (kind === "edit") {
-    const summary = editTargetSummary(tool);
-    return summary ? resolveFileIconMeta(summary.primaryPath, { allowBareName: true }) : undefined;
-  }
-  if (kind === "ast_edit") {
-    const detail = chainItemDetail(tool);
-    return detail ? resolveFileIconMeta(detail, { allowBareName: false }) : undefined;
-  }
-  if (kind === "inspect_image" || kind === "generate_image" || kind === "tts") {
-    const candidate = jsonString(fields.path) ?? jsonString(fields.output_path) ?? jsonString(fields.target);
-    return candidate ? resolveFileIconMeta(candidate, { allowBareName: false }) : undefined;
-  }
-  if (kind === "lsp") {
+    candidate = jsonString(fields.resolvedPath) ?? jsonString(fields.path) ?? jsonString(fields.file_path) ?? jsonString(fields.target);
+    allowBareName = true;
+  } else if (kind === "edit") {
+    candidate = editTargetSummary(tool)?.primaryPath;
+    allowBareName = true;
+  } else if (kind === "ast_edit") {
+    candidate = chainItemDetail(tool);
+    allowBareName = false;
+  } else if (kind === "inspect_image" || kind === "generate_image" || kind === "tts") {
+    candidate = jsonString(fields.path) ?? jsonString(fields.output_path) ?? jsonString(fields.target);
+    allowBareName = false;
+  } else if (kind === "lsp") {
     const target = jsonString(fields.target);
-    const candidate = jsonString(fields.file)
+    candidate = jsonString(fields.file)
       ?? jsonString(jsonRecord(fields.request)?.file)
       ?? (target?.includes(" · ") ? target.split(" · ").at(-1) : target);
-    return candidate ? resolveFileIconMeta(candidate, { allowBareName: false }) : undefined;
+    allowBareName = false;
+    const rawLine = jsonNumber(fields.line) ?? jsonNumber(jsonRecord(fields.request)?.line);
+    if (rawLine !== undefined && Number.isInteger(rawLine) && rawLine >= 1) fallbackLine = rawLine;
+  } else {
+    return undefined;
   }
-  return undefined;
+  if (!candidate) return undefined;
+  const meta = resolveFileIconMeta(candidate, { allowBareName });
+  if (!meta) return undefined;
+  const openablePath = isVirtualNonDiskScheme(candidate) ? undefined : meta.path;
+  const line = extractFileLineNumber(candidate) ?? fallbackLine;
+  return {
+    meta,
+    openablePath,
+    ...(line === undefined ? {} : { line }),
+  };
+}
+
+export function toolHeaderFileMeta(tool: ToolView): FileIconMeta | undefined {
+  return toolHeaderFileTarget(tool)?.meta;
+}
+
+/** Both the live Bridge and archive reader strip the raw trace after projecting it. */
+export function toolWorkTape(data: JsonValue | undefined): WorkTapeDetails {
+  const result = jsonRecord(data);
+  if (Array.isArray(result?.programChain) || Array.isArray(result?.evalHelpers)) return result as WorkTapeDetails;
+  return projectWorkTape(data);
+}
+
+function bashProgramTitle(tool: ToolView): string | undefined {
+  const chain = toolWorkTape(tool.result?.data).programChain;
+  return chain && chain.length > 1 ? summarizeChain(chain, 5, " · ") : undefined;
 }
 
 export function toolTarget(tool: ToolView): string {
   const args = jsonRecord(tool.arguments);
   const kind = toolKind(tool);
   if (kind === "edit") return editTargetSummary(tool)?.display ?? "";
-  if (kind === "bash") return jsonString(args?.command) ?? jsonString(args?.cmd) ?? "";
+  if (kind === "bash") return bashProgramTitle(tool) ?? jsonString(args?.command) ?? jsonString(args?.cmd) ?? "";
   if (kind === "find") return jsonString(args?.query) ?? jsonString(args?.pattern) ?? "";
   if (kind === "process" || kind === "agent_message" || kind === "documentation") return jsonString(args?.path) ?? jsonString(args?.target) ?? "";
   if (kind === "grep" || kind === "ast_grep" || kind === "glob") {
@@ -846,7 +1047,7 @@ export function chainItemDetail(tool: ToolView, zh = isZh()): string {
   if (kind === "edit") {
     return editTargetSummary(tool)?.display ?? jsonString(fields.summary) ?? jsonString(fields.i) ?? "";
   }
-  if (kind === "bash") return jsonString(fields.cmd) ?? jsonString(fields.command) ?? target ?? "";
+  if (kind === "bash") return bashProgramTitle(tool) ?? jsonString(fields.cmd) ?? jsonString(fields.command) ?? target ?? "";
   if (kind === "grep" || kind === "ast_grep" || kind === "glob") {
     return jsonString(fields.pattern) ?? jsonString(fields.pat) ?? target ?? toolTarget(tool);
   }
@@ -858,7 +1059,7 @@ export function chainItemDetail(tool: ToolView, zh = isZh()): string {
     return [action, subject].filter(Boolean).join(" · ");
   }
   if (kind === "browser") return [jsonString(fields.action), jsonString(fields.url) ?? target].filter(Boolean).join(" · ");
-  if (kind === "github") return jsonString(fields.op) ?? target ?? "";
+  if (kind === "github" || kind === "gitlab") return jsonString(fields.op) ?? target ?? "";
   if (kind === "eval") return jsonString(fields.lang) ?? target ?? "";
   if (kind === "todo") return jsonString(fields.op) ?? target ?? "";
   if (kind === "hub") return jsonString(fields.op) ?? target ?? jsonString(fields.hubKind) ?? "";
@@ -981,8 +1182,57 @@ export function appliedEditResults(tool: ToolView): AppliedEditResults | undefin
   return { files, partial: files.length > 0 && (rejected || tool.status === "failed" || tool.result?.isError === true || data.isError === true) };
 }
 
+export type CommandFileChange = {
+  readonly kind: "write" | "edit";
+  readonly path: string;
+  readonly args: { readonly [key: string]: JsonValue };
+  readonly fields: { readonly [key: string]: JsonValue };
+  readonly operation: "create" | "update" | "delete";
+  readonly toolCallId: string;
+  readonly parentToolCallId?: string;
+  readonly partial: boolean;
+};
+
+/** Bash/Eval's observed file I/O, not AST Edit's unrelated { file, before, after } records. */
+export function commandFileChanges(tool: ToolView): readonly CommandFileChange[] {
+  const kind = toolKind(tool);
+  if (kind !== "bash" && kind !== "eval") return [];
+  const data = toolResultFields(tool);
+  if (!Array.isArray(data.changes)) return [];
+  const partial = tool.status !== "succeeded" || tool.result?.isError === true || data.isError === true
+    || (jsonNumber(data.exitCode) ?? 0) !== 0 || data.timedOut === true;
+  return data.changes.flatMap(entry => {
+    const dispatch = jsonRecord(entry);
+    if (dispatch?.mode !== "execute" || dispatch.exitCode !== 0 || (dispatch.tool !== "write" && dispatch.tool !== "edit")) return [];
+    const args = jsonRecord(dispatch.args) ?? {};
+    const fields = jsonRecord(dispatch.inner) ?? {};
+    const path = jsonString(fields.resolvedPath) ?? jsonString(fields.path) ?? jsonString(args.path);
+    if (path === undefined) return [];
+    return [{
+      kind: dispatch.tool, path, args, fields,
+      operation: dispatch.tool === "write" ? "create" : fields.op === "delete" || args.op === "delete" ? "delete" : "update",
+      toolCallId: tool.toolCallId,
+      ...(tool.parentToolCallId === undefined ? {} : { parentToolCallId: tool.parentToolCallId }),
+      partial,
+    }];
+  });
+}
+
+function commandChangeStats(change: CommandFileChange): { add: number; del: number } {
+  const content = change.args.content;
+  return change.kind === "write"
+    ? { add: typeof content === "string" && content.length > 0 ? content.split("\n").length : 0, del: 0 }
+    : editDiffStats(change.fields.diff);
+}
+
 export function toolDiffStats(tool: ToolView): { readonly add: number; readonly del: number } {
   const kind = toolKind(tool);
+  if (kind === "bash" || kind === "eval") {
+    return commandFileChanges(tool).reduce((total, change) => {
+      const stats = commandChangeStats(change);
+      return { add: total.add + stats.add, del: total.del + stats.del };
+    }, { add: 0, del: 0 });
+  }
   const applied = appliedEditResults(tool);
   if (applied !== undefined) {
     return applied.files.reduce((total, file) => {
@@ -1075,6 +1325,11 @@ function addTurnFile(
 }
 
 function collectToolFileChanges(tool: ToolView, files: Map<string, FileChangeAcc>): void {
+  for (const change of commandFileChanges(tool)) {
+    const stats = commandChangeStats(change);
+    const status = change.operation === "create" ? "added" : change.operation === "delete" ? "deleted" : "modified";
+    addTurnFile(files, change.path, stats.add, stats.del, change.kind, change.partial, status);
+  }
   const kind = asFileEditKind(toolKind(tool));
   if (kind === undefined) return;
   const applied = appliedEditResults(tool);
@@ -1148,10 +1403,11 @@ export function hasAssistantText(segments: readonly AssistantSegment[]): boolean
 
 /* ---------- 会话级变更（右侧 Changes 页签） ---------- */
 
-/** 连续 assistant 行的闭区间；非 assistant 行切开一轮。 */
-export type AssistantRunRange = {
+/** 本轮首尾两条 assistant 行之间的闭区间。 */
+type SessionChangeTurnRange = {
   readonly start: number;
   readonly end: number;
+  readonly turnId: string | undefined;
 };
 
 export const SESSION_CHANGE_LAST_ID = "last";
@@ -1174,26 +1430,39 @@ export type SessionChangeScope = {
   readonly segments: readonly AssistantSegment[];
 };
 
-/** 非 assistant 行切开的连续 assistant 段。与对话 TurnDiffCard 的 turn 口径一致。 */
-export function assistantRunRanges(rows: readonly TimelineRow[]): readonly AssistantRunRange[] {
-  const ranges: AssistantRunRange[] = [];
+function isChangeTurnBoundary(row: TimelineRow, turnId: string | undefined): boolean {
+  return row.type === "resetBoundary" || (
+    row.type === "user" && row.pending === undefined && (turnId === undefined || row.turnId !== turnId)
+  );
+}
+
+/** 压缩提示可以出现在同一轮中。旧记录没有 turnId 时，沿用用户消息和重置边界。 */
+export function sessionChangeTurnRanges(rows: readonly TimelineRow[]): readonly SessionChangeTurnRange[] {
+  const ranges: SessionChangeTurnRange[] = [];
   let start = -1;
-  const flush = (endExclusive: number) => {
-    if (start >= 0 && endExclusive > start) ranges.push({ start, end: endExclusive - 1 });
+  let end = -1;
+  let turnId: string | undefined;
+  const flush = () => {
+    if (start >= 0) ranges.push({ start, end, turnId });
     start = -1;
+    turnId = undefined;
   };
   for (let index = 0; index < rows.length; index += 1) {
-    if (rows[index]?.type === "assistant") {
-      if (start < 0) start = index;
+    const row = rows[index]!;
+    if (row.type !== "assistant") {
+      if (isChangeTurnBoundary(row, turnId)) flush();
       continue;
     }
-    flush(index);
+    if (row.turnId !== undefined && turnId !== undefined && row.turnId !== turnId) flush();
+    if (start < 0) start = index;
+    end = index;
+    turnId ??= row.turnId;
   }
-  flush(rows.length);
+  flush();
   return ranges;
 }
 
-function rangeTurnId(rows: readonly TimelineRow[], range: AssistantRunRange): string {
+function rangeTurnId(rows: readonly TimelineRow[], range: SessionChangeTurnRange): string {
   const row = rows[range.end];
   return row?.type === "assistant" ? row.itemId : `turn:${range.start}-${range.end}`;
 }
@@ -1201,8 +1470,8 @@ function rangeTurnId(rows: readonly TimelineRow[], range: AssistantRunRange): st
 /** 与 `listSessionChangeTurns` 同一套 id：最后一段为 last，其余为该段末行 itemId。 */
 export function sessionChangeTurnIdForRange(
   rows: readonly TimelineRow[],
-  range: AssistantRunRange,
-  ranges: readonly AssistantRunRange[] = assistantRunRanges(rows),
+  range: SessionChangeTurnRange,
+  ranges: readonly SessionChangeTurnRange[] = sessionChangeTurnRanges(rows),
 ): string {
   const last = ranges[ranges.length - 1];
   if (last !== undefined && last.start === range.start && last.end === range.end) {
@@ -1211,16 +1480,11 @@ export function sessionChangeTurnIdForRange(
   return rangeTurnId(rows, range);
 }
 
-function filesInRange(rows: readonly TimelineRow[], range: AssistantRunRange): TurnFileChange[] {
-  const segments: AssistantSegment[] = [];
-  for (let i = range.start; i <= range.end; i += 1) {
-    const row = rows[i];
-    if (row?.type === "assistant") segments.push(...row.segments);
-  }
-  return collectTurnFileChanges(segments);
+function filesInRange(rows: readonly TimelineRow[], range: SessionChangeTurnRange): TurnFileChange[] {
+  return collectTurnFileChanges(segmentsInRange(rows, range));
 }
 
-function segmentsInRange(rows: readonly TimelineRow[], range: AssistantRunRange): readonly AssistantSegment[] {
+function segmentsInRange(rows: readonly TimelineRow[], range: SessionChangeTurnRange): readonly AssistantSegment[] {
   const segments: AssistantSegment[] = [];
   for (let i = range.start; i <= range.end; i += 1) {
     const row = rows[i];
@@ -1245,7 +1509,7 @@ function changePathMatches(path: string, focus: string): boolean {
 
 /** 轮次菜单：最近一轮（跟随最新段）+ 有改动的历史轮 + 本会话。 */
 export function listSessionChangeTurns(rows: readonly TimelineRow[], zh = isZh()): SessionChangeTurn[] {
-  const ranges = assistantRunRanges(rows);
+  const ranges = sessionChangeTurnRanges(rows);
   const last = ranges[ranges.length - 1];
   const items: SessionChangeTurn[] = [{
     id: SESSION_CHANGE_LAST_ID,
@@ -1287,7 +1551,7 @@ export function sessionChangeScope(rows: readonly TimelineRow[], turnId: string,
       segments,
     };
   }
-  const ranges = assistantRunRanges(rows);
+  const ranges = sessionChangeTurnRanges(rows);
   if (turnId !== SESSION_CHANGE_LAST_ID) {
     let historyIndex = 0;
     for (let index = 0; index < ranges.length - 1; index += 1) {
@@ -1317,7 +1581,7 @@ export function sessionChangeScope(rows: readonly TimelineRow[], turnId: string,
 
 /** 从后往前找改过该路径的一轮；最后一段用 last id，便于跟随新 turn。 */
 export function sessionChangeTurnIdForPath(rows: readonly TimelineRow[], path: string): string | undefined {
-  const ranges = assistantRunRanges(rows);
+  const ranges = sessionChangeTurnRanges(rows);
   for (let index = ranges.length - 1; index >= 0; index -= 1) {
     const range = ranges[index]!;
     if (!filesInRange(rows, range).some((file) => changePathMatches(file.path, path))) continue;
@@ -1327,6 +1591,22 @@ export function sessionChangeTurnIdForPath(rows: readonly TimelineRow[], path: s
 }
 
 // --- Deleted: WeakMap segment caches, session patch tree builder, todo state machine, progress aggregation ---
+
+/** 卡片摘要只保留可读文字；下划线仅在词边界成对剥离，保留 snake_case 标识符。 */
+export function stripMarkdownForSummary(text: string): string {
+  return text
+    .replace(/<!--\s*-->/g, "")
+    .replace(/^(?:[ \t]*>[ \t]?)+/gm, "")
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm, "$1")
+    .replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, "$1")
+    .replace(/`+/g, "")
+    .replace(/(\*{1,3}|~~)(?=\S)(.+?)\1/g, "$2")
+    .replace(/(^|[^\p{L}\p{N}_])(_{1,3})(?=\S)(.+?)\2(?![\p{L}\p{N}_])/gu, "$1$3")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export function batchSummary(thinking: readonly ThinkView[], tools: readonly ToolView[], zh = isZh()): BatchSummary {
   const files = new Set<string>();
@@ -1341,8 +1621,10 @@ export function batchSummary(thinking: readonly ThinkView[], tools: readonly Too
   let askFirst = "";
   let add = 0;
   let del = 0;
+  let images = 0;
   for (const tool of tools) {
     if (isAskPending(tool) || isPlanProposeTool(tool)) continue;
+    images += toolImages(tool).count;
     const kind = toolKind(tool);
     const fields = toolFields(tool);
     const path = jsonString(fields.path) ?? jsonString(fields.target);
@@ -1361,7 +1643,7 @@ export function batchSummary(thinking: readonly ThinkView[], tools: readonly Too
     }
     if (kind === "grep" || kind === "ast_grep" || kind === "glob") searches += 1;
     if (kind === "bash") commands += 1;
-    if (kind === "web" || kind === "web_search" || kind === "mcp" || kind === "browser" || kind === "github") fetches += 1;
+    if (kind === "web" || kind === "web_search" || kind === "mcp" || kind === "browser" || kind === "github" || kind === "gitlab") fetches += 1;
     if (kind === "task") {
       const list = fields.agents;
       if (Array.isArray(list)) agents += list.length;
@@ -1387,6 +1669,9 @@ export function batchSummary(thinking: readonly ThinkView[], tools: readonly Too
   if (files.size) {
     parts.push(zh ? `阅读 ${files.size} 个文件` : `Read ${files.size} ${files.size === 1 ? "file" : "files"}`);
   }
+  if (images) {
+    parts.push(zh ? `查看 ${images} 张图片` : `Viewed ${images} ${images === 1 ? "image" : "images"}`);
+  }
   if (searches) {
     parts.push(zh ? `搜索 ${searches} 次` : `${searches} ${searches === 1 ? "search" : "searches"}`);
   }
@@ -1407,7 +1692,7 @@ export function batchSummary(thinking: readonly ThinkView[], tools: readonly Too
     parts.push(zh ? `思考了 ${thinkDur}` : `Thought for ${thinkDur}`);
   }
   if (parts.length === 0 && thinking.length > 0) {
-    const preview = thinking[0]?.text.trim().replace(/\s+/g, " ") ?? "";
+    const preview = stripMarkdownForSummary(thinking[0]?.text ?? "");
     parts.push(
       preview
         ? (zh ? `思考 · ${preview.slice(0, 36)}${preview.length > 36 ? "…" : ""}` : `Thinking · ${preview.slice(0, 36)}${preview.length > 36 ? "…" : ""}`)
@@ -1604,19 +1889,6 @@ export function saPill(agent: SubagentView | string): { cls: string; label: stri
    TaskProgressDock（todolist / 本轮 diff 胶囊）空转。
    ============================================================ */
 
-function assistantSegmentsOf(rows: readonly TimelineRow[]): AssistantSegment[] {
-  const segments: AssistantSegment[] = [];
-  for (const row of rows) {
-    if (row.type === "assistant") segments.push(...row.segments);
-  }
-  return segments;
-}
-
-function lastAssistantRunRange(rows: readonly TimelineRow[]): AssistantRunRange | undefined {
-  const ranges = assistantRunRanges(rows);
-  return ranges[ranges.length - 1];
-}
-
 /** `blocked` is read-only legacy transcript compatibility, not a status offered by native Todo. */
 export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned" | "blocked";
 
@@ -1763,25 +2035,17 @@ export function todoHudVisible(todos: readonly TodoTask[]): boolean {
   return todos.some((task) => task.status === "pending" || task.status === "in_progress" || task.status === "blocked");
 }
 
-function lastUserRowIndex(rows: readonly TimelineRow[]): number {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    if (rows[index]?.type === "user") return index;
-  }
-  return -1;
-}
-
 /**
  * Session HUD: latest session todo snapshot (OMP live HUD) plus files from the
  * current turn. A new user message starts a turn — previous-turn files drop;
  * completed-only todos stay hidden, matching OMP after auto-clear / `/new`.
  */
 export function sessionTaskProgress(rows: readonly TimelineRow[]): TaskProgress {
-  const latest = collectLatestTodos(assistantSegmentsOf(rows));
+  const latest = collectLatestTodos(allAssistantSegments(rows));
   const todos = todoHudVisible(latest) ? latest : [];
-  const run = lastAssistantRunRange(rows);
-  const user = lastUserRowIndex(rows);
-  if (run === undefined || (user >= 0 && run.end < user)) {
+  const turn = sessionChangeTurnRanges(rows).at(-1);
+  if (turn === undefined || rows.slice(turn.end + 1).some((row) => isChangeTurnBoundary(row, turn.turnId))) {
     return { todos, files: [] };
   }
-  return { todos, files: collectTurnFileChanges(assistantSegmentsOf(rows.slice(run.start, run.end + 1))) };
+  return { todos, files: filesInRange(rows, turn) };
 }

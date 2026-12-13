@@ -18,6 +18,7 @@ import type {
 
 import type { OpaqueCursor } from "./conversation.js";
 import type {
+  CommandRequestId,
   EnvironmentId,
   EventCursor,
   IdempotencyKey,
@@ -55,6 +56,7 @@ import type {
 export const CLIENT_CONTRACT_VERSION = 2 as const;
 export type { WorkspaceFileTarget, WorkspaceFileInfo, WorkspaceFileText, WorkspaceFileChunkInput, WorkspaceFileChunk, WorkspaceFileWrite, WorkspaceFileSaveResult, WorkspacePathResolveInput, WorkspacePathKind, WorkspacePathResolution, WorkspacePathResolveResult, FileEncoding } from "./files.js";
 export { isSystemFilePath } from "./files.js";
+export { skillFileId, type SkillSelector } from "./skills.js";
 export type { SystemFileTarget, SystemFileInfo, SystemFileText, SystemFileChunkInput, SystemFileWrite, SystemFileSaveResult, SystemQuickKind, SystemPlaces, SystemEntry, SystemListInput, SystemDirectory, SystemFileMutationResult } from "./system-files.js";
 export type { ArtifactKind, ArtifactRecord, ArtifactListInput, ArtifactPage, ArtifactStorageState, StudioTaskStepState, JobActionsView, JobActionsRun, JobActionsJob, JobActionsStep, JobActionsFailedLog } from "@omp-studio/studio-protocol";
 export type { InteractionForm, InteractionFormField, InteractionFormSection, InteractionFormBlock, FormSpan, FormTextField, FormChoiceField, FormAnswerValue, FormAnswerData, FormOptionNote, FormSubmitValue } from "@omp-studio/studio-protocol";
@@ -108,6 +110,8 @@ export interface ClientBootstrap {
 export type ClientBootstrapBase = Omit<ClientBootstrap, "snapshot" | "stateVersion" | "cursor">;
 
 export interface CommandOptions {
+  /** Preallocated by a caller persisting the pending command before dispatch. */
+  readonly requestId?: CommandRequestId;
   /** Same key + same command must map to the same semantic input. */
   readonly idempotencyKey?: IdempotencyKey;
 }
@@ -195,9 +199,18 @@ export type {
 
 // BTW snapshot facts are protocol-owned; re-exported so surfaces and transport
 // adapters can type the side-channel without depending on studio-protocol.
+export type { TanSessionView, TanFollowUpEntry, TanStatus, SessionBranchGraph, SessionBranchComparison, SessionRewindTargetOptions } from "@omp-studio/studio-protocol";
 export type { BtwError, BtwErrorCode, BtwSnapshot, BtwStatus } from "@omp-studio/studio-protocol";
 
 export * from "./ids.js";
+export {
+  CHAT_SYSTEM_PROMPT_MAX_BYTES,
+  CHAT_WORKSPACE_ID,
+  DEFAULT_CHAT_SYSTEM_PROMPT,
+  type ChatSystemPromptConfig,
+  type ChatSystemPromptMode,
+  type SessionKind,
+} from "@omp-studio/studio-protocol";
 export * from "./read-models.js";
 export * from "./operations.js";
 export * from "./lifecycle.js";
@@ -205,6 +218,7 @@ export { eventMatchesScope } from "./scope.js";
 export * from "./model-thinking.js";
 export * from "./model-pricing.js";
 export * from "./provider-yaml-draft.js";
+export * from "./model-request-options.js";
 export * from "./conversation.js";
 export * from "./git.js";
 
@@ -214,4 +228,5 @@ export type { UpgradeOperation, UpgradeResultMap, BtwTopicSummary, BtwHistoryTur
 export * from "./model-adaptation.js";
 
 export * from "./github.js";
+export * from "./forge.js";
 export * from "./time-travel.js";

@@ -11,6 +11,8 @@ import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-in
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { createDefaultToolUiContext } from "@oh-my-pi/pi-coding-agent/tools/context";
+import { ApprovalBroker } from "@oh-my-pi/pi-coding-agent/tools/approval";
+import { elicitHandler } from "@oh-my-pi/pi-coding-agent/mcp/elicitation";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { logger, TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
@@ -69,6 +71,105 @@ function respond(port: StudioRemoteInteractionPort, value: unknown, decision: "s
 }
 
 describe("WP-041 Studio Remote Extension UI", () => {
+	test("ApprovalBroker's first external answer retains queued nested identity and never cancels its concurrent sibling", async () => {
+		const { port, resolved } = fixture();
+		const notices: unknown[] = [];
+		const gateway = new StudioInteractionGateway(undefined, notice => notices.push(notice));
+		gateway.bind(port);
+		const batch = {
+			batchId: "batch",
+			index: 0,
+			total: 2,
+			toolCalls: [
+				{ id: "eval-parent", name: "eval" },
+				{ id: "unrelated", name: "bash" },
+			],
+		};
+		const ui = createStudioRemoteUiFactory(gateway)(batch, "session");
+		batch.index = 1; // The factory captured identity, not this mutable batch index.
+		const bothOpened = Promise.withResolvers<void>();
+		let dialogs = 0;
+		const approvalUi = {
+			select: ui.select.bind(ui),
+			approve: async (...args: Parameters<NonNullable<typeof ui.approve>>) => {
+				const answer = ui.approve!(...args);
+				if (++dialogs === 2) bothOpened.resolve();
+				return answer;
+			},
+			notify: ui.notify.bind(ui),
+		};
+		const journal = SessionManager.inMemory();
+		const broker = new ApprovalBroker({
+			hasHandlers: () => true,
+			records: () => journal,
+			emit: async event => {
+				if (event.type === "tool_approval_resolved" && event.by === "extension")
+					gateway.notifyExternalApprovalResolution({ ...event, by: "extension" });
+			},
+		});
+		const request = (id: string) =>
+			broker.request(
+				approvalUi,
+				async () => ({
+					full: "Allow edit?",
+					compact: "edit",
+					tool: { name: "edit", toolCallId: id, tier: "write", source: "mode" },
+				}),
+				{
+					subject: {
+						approvalId: id,
+						sessionId: "session",
+						toolCallId: id,
+						parentToolCallId: "eval-parent",
+						toolName: "edit",
+						approvalMode: "always-ask",
+						safetyChecks: false,
+					},
+					answerable: true,
+				},
+			);
+		const first = request("child-a");
+		const second = request("child-b");
+		await bothOpened.promise;
+		expect(port.pending()?.request).toMatchObject({
+			commandId: "studio-tool:session:eval-parent:approval:child-a",
+			details: { toolCallId: "child-a", parentToolCallId: "eval-parent" },
+		});
+		expect(broker.resolve("child-b", "once")).toBe(true);
+		expect(broker.resolve("child-b", "deny")).toBe(false);
+		await expect(second).resolves.toEqual({ answer: "once", by: "extension" });
+		expect(notices).toMatchObject([
+			{
+				toolCallId: "child-b",
+				parentToolCallId: "eval-parent",
+				approved: true,
+				commandId: "studio-tool:session:eval-parent:approval:child-b",
+			},
+		]);
+		expect(port.pending()?.request.commandId).toBe("studio-tool:session:eval-parent:approval:child-a");
+		respond(port, true);
+		await expect(first).resolves.toEqual({ answer: "once", by: "local" });
+		expect(broker.resolve("child-a", "deny")).toBe(false);
+		expect(resolved).toHaveLength(1); // The externally answered queued dialog was never published.
+	});
+
+	test("a pre-aborted approval never cancels a sibling already waiting on the same UI context", async () => {
+		const { port, gateway } = fixture();
+		const ui = new StudioRemoteExtensionUiContext(gateway, "shared", "parent");
+		const prompt = (id: string) => ({
+			full: "Allow?",
+			compact: "Allow?",
+			tool: { name: "edit", toolCallId: id, tier: "write", source: "mode" } as const,
+		});
+		const first = ui.approve(prompt("first"));
+		const signal = new AbortController();
+		signal.abort();
+		await expect(ui.approve(prompt("second"), { signal: signal.signal })).rejects.toThrow("Aborted");
+		expect(port.pending()?.request.commandId).toBe("shared:approval:first");
+		respond(port, true);
+		await expect(first).resolves.toBe("once");
+	});
+
 	test("Ask custom images and note images keep their question ownership", async () => {
 		const { port, gateway } = fixture();
 		const ui = new StudioRemoteExtensionUiContext(gateway, "ask-images");
@@ -220,20 +321,15 @@ describe("WP-041 Studio Remote Extension UI", () => {
 		expect(() => ui.custom(async () => null, { signal: cancelled.signal })).toThrow("extension cancelled");
 	});
 
-	test("approveTool maps to an approval card and resolves strictly boolean", async () => {
+	test("native approval prompts keep tool metadata and settle cancellation as deny", async () => {
 		const { port, gateway, opened } = fixture();
 		const ui = new StudioRemoteExtensionUiContext(gateway, "studio-tool:call-6");
-		const promise = ui.approveTool(
-			{
-				toolName: "bash",
-				toolCallId: "call-6",
-				title: "Allow bash?",
-				reason: "exec tier",
-				details: { toolName: "bash", toolCallId: "call-6", reason: "exec tier", summary: "rm -rf x", risk: "high" },
-				approvalMode: "always-ask",
-			},
-			{ signal: undefined },
-		);
+		const prompt = {
+			full: "Allow bash?\nCommand: git status",
+			compact: "git status",
+			tool: { name: "bash", toolCallId: "call-6", tier: "exec", source: "mode" } as const,
+		};
+		const approved = ui.approve(prompt);
 		expect(opened[0]!.request).toMatchObject({
 			kind: "approval",
 			commandId: "studio-tool:call-6",
@@ -242,15 +338,8 @@ describe("WP-041 Studio Remote Extension UI", () => {
 			details: { toolName: "bash", toolCallId: "call-6", risk: "high" },
 		});
 		respond(port, true);
-		await expect(promise).resolves.toBe("once");
-		// deny: cancel resolves false
-		const denied = ui.approveTool({
-			toolName: "bash",
-			toolCallId: "call-6b",
-			title: "Allow bash?",
-			details: { toolName: "bash", toolCallId: "call-6b", summary: "x", risk: "high" },
-			approvalMode: "write",
-		});
+		await expect(approved).resolves.toBe("once");
+		const denied = ui.approve(prompt);
 		respond(port, undefined, "cancel");
 		await expect(denied).resolves.toBe("deny");
 	});
@@ -362,6 +451,36 @@ async function pendingForm(port: StudioRemoteInteractionPort) {
 }
 
 const NATIVE_FORM = `<form><input type="hidden" name="kind" value="deploy"><fieldset><legend>Storage</legend><p>Database?</p><label><input type="radio" name="db" value="sqlite" checked>SQLite</label><label><input type="radio" name="db" value="pg">Postgres</label><label>Replicas<input type="number" name="replicas" value="2" min="1" required></label></fieldset></form>`;
+
+describe("Studio MCP elicitation", () => {
+	test.each([
+		{
+			decision: "submit" as const,
+			value: { data: { port: 42 } },
+			expected: { action: "accept", content: { port: 42 } },
+		},
+		{ decision: "cancel" as const, value: { action: "decline" }, expected: { action: "decline" } },
+		{ decision: "cancel" as const, value: undefined, expected: { action: "cancel" } },
+		{ decision: "submit" as const, value: { data: { port: 42 }, timedOut: true }, expected: { action: "cancel" } },
+	])("resolves $expected.action from the native MCP handler", async ({ decision, value, expected }) => {
+		const { gateway, port, resolved } = fixture();
+		const ui = new StudioRemoteExtensionUiContext(gateway, "mcp:request");
+		const elicit = elicitHandler({ hasUI: true, ui })!;
+		const result = elicit(
+			"demo",
+			{
+				message: "Choose a port",
+				requestedSchema: { type: "object", properties: { port: { type: "integer" } } },
+			},
+			undefined,
+		);
+		const pending = await pendingForm(port);
+		expect(pending.request).toMatchObject({ declinable: true });
+		respond(port, value, decision);
+		await expect(result).resolves.toEqual(expected);
+		expect(resolved[0]?.outcome).toBe(expected.action === "accept" ? "submitted" : "cancelled");
+	});
+});
 
 describe("Studio native HTML form UI", () => {
 	test("uses the native parsed form and only exposes summary metadata until the transient read", async () => {

@@ -17,6 +17,8 @@
  */
 
 import type { ClientTransport } from "@omp-studio/client-contract";
+import type { WorkspaceRegistry } from "@omp-studio/studio-host";
+import type { DesktopAttentionSnapshot, DesktopShellPrefs } from "./chrome-notify-shared.js";
 
 /** Public Host availability as surfaced to the window (no secrets). */
 export type DesktopRuntimeStatus = "ready" | "read-only";
@@ -53,6 +55,7 @@ export interface DesktopHostComposition {
   ): Promise<void>;
   /** Main-only reversible native extension gate; never used by forced teardown. */
   confirmClose?(): Promise<boolean>;
+  inputPreferences?(): Promise<import("@omp-studio/studio-protocol").InputPreferences | undefined>;
   /** Graceful close: client-session close, Host shutdown, authority release. */
   shutdown(): Promise<void>;
   /**
@@ -60,6 +63,8 @@ export interface DesktopHostComposition {
    * gate for the tray quit confirmation; never surfaced to the renderer.
    */
   isBusy(): boolean;
+  /** Informational live-snapshot total; pending schedules never make isBusy true. */
+  scheduledPromptsCount?(): number;
   /** Main-only maintenance; absent when managed installation is unavailable. */
   rollbackRuntime?(): Promise<void>;
   pruneRuntimes?(): Promise<void>;
@@ -69,6 +74,7 @@ export interface DesktopHostComposition {
    * has no session cleanup wired.
    */
   deleteWorkspaceSessions?(cwd: string, retainForWorkspace?: string): Promise<{ readonly deleted: number; readonly warnings: number }>;
+  moveWorkspace?(registry: WorkspaceRegistry, workspaceId: string, destination: string): Promise<void>;
   updateRestartBlocker?(): string | undefined;
   prepareUpdateRestart?(onShutdownStarted?: () => void): Promise<void>;
 }
@@ -110,6 +116,10 @@ export type DesktopWindowFactory = (context: DesktopWindowContext) => Promise<De
 export interface DesktopTray {
   /** Update tray menu and tooltip copy when the active UI language changes. */
   setLocale?(locale: string): void;
+  /** Update live tray tooltip, icon badge, and active session shortcuts. */
+  setAttention?(attention: DesktopAttentionSnapshot): void;
+  /** Update tray preferences (e.g. DND checkbox, session list visibility). */
+  setPrefs?(prefs: DesktopShellPrefs): void;
   /**
    * Best-effort one-time notification for the first close-to-tray hide.
    * Optional because non-Windows trays cannot show a balloon.
@@ -196,7 +206,9 @@ export interface DesktopApplicationDeps {
   }) => DesktopTray | undefined;
   /** Native confirmation before a tray-initiated quit while sessions are busy. */
   readonly confirmBeforeQuit?: () => Promise<boolean>;
-  readonly confirmQuitWhileBusy?: () => Promise<boolean>;
+  readonly confirmInputExit?: () => Promise<boolean>;
+  readonly showRepeatExitHint?: () => void;
+  readonly confirmQuitWhileBusy?: (context?: { readonly busy: boolean; readonly scheduledPromptsCount: number }) => Promise<boolean>;
   /** Actually quit the app (Electron `app.quit()` in production). */
   readonly quit: () => void;
   readonly log?: (message: string) => void;

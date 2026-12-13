@@ -1,7 +1,9 @@
+import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
 import { describe, expect, it, vi } from "vitest";
 import { builtInPresets, createDefaultLayout, locatePanel } from "./model";
 import { DockStore, dockProjectKey } from "./store";
 import type { DockScope } from "./types";
+import { WorkbenchWindows } from "./windows";
 
 class MemoryStorage implements Storage {
   readonly data = new Map<string, string>();
@@ -388,6 +390,24 @@ describe("dock persistence and session scope", () => {
 });
 
 describe("dock presets and preview", () => {
+  it("rebinds a view's document and scope without publishing the previous conversation's tool layout", () => {
+    const store = new DockStore(null), windows = new WorkbenchWindows();
+    store.updatePreferences({ inherit: false });
+    const releaseFirst = store.bindWindows(windows, "document-a", "A", { scope: a, preview: false });
+    store.dispatch({ type: "move", panels: ["git"], target: { region: "float" } });
+    const original = windows.getSnapshot().records.find(record => record.content.kind === "tools")!;
+    expect(original.content.documentId).toBe("document-a");
+    releaseFirst();
+    const published: string[][] = [];
+    const stop = windows.subscribe(() => published.push(windows.getSnapshot().records.filter(record => record.content.kind === "tools").map(record => record.content.documentId)));
+    const releaseNext = store.bindWindows(windows, "document-b", "B", { scope: b, preview: false });
+    expect(store.getSnapshot().scope).toEqual(b);
+    expect(store.getSnapshot().layout.floats).toHaveLength(0);
+    expect(windows.get(original.id)?.content.documentId).toBe("document-a");
+    expect(published.flat()).not.toContain("document-b");
+    releaseNext(); stop(); store.dispose();
+  });
+
   it("saves, renames and updates custom templates without implicitly modifying them", () => {
     const { store, storage } = setup();
     openGit(store);
@@ -846,4 +866,40 @@ describe("per-region panel instances", () => {
     expect(layout(store).cards.files.collapsed).toBe(false);
     expect(store.getSnapshot().canUndo).toBe(undo);
   });
+});
+
+it("gives a Chat its compact context rail and restores the project's panels on return", () => {
+  const store = new DockStore(null);
+  const project = { target: "local", project: "notes", session: "agent" };
+  store.switchScope(project, false);
+  const before = store.getSnapshot().layout;
+  store.switchScope({ target: "local", project: CHAT_WORKSPACE_ID, session: "writing", draft: true }, false);
+  const chat = store.getSnapshot().layout;
+  expect(chat.rail).toMatchObject({ mode: "compact", panels: ["context"] });
+  expect(chat.left.panels).toEqual([]);
+  expect(chat.right.visible || chat.bottom.visible).toBe(false);
+  expect(store.getSnapshot().modified).toBe(false);
+
+  store.dispatch({ type: "move", panels: ["token-counter"], target: { region: "bottom" } });
+  const preset = store.savePreset("Chat tools");
+  const customized = store.getSnapshot().layout;
+  store.dispatch({ type: "hide", panels: ["token-counter"] });
+  store.resetPreset();
+  expect(store.getSnapshot().layout).toEqual(customized);
+
+  store.applyPreset("debug");
+  expect(store.getSnapshot().layout.rail.panels).toEqual(["context"]);
+  expect(store.getSnapshot().layout.bottom.groups).toEqual([]);
+  expect(locatePanel(store.getSnapshot().layout, "git")).toBeUndefined();
+  expect(store.getSnapshot().modified).toBe(false);
+  store.applyPreset("default");
+  expect(store.getSnapshot().layout).toEqual(chat);
+  store.applyPreset(preset);
+  expect(store.getSnapshot().layout).toEqual(customized);
+  store.resetFactory();
+  expect(store.getSnapshot().layout).toEqual(chat);
+
+  store.switchScope(project, false);
+  expect(store.getSnapshot().layout).toEqual(before);
+  store.dispose();
 });

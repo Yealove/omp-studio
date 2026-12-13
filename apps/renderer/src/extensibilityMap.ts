@@ -10,6 +10,11 @@ import type { DrawerItem, PluginPreview, SkillPreview } from "./skillsPreview";
 export function skillToPreview(skill: SkillRecord): SkillPreview {
   return {
     kind: "skill",
+    ...(skill.sourceKind === "managed" ? { learned: true } : {}),
+    ...(skill.provenance ? { provenance: skill.provenance } : {}),
+    ...(skill.fileId ? { fileId: skill.fileId } : {}),
+    ...(skill.providerId ? { providerId: skill.providerId } : {}),
+    hostInventory: true,
     name: skill.name,
     desc: skill.desc,
     src: skill.sourceLabel,

@@ -12,10 +12,13 @@
  */
 
 import { isJudgmentApi } from "@oh-my-pi/pi-ai";
+import { addCallAiu, callAiu, NANO_AIU_PER_CREDIT, type AiuTotals } from "../session/aiu-billing";
 import type { SessionEntry } from "../session/session-entries";
 import { cfgSessionWarnCost, cfgSessionMaxCost } from "../session/settings";
 import type { Settings } from "../config/settings";
 import type { StudioSessionTelemetry } from "./bridge-protocol";
+import type { GenerationSpeedTelemetry, ReportedCredits, SessionCopilotCredits } from "./generated/contracts/telemetry";
+import { buildGenerationSpeedTelemetry } from "./generation-speed";
 
 /** Hidden CLI argument handled by `cli.ts` before command dispatch. */
 export const STUDIO_SESSION_TELEMETRY_PROBE_ARG = "--studio-session-telemetry-probe";
@@ -28,7 +31,11 @@ export const STUDIO_SESSION_TELEMETRY_PROBE_ARG = "--studio-session-telemetry-pr
  * available port degrades to zeros instead of throwing.
  */
 export interface StudioTelemetrySessionPort {
-	sessionManager?: { getEntriesView(): readonly SessionEntry[] };
+	sessionManager?: {
+		getEntriesView(): readonly SessionEntry[];
+		getBranchView?(): readonly SessionEntry[];
+		getUsageStatistics?(): { aiuNano: number; aiuUnknownCalls: number };
+	};
 	readonly settings?: Settings;
 	readonly costGate?: { spent: number; check(): unknown };
 	getAdvisorCost?(): number;
@@ -43,6 +50,7 @@ export interface StudioTelemetrySessionPort {
 			total: number;
 		};
 		cost: number;
+		aiu?: AiuTotals;
 		editRejections?: Record<string, number>;
 	};
 	getContextBreakdown():
@@ -64,6 +72,8 @@ export interface BuildStudioSessionTelemetryInput {
 	readonly sessionId: string;
 	readonly session: StudioTelemetrySessionPort;
 	readonly capturedAt: string;
+	/** Live collectors supply their snapshot; archive readers reconstruct from the branch. */
+	readonly generationSpeed?: GenerationSpeedTelemetry;
 }
 
 interface TelemetryUsageShape {
@@ -76,6 +86,7 @@ interface TelemetryUsageShape {
 	duration?: number;
 	/** Time to first token in milliseconds, measured by the client. */
 	ttft?: number;
+	completedAt?: number;
 	usage?: {
 		input?: number;
 		output?: number;
@@ -102,7 +113,28 @@ function usageValue(value: number | undefined): number {
 	return finiteNonNegative(typeof value === "number" ? value : 0);
 }
 
-type UsageBreakdown = Pick<StudioSessionTelemetry, "offTranscript" | "decisionModels">;
+type UsageBreakdown = Pick<StudioSessionTelemetry, "offTranscript" | "decisionModels"> & { retryAiu?: AiuTotals };
+
+function reportedCredits(totals: AiuTotals): ReportedCredits {
+	return { reported: totals.nano / NANO_AIU_PER_CREDIT, unreportedCalls: totals.unknownCalls };
+}
+
+function copilotCredits(
+	total: AiuTotals | undefined,
+	own: { aiuNano: number; aiuUnknownCalls: number } | undefined,
+	retry: AiuTotals | undefined,
+): SessionCopilotCredits | undefined {
+	if (!total) return undefined;
+	const subagents = own && { nano: total.nano - own.aiuNano, unknownCalls: total.unknownCalls - own.aiuUnknownCalls };
+	return {
+		unit: "credits",
+		...reportedCredits(total),
+		...(subagents && (subagents.nano > 0 || subagents.unknownCalls > 0)
+			? { subagents: reportedCredits(subagents) }
+			: {}),
+		...(retry && (retry.nano > 0 || retry.unknownCalls > 0) ? { retries: reportedCredits(retry) } : {}),
+	};
+}
 const auxiliaryKind = (purpose: string): "title" | "jobCaption" | "judge" | "cacheWarming" | undefined => {
 	switch (purpose.split(":")[0]) {
 		case "title":
@@ -127,6 +159,7 @@ const usageBreakdowns = new WeakMap<
 		lastId?: string;
 		auxiliary: Map<string, NonNullable<UsageBreakdown["offTranscript"]>[number]>;
 		decisions: Map<string, NonNullable<UsageBreakdown["decisionModels"]>[number]>;
+		retryAiu: AiuTotals;
 	}
 >();
 
@@ -134,12 +167,16 @@ function usageBreakdown(entries: readonly SessionEntry[] | undefined): UsageBrea
 	if (!entries) return {};
 	let cursor = usageBreakdowns.get(entries);
 	if (!cursor || entries.length < cursor.count || entries[cursor.count - 1]?.id !== cursor.lastId) {
-		cursor = { count: 0, auxiliary: new Map(), decisions: new Map() };
+		cursor = { count: 0, auxiliary: new Map(), decisions: new Map(), retryAiu: { nano: 0, unknownCalls: 0 } };
 		usageBreakdowns.set(entries, cursor);
 	}
 	for (let index = cursor.count; index < entries.length; index++) {
 		const entry = entries[index];
-		if (entry?.type !== "model_usage" || entry.purpose === "discarded-turn") continue;
+		if (entry?.type !== "model_usage") continue;
+		if (entry.purpose === "discarded-turn") {
+			addCallAiu(cursor.retryAiu, callAiu(entry));
+			continue;
+		}
 		const tokens = entry.usage.totalTokens;
 		const kind = auxiliaryKind(entry.purpose);
 		if (kind !== undefined) {
@@ -164,6 +201,7 @@ function usageBreakdown(entries: readonly SessionEntry[] | undefined): UsageBrea
 	return {
 		offTranscript: [...cursor.auxiliary.values()],
 		decisionModels: [...cursor.decisions.values()].sort((left, right) => right.tokens - left.tokens).slice(0, 32),
+		retryAiu: cursor.retryAiu,
 	};
 }
 
@@ -186,10 +224,13 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 	const context = typeof session.getContextBreakdown === "function" ? session.getContextBreakdown() : undefined;
 	const tokens = stats.tokens;
 	const contextKnown = context !== undefined && Number.isFinite(context.contextWindow) && context.contextWindow > 0;
+	const { retryAiu, ...breakdown } = usageBreakdown(session.sessionManager?.getEntriesView?.());
+	const credits = stats.aiu && copilotCredits(stats.aiu, session.sessionManager?.getUsageStatistics?.(), retryAiu);
 	const telemetry: StudioSessionTelemetry = {
 		sessionId: input.sessionId,
 		capturedAt: input.capturedAt,
-		...usageBreakdown(session.sessionManager?.getEntriesView?.()),
+		...breakdown,
+		...(credits ? { copilotCredits: credits } : {}),
 		...(session.costGate ? { treeCost: finiteNonNegative(session.costGate.spent) } : {}),
 		...(session.settings && session.costGate
 			? {
@@ -247,12 +288,19 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 	}
 	if (assistant?.usage) {
 		const usage = assistant.usage;
+		const end =
+			assistant.completedAt ??
+			(typeof assistant.timestamp === "number" && Number.isFinite(assistant.duration) && assistant.duration! >= 0
+				? assistant.timestamp + assistant.duration!
+				: undefined);
 		const completedAt =
-			typeof assistant.timestamp === "number"
-				? new Date(assistant.timestamp).toISOString()
-				: typeof assistant.timestamp === "string" && assistant.timestamp.length > 0
-					? assistant.timestamp
-					: telemetry.capturedAt;
+			typeof end === "number" && Number.isFinite(end)
+				? new Date(end).toISOString()
+				: typeof assistant.timestamp === "number"
+					? new Date(assistant.timestamp).toISOString()
+					: typeof assistant.timestamp === "string" && assistant.timestamp.length > 0
+						? assistant.timestamp
+						: telemetry.capturedAt;
 		// `assistant.duration` is the provider request wall time measured by
 		// the client — the same source the status line's tok/s uses. Mirror
 		// utils/token-rate.ts: skip sub-100ms requests so TPS stays sane.
@@ -301,5 +349,8 @@ export function buildStudioSessionTelemetry(input: BuildStudioSessionTelemetryIn
 		telemetry.advisorCost = advisorCost;
 	if (typeof assistant?.model === "string") telemetry.requestedModel = assistant.model.slice(0, 256);
 	if (typeof assistant?.upstreamModel === "string") telemetry.servedModel = assistant.upstreamModel.slice(0, 256);
+	telemetry.generationSpeed =
+		input.generationSpeed ??
+		buildGenerationSpeedTelemetry(input.sessionId, messages, session.sessionManager?.getBranchView?.());
 	return telemetry;
 }

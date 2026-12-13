@@ -1,6 +1,8 @@
+import { nativeFormAnswer } from "./services/form-presentation";
 import * as crypto from "node:crypto";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { ToolCallContext } from "@oh-my-pi/pi-agent-core";
+import type { ApprovalUI } from "../tools/approval";
 import { parseHtmlForm } from "../tools/html-form/parse";
 import { presentHtmlForm } from "./services/form-presentation";
 import { validateAskAnswerPayload } from "./ask-attachments-protocol";
@@ -11,12 +13,12 @@ import type {
 	ExtensionAskDialogResult,
 	ExtensionAskDialogResultItem,
 	ExtensionApprovalAnswer,
-	ExtensionApprovalGrant,
 	ExtensionApprovalPrompt,
 	ExtensionCustomFactory,
 	ExtensionCustomOptions,
 	ExtensionFormDialogOptions,
 	ExtensionFormDialogResult,
+	ExtensionFormDismissal,
 	ExtensionTheme,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
@@ -47,12 +49,21 @@ function toolCallCommandId(toolCall: ToolCallContext | undefined, sessionId?: st
 	const prefix = `studio-tool:${sessionId ? `${sessionId}:` : ""}`;
 	if (toolCall === undefined) return `${prefix}${crypto.randomUUID()}`;
 	const current = toolCall.toolCalls[toolCall.index];
-	return `${prefix}${current?.id ?? "unknown"}`;
+	return `${prefix}${current?.id ?? crypto.randomUUID()}`;
 }
 
 export type StudioUiGateway = Pick<
 	StudioInteractionGateway,
-	"select" | "ask" | "form" | "confirm" | "input" | "approve" | "editor" | "cancelCommand" | "notify"
+	| "select"
+	| "ask"
+	| "form"
+	| "declinableFormDialog"
+	| "confirm"
+	| "input"
+	| "approve"
+	| "editor"
+	| "cancelCommand"
+	| "notify"
 > & { readonly generation?: number };
 
 function isOtherOption(option: ExtensionUISelectItem): boolean {
@@ -156,7 +167,7 @@ export function mapAskDialogValue(
  * manipulation) are safe no-ops or explicit "not supported" failures — they
  * never touch the Bridge.
  */
-export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
+export class StudioRemoteExtensionUiContext implements ExtensionUIContext, ApprovalUI {
 	readonly ptyMode = "headless" as const;
 	// Stock React rendering keeps the original transcript; TUI component redraws have no effect.
 	rerenderMessage(_timestamp: number): void {}
@@ -170,6 +181,7 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 	constructor(
 		private readonly gateway: StudioUiGateway,
 		private readonly commandId: string,
+		private readonly toolCallId?: string,
 	) {
 		this.#gatewayGeneration = gateway.generation;
 	}
@@ -265,7 +277,39 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 			dialogOptions,
 		);
 		if (answered?.timedOut) dialogOptions?.onTimeout?.();
-		return answered;
+		return answered && nativeFormAnswer(answered);
+	};
+
+	declinableFormDialog = async (
+		html: string,
+		dialogOptions?: ExtensionUIDialogOptions,
+	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal> => {
+		try {
+			this.#assertCurrent();
+			dialogOptions?.signal?.throwIfAborted();
+			const form = await presentHtmlForm(parseHtmlForm(html), {
+				cwd: process.cwd(),
+				acceptImages: dialogOptions?.acceptImages === true,
+				signal: dialogOptions?.signal,
+			});
+			const answered = await this.#runWithCancel(
+				() =>
+					this.gateway.declinableFormDialog({
+						commandId: this.commandId,
+						title: runtimeText("MCP 请求信息", "MCP information request"),
+						form: { ...form, declinable: true },
+						declinable: true,
+						signal: dialogOptions?.signal,
+						...(dialogOptions?.timeout === undefined ? {} : { timeoutMs: dialogOptions.timeout }),
+					}),
+				dialogOptions,
+			);
+			if (typeof answered !== "string" && (answered.timedOut || answered.abandoned)) return "cancel";
+			return typeof answered === "string" ? answered : nativeFormAnswer(answered);
+		} catch (error) {
+			if (dialogOptions?.signal?.aborted) return "cancel";
+			throw error;
+		}
 	};
 
 	async confirm(title: string, message: string, dialogOptions?: ExtensionUIDialogOptions): Promise<boolean> {
@@ -292,50 +336,37 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 		);
 	}
 
-	async approveTool(
-		input: {
-			toolName: string;
-			toolCallId: string;
-			title: string;
-			reason?: string;
-			details: unknown;
-			approvalMode: "always-ask" | "always-ask-cached" | "write" | "yolo";
-			session?: string;
-			grants?: readonly ExtensionApprovalGrant[];
-		},
-		options?: ExtensionUIDialogOptions,
-	): Promise<ExtensionApprovalAnswer> {
-		return await this.#runWithCancel(
-			() =>
-				this.gateway.approve({
-					commandId: this.commandId,
-					title: input.title,
-					approvalType: input.toolName,
-					details: input.details,
-					...(input.session === undefined ? {} : { session: input.session }),
-					...(input.grants === undefined ? {} : { grants: input.grants }),
-				}),
-			options,
-		);
-	}
-
-	/** Built-in tool approvals: the prompt text is all upstream passes, so the card shows it as the summary. */
 	async approve(
 		prompt: ExtensionApprovalPrompt,
 		options?: ExtensionUIDialogOptions,
 	): Promise<ExtensionApprovalAnswer> {
 		const [title = "Approve tool call?"] = prompt.full.split("\n", 1);
+		const tool = prompt.tool;
+		const nested = tool !== undefined && this.toolCallId !== undefined && tool.toolCallId !== this.toolCallId;
+		const commandId = nested ? `${this.commandId}:approval:${tool.toolCallId}` : this.commandId;
+		const risk = { read: "low", write: "medium", exec: "high" } as const;
 		return await this.#runWithCancel(
 			() =>
 				this.gateway.approve({
-					commandId: this.commandId,
+					commandId,
 					title,
-					approvalType: "tool",
-					details: { summary: prompt.full, compact: prompt.compact },
+					approvalType: tool?.name ?? "tool",
+					details: {
+						summary: prompt.full,
+						compact: prompt.compact,
+						...(tool && {
+							toolName: tool.name,
+							toolCallId: tool.toolCallId,
+							...(nested ? { parentToolCallId: this.toolCallId } : {}),
+							source: tool.source,
+							risk: risk[tool.tier],
+						}),
+					},
 					...(prompt.session === undefined ? {} : { session: prompt.session }),
 					...(prompt.grants === undefined ? {} : { grants: prompt.grants }),
 				}),
 			options,
+			commandId,
 		);
 	}
 
@@ -448,7 +479,11 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 	 * Abort / timeout handling: cancel the Remote interaction and surface an
 	 * AbortError so the Ask fallback converges and no card is left behind.
 	 */
-	async #runWithCancel<T>(run: () => Promise<T>, dialogOptions?: ExtensionUIDialogOptions): Promise<T> {
+	async #runWithCancel<T>(
+		run: () => Promise<T>,
+		dialogOptions?: ExtensionUIDialogOptions,
+		commandId = this.commandId,
+	): Promise<T> {
 		this.#assertCurrent();
 		const signal = dialogOptions?.signal;
 		if (signal === undefined) {
@@ -460,16 +495,13 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 			const reason = signal.reason;
 			return reason instanceof DOMException && reason.name === "TimeoutError" ? "expired" : "aborted";
 		};
-		if (signal.aborted) {
-			const outcome = abortOutcome();
-			this.#cancel(outcome === "expired" ? "Interaction expired" : "Interaction aborted", outcome);
-			throw new DOMException("Aborted", "AbortError");
-		}
+		// No dialog was opened yet: never cancel another concurrent request.
+		if (signal.aborted) throw new DOMException("Aborted", "AbortError");
 		let cancelled = false;
 		const onAbort = () => {
 			cancelled = true;
 			const outcome = abortOutcome();
-			this.#cancel(outcome === "expired" ? "Interaction expired" : "Interaction aborted", outcome);
+			this.#cancel(commandId, outcome === "expired" ? "Interaction expired" : "Interaction aborted", outcome);
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		try {
@@ -485,10 +517,10 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
 		}
 	}
 
-	#cancel(reason: string, outcome: "aborted" | "expired" = "aborted"): void {
+	#cancel(commandId: string, reason: string, outcome: "aborted" | "expired" = "aborted"): void {
 		try {
 			this.#assertCurrent();
-			this.gateway.cancelCommand(this.commandId, reason, outcome);
+			this.gateway.cancelCommand(commandId, reason, outcome);
 		} catch {
 			// Interaction already resolved or closed; nothing to cancel.
 		}
@@ -501,5 +533,10 @@ export class StudioRemoteExtensionUiContext implements ExtensionUIContext {
  * commandId reused across that call's questions.
  */
 export function createStudioRemoteUiFactory(gateway: StudioUiGateway): ToolUiFactory {
-	return (toolCall, sessionId) => new StudioRemoteExtensionUiContext(gateway, toolCallCommandId(toolCall, sessionId));
+	return (toolCall, sessionId) =>
+		new StudioRemoteExtensionUiContext(
+			gateway,
+			toolCallCommandId(toolCall, sessionId),
+			toolCall?.toolCalls[toolCall.index]?.id,
+		);
 }

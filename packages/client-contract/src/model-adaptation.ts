@@ -1,9 +1,11 @@
 import type { ModelThinkingConfig } from "./model-thinking.js";
 import type { ModelKind } from "./model-kinds.js";
+import type { RuntimeModelPricingStatus } from "@omp-studio/studio-protocol";
+import type { ModelCostMeta, ModelPricingMeta } from "./read-models.js";
 
 export interface SnapcompactShape { readonly variant: string; readonly frameSize?: number }
 
-export const MODEL_PARAMETER_FIELDS = ["contextWindow", "maxContextWindow", "maxTokens", "reasoning", "thinkingConfig", "snapcompactShape"] as const;
+export const MODEL_PARAMETER_FIELDS = ["contextWindow", "maxContextWindow", "maxTokens", "reasoning", "thinkingConfig", "snapcompactShape", "image", "tools", "cost"] as const;
 export type ModelParameterField = (typeof MODEL_PARAMETER_FIELDS)[number];
 
 /** Only fields that models.yml can express. Missing means unknown/inherited. */
@@ -14,6 +16,9 @@ export interface ModelParameterValues {
   readonly reasoning?: boolean;
   readonly thinkingConfig?: ModelThinkingConfig | null;
   readonly snapcompactShape?: SnapcompactShape;
+  readonly image?: boolean;
+  readonly tools?: boolean;
+  readonly cost?: ModelCostMeta;
 }
 
 export interface ModelParameterOrigin {
@@ -24,10 +29,15 @@ export interface ModelParameterOrigin {
 export type ModelParameterSources = Readonly<Partial<Record<ModelParameterField, ModelParameterOrigin>>>;
 
 export interface ModelAdaptationCandidate {
+  readonly intelligenceScore?: number;
+  readonly pricingStatus?: RuntimeModelPricingStatus;
+  readonly pricing?: ModelPricingMeta;
   readonly kind?: ModelKind;
   readonly webSearch?: string;
   readonly key: string;
   readonly provider: string;
+  /** Native backend identity when it differs from the credential-bearing provider. */
+  readonly providerType?: string;
   readonly id: string;
   readonly name: string;
   readonly api: string;
@@ -58,9 +68,13 @@ export interface ModelCatalogStatus {
   readonly version: string;
   readonly upstreamCommit: string;
   readonly source: "builtin" | "updated";
+  readonly sourceProvider?: string;
+  readonly fetchedAt?: string;
 }
 
 export interface ModelNativeProviderInfo {
+  /** First UTC instant when the upstream policy disables this provider. */
+  readonly disabledFrom?: string;
   readonly id: string;
   readonly name: string;
   readonly credentialScoped: boolean;
@@ -75,6 +89,8 @@ export interface ModelCatalogDocument {
   readonly schemaVersion: 1;
   readonly version: string;
   readonly upstreamCommit: string;
+  readonly sourceProvider?: string;
+  readonly fetchedAt?: string;
   readonly entries: readonly ModelAdaptationCandidate[];
 }
 
@@ -82,6 +98,8 @@ export interface ModelCatalogRefreshResult {
   readonly updated: boolean;
   readonly catalog: ModelCatalogStatus;
   readonly message: string;
+  readonly sourceProvider?: string;
+  readonly backfilledModels?: number;
 }
 
 /** Merge by presence, including explicit false/null, never by truthiness. */

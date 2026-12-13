@@ -5,7 +5,7 @@ import type { DesktopCapture } from "@oh-my-pi/pi-natives";
 import type { AgentSession } from "../../session/agent-session";
 import type { SessionManager } from "../../session/session-manager";
 import { cfgComputerEnabled } from "../../tools/settings";
-import { computerPreludeAvailableForOwner, revokeComputerControlForOwner } from "../../tools/computer/supervisor";
+import { computerPreludeAvailableForOwner } from "../../tools/computer/owner-state";
 import { registerComputerScope, type ComputerLifecycleEvent } from "../computer-runtime-lifecycle";
 import type {
 	ComputerAction,
@@ -23,6 +23,7 @@ import { ComputerControlPolicy, type ComputerContinueIntent } from "./computer-c
 import { createComputerObserver, type ComputerObserver } from "./computer-observer";
 import { ComputerWorkspaceMedia } from "./computer-workspace-media";
 import { ownedStudioSessions, ownedStudioSessionAgent } from "./owned-sessions";
+import { revokeStudioComputerControl } from "./studio-thread-service";
 import { SessionControlError } from "./session-control-service";
 import continuePrompt from "./computer-continue.md" with { type: "text" };
 
@@ -110,6 +111,12 @@ export class StudioComputerWorkspaceService {
 			deliver: (id, toolCallId, result) => this.#deliver(id, toolCallId, result),
 		});
 	}
+	get running(): boolean {
+		if (this.#flight || this.#settlements.size > 0 || this.#frameWrites.size > 0) return true;
+		for (const action of this.#actions.values())
+			if (action.status === "running" || action.status === "waiting") return true;
+		return false;
+	}
 	#now(): number {
 		return this.#options.now?.() ?? Date.now();
 	}
@@ -172,13 +179,12 @@ export class StudioComputerWorkspaceService {
 					await manager.flush();
 				},
 				cancel: async () => {
+					const revoke = this.#options.revoke;
 					await Promise.all(
-						this.#owned()
-							.map(session => session.studioEvalKernelOwnerId)
-							.filter((owner): owner is string => !!owner)
-							.map(owner =>
-								this.#options.revoke ? this.#options.revoke(owner) : revokeComputerControlForOwner(owner, true),
-							),
+						this.#owned().map(session => {
+							if (!revoke) return revokeStudioComputerControl(session);
+							if (session.studioEvalKernelOwnerId) return revoke(session.studioEvalKernelOwnerId);
+						}),
 					);
 				},
 				changed: () => this.#stateChanged(),
@@ -504,8 +510,6 @@ export class StudioComputerWorkspaceService {
 			case "computer.control.continue":
 				return this.#continue(operation.revision);
 			case "computer.observe.open": {
-				if (!operation.consumerId || operation.consumerId.length > 512)
-					throw new SessionControlError("INVALID_ARGUMENT", "Observation consumer identity is required");
 				const existing = [...this.#leases.values()].find(
 					lease => lease.consumerId === operation.consumerId && lease.sessionId === operation.sessionId,
 				);

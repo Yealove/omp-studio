@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { AskActions, AskBody, AskHead } from "./AskCard";
 import { ASK_GENIE_HOLD_MS, ASK_GENIE_MS } from "./askGenie";
 import { MOTION_SLACK_MS, motionReduced } from "../motion";
 import { TAB_PANE_MS } from "../pageTransition";
-import { askAnswered, initialAskAnswer, nextPicked, patchAskAnswer } from "./askContent";
-import { PlanCard } from "./PlanCard";
+import { askAnswered, askCardShortcut, initialAskAnswer, nextPicked, patchAskAnswer, questionSummary } from "./askContent";
+import { lazyPanel } from "../DeferredPanel";
+const PlanCard = lazyPanel(() => import("./PlanCard").then(module => ({ default: module.PlanCard })));
 import { type DeckQueue } from "./PromptHead";
 import { NO_ASK_ANSWER, type AskHeader, type DeckAskAnswer, type DeckAskQuestion } from "./types";
 import type { SlideDir } from "../pageTransition";
-import type { FormSubmitValue } from "@omp-studio/studio-protocol";
+import type { FormSubmitValue, FormDismissValue } from "@omp-studio/studio-protocol";
 import { FormCard } from "./FormCard";
 import { QuestionHeightHandle } from "./QuestionHeightHandle";
 import type { FormSession } from "./FormSession";
@@ -127,7 +128,7 @@ export function QueuedDeck({
   readonly onCurrentKind?: (kind: "plan" | "ask" | null) => void;
   readonly onAskSubmit?: (item: QueuedAskItem, answer: DeckAskAnswer) => boolean | Promise<boolean>;
   readonly onAskCancel?: (item: QueuedAskItem) => boolean | Promise<boolean>;
-  readonly onFormRespond?: (item: QueuedFormItem, decision: "submit" | "cancel", value?: FormSubmitValue) => void | Promise<boolean>;
+  readonly onFormRespond?: (item: QueuedFormItem, decision: "submit" | "cancel", value?: FormSubmitValue | FormDismissValue) => void | Promise<boolean>;
   readonly onPlanAction?: (item: Extract<QueuedDeckItem, { kind: "plan" }>) => void;
   readonly onPlanSaveAndQuit?: (item: Extract<QueuedDeckItem, { kind: "plan" }>) => void;
 }) {
@@ -163,7 +164,9 @@ export function QueuedDeck({
   const total = remaining.length;
   const index = total === 0 ? 0 : Math.min(pos, total - 1);
   const current = remaining[index];
-  if (current?.kind === "form") presentedForms.current.add(current.id);
+  useEffect(() => {
+    if (current?.kind === "form") presentedForms.current.add(current.id);
+  }, [current?.kind, current?.id]);
   useEffect(() => {
     const prevItems = prevItemsRef.current;
     if (prevItems === items) return;
@@ -417,12 +420,33 @@ export function QueuedDeck({
     return <div ref={deckRef} className="deck" role="region" aria-label={regionLabel} />;
   }
 
-  /* 本批次全部 ask 的 header（按队列顺序，含当前卡），供标题行胶囊切换 */
-  const headers = remaining
-    .map((item, at) => (item.kind === "ask" && item.question.header
-      ? { header: item.question.header, active: at === index, index: at }
-      : null))
-    .filter((entry): entry is AskHeader => entry !== null);
+  const headers: AskHeader[] = remaining.flatMap((item, at) => {
+    if (item.kind !== "ask") return [];
+    return [{
+      header: item.question.header || String(at + 1), active: at === index, index: at,
+      summary: questionSummary(item.question.question),
+    }];
+  });
+
+  const handleAskKeys = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (headers.length < 2 || actionsLocked || attachmentBusy) return;
+    const action = askCardShortcut(event);
+    if (!action) return;
+    if (action === "note") {
+      const note = liveRef.current?.querySelector<HTMLElement>('.ask-field--note [contenteditable="true"]');
+      if (!note) return;
+      note.focus();
+    } else {
+      // Skipping only changes the visible question. No draft is submitted or cancelled.
+      const at = headers.findIndex(header => header.active);
+      const next = action === "skip" ? (at + 1) % headers.length : at - 1;
+      if (next < 0) return;
+      event.currentTarget.focus({ preventScroll: true });
+      navigate(headers[next]!.index);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   const queue: DeckQueue | undefined = total > 1
     ? { index, total, onPrev: () => navigate(index - 1), onNext: () => navigate(index + 1) }
@@ -456,7 +480,7 @@ export function QueuedDeck({
       aria-label={regionLabel}
       aria-live="polite"
     >
-      {collapsed && current.kind === "ask" ? <div className="ask-collapsed-bar"><span>{zh ? "待回答 / Pending" : "Pending"}</span><strong>{current.question.question}</strong><button className="btn small outline" type="button" autoFocus onClick={() => setCollapsed(false)}>{zh ? "展开 / Show" : "Show"}</button></div> : null}
+      {collapsed && current.kind === "ask" ? <div className="ask-collapsed-bar"><span>{zh ? "待回答" : "Pending"}</span><strong>{current.question.question}</strong><button className="btn small outline" type="button" autoFocus onClick={() => setCollapsed(false)}>{zh ? "展开" : "Show"}</button></div> : null}
       <div className="deck-card" hidden={collapsed && current.kind === "ask"}>
         <div ref={stageRef} className={`dk-stage${lockSmooth("stage")}`} style={lockStyle("stage")}>
           {current.kind === "plan" ? (
@@ -476,7 +500,7 @@ export function QueuedDeck({
               {...(onPlanSaveAndQuit === undefined ? {} : { onSaveAndQuit: () => onPlanSaveAndQuit(current) })}
             />
           ) : current.kind === "form" ? null : (
-            <div className="ask-card">
+            <div className="ask-card" tabIndex={-1} onKeyDown={handleAskKeys}>
               <QuestionHeightHandle visible={!collapsed} />
               {/* 标题行：队列位置与胶囊高亮始终是当前卡的，不随离场正文回退 */}
               <AskHead
@@ -510,7 +534,7 @@ export function QueuedDeck({
               />
             </div>
           )}
-          {remaining.filter((item): item is QueuedFormItem => item.kind === "form" && presentedForms.current.has(item.id)).map(item => <div key={item.id} className="dk-form-cell" hidden={current.id !== item.id}>
+          {remaining.filter((item): item is QueuedFormItem => item.kind === "form" && (current.id === item.id || presentedForms.current.has(item.id))).map(item => <div key={item.id} className="dk-form-cell" hidden={current.id !== item.id}>
             <FormCard
               session={item.session}
               title={item.title}

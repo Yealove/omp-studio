@@ -1,4 +1,5 @@
 import type { Settings } from "../config/settings";
+import "./runtime-ports";
 
 /** Kept for the Studio bootstrap API; native defaults now own all agent policy. */
 export function applyStudioDefaults(_settings: Settings): void {

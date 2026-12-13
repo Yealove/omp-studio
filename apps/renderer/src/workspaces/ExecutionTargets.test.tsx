@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { ClientBootstrap, StudioClient } from "@omp-studio/client-contract";
 import type { RemoteApi, RemoteInventory } from "../../../desktop/src/remote/shared";
 import { RemoteScopeNotice } from "./RemoteScopeNotice";
-import { ExecutionTargets, useExecutionTarget, useTargetMemory } from "./ExecutionTargets";
+import { ExecutionTargetScope, ExecutionTargets, useExecutionTarget, useTargetMemory } from "./ExecutionTargets";
 import { ExecutionTargetPicker } from "./ExecutionTargetPicker";
 import { I18nProvider } from "../i18n";
 import { PreviewModeProvider } from "../preview/PreviewContext";
@@ -13,6 +13,23 @@ import { PreviewModeProvider } from "../preview/PreviewContext";
 vi.mock("../platform", async importOriginal => ({ ...await importOriginal<typeof import("../platform")>(), PLATFORM: "win32" }));
 const local = { subscribe: () => () => {}, close: async () => {} } as unknown as StudioClient;
 afterEach(() => { cleanup(); globalThis.ompStudioRemote = undefined; localStorage.clear(); });
+it("applies a delayed draft edit to its original document while the view shows another", async () => {
+  let finish!: () => void;
+  function Draft({ id }: { id: string }) {
+    const [value, setValue] = useTargetMemory("draft", () => id);
+    return <button onClick={() => { finish = () => setValue(previous => previous + "!"); }}>{value}</button>;
+  }
+  const view = (id: string) => <ExecutionTargets client={local}>{() =>
+    <ExecutionTargetScope id={null} memoryKey={id}><Draft id={id} /></ExecutionTargetScope>
+  }</ExecutionTargets>;
+  const rendered = render(view("A"));
+  fireEvent.click(screen.getByRole("button", { name: "A" }));
+  rendered.rerender(view("B"));
+  await act(async () => finish());
+  expect(screen.getByRole("button", { name: "B" })).toBeTruthy();
+  rendered.rerender(view("A"));
+  expect(screen.getByRole("button", { name: "A!" })).toBeTruthy();
+});
 function Surface() {
   const target = useExecutionTarget();
   const [draft, setDraft] = useTargetMemory("draft", () => "");
@@ -23,6 +40,16 @@ function ConnectSurface() {
   const target = useExecutionTarget();
   return <button onClick={() => void target.connect("new-remote")}>connect new</button>;
 }
+it("reads an already connected host's projects while keeping the current document local", async () => {
+  const remote = api();
+  remote.query = vi.fn(async () => ({ ok: true, result: { workspaces: [] } })) as unknown as RemoteApi["query"];
+  globalThis.ompStudioRemote = remote;
+  render(<ExecutionTargets client={local}>{() => <Surface />}</ExecutionTargets>);
+  await waitFor(() => expect(remote.query).toHaveBeenCalledWith("remote", expect.objectContaining({ queryName: "projects.list" }), undefined));
+  expect(screen.getByTestId("target").textContent).toBe("local");
+  expect(remote.select).not.toHaveBeenCalled();
+});
+
 function bootstrap(): ClientBootstrap {
   return { contractVersion: 2, authority: { authorityId: "authority", authorityEpoch: 1 }, runtime: { status: "unavailable", classification: "unavailable" }, surface: { terminalAttach: false, fileReveal: false, previewInput: false, openExternal: false }, capabilityManifest: { profile: "full-parity-v1", generatedAt: "2026-10-25", hash: "test", capabilities: [] }, commandManifestHash: "test", selected: { workspaceId: "ws" } } as unknown as ClientBootstrap;
 }

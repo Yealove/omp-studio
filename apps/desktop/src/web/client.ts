@@ -287,10 +287,12 @@ export function createSharedDesktopHostFactory(
   let connecting: Promise<SharedHostConnection> | undefined;
   let releasing: Promise<void> | undefined;
   let transport: ClientTransport | undefined;
+  let inProcessHost: InProcessHost | undefined;
   let snapshot: {
     busy: boolean;
     cwd?: string;
     restartBlocker?: string;
+    scheduledPromptsCount?: number;
     runtimeStatus: "ready" | "read-only";
   } = { busy: false, runtimeStatus: "read-only" };
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -364,6 +366,7 @@ export function createSharedDesktopHostFactory(
       try {
         await result.call("desktop.attach");
         await result.initialize(true);
+        inProcessHost = result.inProcessHost;
         if (!result.inProcessHost) await result.call("language", getDesktopLanguage());
       } catch (error) {
         offLanguage?.();
@@ -379,6 +382,7 @@ export function createSharedDesktopHostFactory(
         offRemote = undefined;
         attachRemoteNow = undefined;
         connecting = undefined;
+        inProcessHost = undefined;
         if (result.inProcessHost) {
           const pending = result.close()
             .catch(error => log.write("error", "host.close", String(error)))
@@ -468,6 +472,7 @@ export function createSharedDesktopHostFactory(
         shutdown: () => disconnect(client),
         confirmClose: () => client.inProcessHost?.confirmClose() ?? Promise.resolve(true),
         isBusy: () => snapshot.busy,
+        scheduledPromptsCount: () => inProcessHost?.scheduledPromptsCount() ?? snapshot.scheduledPromptsCount ?? 0,
         rollbackRuntime: () => client.call("runtime.rollback"),
         pruneRuntimes: () => client.call("runtime.prune"),
         updateRestartBlocker: () => snapshot.restartBlocker,
@@ -480,6 +485,7 @@ export function createSharedDesktopHostFactory(
       (await connection()).call("workspace.path", { workspaceId }),
     activeWorkspaceCwd: () => snapshot.cwd,
     isBusy: () => snapshot.busy,
+    scheduledPromptsCount: () => inProcessHost?.scheduledPromptsCount() ?? snapshot.scheduledPromptsCount ?? 0,
     updateRestartBlocker: () => snapshot.restartBlocker,
     rollbackRuntime: async () => (await connection()).call("runtime.rollback"),
     pruneRuntimes: async () => (await connection()).call("runtime.prune"),

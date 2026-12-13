@@ -5,8 +5,10 @@ import type { ModelAdaptationResult, ModelCatalogEntry, StudioClient } from "@om
 import { I18nProvider, useI18n } from "../../i18n";
 import { selectOption } from "../../test/selectOption";
 import { ModelParametersDialog } from "./ModelParametersDialog";
-import { applyOverrideToDraft, blankCustomForm, blankDraft, blankOverrideForm, draftsEqual, entryFromCustomForm } from "./drafts";
+import { applyOverrideToDraft, blankCustomForm, blankDraft, blankOverrideForm, draftFromProvider, draftsEqual, entryFromCustomForm, previewProviderFromDraft, providerUpsertFromDraft, withPreviewLogin } from "./drafts";
 import type { Draft, ModelEditState } from "./types";
+import { formatProviderStatusDetail } from "./presentation";
+import { createPreviewModelConfig } from "../../preview/modelConfigFixtures";
 
 beforeAll(() => { Element.prototype.scrollIntoView = () => undefined; });
 afterEach(cleanup);
@@ -18,7 +20,7 @@ function Dialog({ initial, client, preview, save }: { initial: ModelEditState; c
   const { t } = useI18n();
   const [edit, setEdit] = useState<ModelEditState | null>(initial);
   return edit ? <ModelParametersDialog context={{ client }} availableModels={[]} modelEditLeaving={false} setModelEdit={setEdit}
-    modelEditView={edit} t={t} client={client} preview={preview} modelEditHost={host} data={null} editor={host}
+    modelEditView={edit} t={t} client={client} preview={preview} modelEditHost={host} data={null}
     persistProviderDraft={async next => { save(next); }} setEditor={next => { if (next && typeof next !== "function") save(next); }}
     toast={() => undefined} setModelsTab={() => undefined} /> : null;
 }
@@ -45,6 +47,14 @@ it.each([
   const advanced = view.container.querySelector<HTMLDetailsElement>(".mc-model-adv")!;
   fireEvent.click(advanced.querySelector("summary")!);
   expect(advanced.open).toBe(true);
+  const body = screen.getByLabelText("compat.extraBody") as HTMLTextAreaElement;
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: kind === "override" ? "保存 Override" : "保存模型" });
+  for (const value of ["not JSON", "[]", "null", "123"]) {
+    fireEvent.change(body, { target: { value } });
+    expect(screen.getByText(/请输入有效的 JSON 对象/)).toBeTruthy();
+    expect(submit.disabled).toBe(true);
+  }
+  fireEvent.change(body, { target: { value: '{"quality":"high"}' } });
   const remote = screen.getByRole<HTMLInputElement>("textbox", { name: "远程压缩模型" });
   fireEvent.change(remote, { target: { value: " gateway/remote " } });
   fireEvent.change(screen.getByLabelText("远程压缩端点"), { target: { value: " https://example.test/compact " } });
@@ -77,6 +87,7 @@ it.each([
   }
 
   view.rerender(page("en"));
+  expect(body.value).toBe('{"quality":"high"}');
   expect(screen.getByRole("textbox", { name: "Remote Compaction Model" })).toBe(remote);
   expect(remote.value).toBe(" gateway/remote ");
   expect(screen.getByRole("combobox", { name: "Requires thinking presence" }).textContent).toContain("Off");
@@ -93,7 +104,7 @@ it.each([
   const saved = save.mock.calls[0]![0] as Draft;
   const values = kind === "override" ? saved.modelOverrides.example : saved.models[0];
   expect(values).toMatchObject({
-    bedrockMessagesApi: false, requiresThinkingPresence: false, extendedCacheTtlBeta: true, statefulResponses: false, preferWebsockets: true,
+    extraBody: { quality: "high" }, bedrockMessagesApi: false, requiresThinkingPresence: false, extendedCacheTtlBeta: true, statefulResponses: false, preferWebsockets: true,
     premiumMultiplier: 0, imageCountBudget: 8, headers: { "X-Model": "value" }, snapcompactShape: { variant: "compact", frameSize: 128 },
     contextPromotionTarget: "gateway/large", compactionModel: "gateway/compact",
     remoteCompaction: { enabled: kind !== "override", endpoint: "https://example.test/compact", model: "gateway/remote" },
@@ -136,4 +147,64 @@ it("keeps dynamic prices read-only until fixed costs are entered and detects edi
   const baseOverride = { ...host, modelOverrides: { example: { bedrockMessagesApi: false } } };
   expect(draftsEqual(baseOverride, { ...baseOverride, modelOverrides: { example: { bedrockMessagesApi: false, headers: {} } } })).toBe(true);
   expect(draftsEqual(baseOverride, { ...baseOverride, modelOverrides: { example: {} } })).toBe(false);
+});
+
+it("omits an empty or non-finite optional Snapcompact frame without serializing NaN", () => {
+  for (const snapcompactFrame of ["", " ", "not-a-number", "Infinity"]) {
+    const override = applyOverrideToDraft(host, "example", { ...blankOverrideForm(), snapcompactVariant: "compact", snapcompactFrame }).parsed!;
+    const custom = entryFromCustomForm("gateway", { ...blankCustomForm(), id: "example", snapcompactVariant: "compact", snapcompactFrame })!;
+    expect(override.snapcompactShape).toEqual({ variant: "compact" });
+    expect(custom.snapcompactShape).toEqual({ variant: "compact" });
+  }
+  const custom = entryFromCustomForm("gateway", { ...blankCustomForm(), id: "example", snapcompactVariant: "compact", snapcompactFrame: " 128 " })!;
+  expect(custom.snapcompactShape).toEqual({ variant: "compact", frameSize: 128 });
+});
+
+it("preserves advertised reasoning and discovery timeout when saving and reopening a preview provider", () => {
+  for (const advertisedReasoning of [false, true, undefined]) {
+    const draft: Draft = { ...blankDraft(), id: "gateway", name: "Gateway", discoveryType: "openai", discoveryTimeoutMs: 3500,
+      ...(advertisedReasoning === undefined ? {} : { advertisedReasoning }),
+    };
+    const preview = previewProviderFromDraft(draft);
+    const real = providerUpsertFromDraft(draft);
+    expect(preview.discovery?.timeoutMs).toBe(3500);
+    expect(preview.discovery?.advertisedReasoning).toBe(advertisedReasoning);
+    expect(real.discovery).toEqual(preview.discovery);
+    const reopened = draftFromProvider(preview);
+    expect(reopened.discoveryTimeoutMs).toBe(3500);
+    expect(reopened.advertisedReasoning).toBe(advertisedReasoning);
+  }
+});
+
+it.each([true, false])("translates edited demo provider statuses on the mounted view (marks=%s)", marks => {
+  const config = createPreviewModelConfig(false);
+  const details = [withPreviewLogin(config.providers.find(provider => provider.id === "anthropic")!, config).statusDetail,
+    previewProviderFromDraft({ ...blankDraft(), id: "gateway" }).statusDetail, "Demo · Disabled", "演示 · 已禁用"];
+  function StatusDetails() {
+    const { t, resolvedLanguage } = useI18n();
+    return <>{details.map((detail, index) => <output key={index} data-testid={`provider-status-${index}`}>{formatProviderStatusDetail(detail, t, marks, resolvedLanguage === "zh")}</output>)}</>;
+  }
+  const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}><StatusDetails /></I18nProvider>;
+  const view = render(page("zh"));
+  expect(screen.getByTestId("provider-status-0").textContent).toBe(marks ? "已登录 · 演示账号" : "已登录");
+  expect(screen.getByTestId("provider-status-1").textContent).toBe(marks ? "演示 · 未写入 Host" : "");
+  expect(screen.getByTestId("provider-status-2").textContent).toBe(marks ? "演示 · 已禁用" : "已禁用");
+  view.rerender(page("en"));
+  expect(screen.getByTestId("provider-status-0").textContent).toBe(marks ? "Logged in · Demo Account" : "Logged in");
+  expect(screen.getByTestId("provider-status-1").textContent).toBe(marks ? "Demo · Not written to Host" : "");
+  expect(screen.getByTestId("provider-status-3").textContent).toBe(marks ? "Demo · Disabled" : "Disabled");
+  view.rerender(page("zh"));
+  expect(screen.getByTestId("provider-status-0").textContent).toBe(marks ? "已登录 · 演示账号" : "已登录");
+  expect(screen.getByTestId("provider-status-3").textContent).toBe(marks ? "演示 · 已禁用" : "已禁用");
+});
+
+it("clears saved extraBody explicitly and leaves unconfigured requests inherited", () => {
+  const model = createPreviewModelConfig().providers.find(p => p.id === "image-gateway")!.models[0]!;
+  const form = blankCustomForm(model);
+  expect(JSON.parse(form.extraBodyText)).toEqual({ quality: "high" });
+  const edited = entryFromCustomForm("image-gateway", { ...form, extraBodyText: "" })!;
+  expect(providerUpsertFromDraft({ ...host, models: [edited] }).models?.[0]?.extraBody).toEqual({});
+  const override = blankOverrideForm({ extraBody: { quality: "low" } });
+  expect(applyOverrideToDraft(host, "example", { ...override, extraBodyText: "" }).parsed?.extraBody).toEqual({});
+  expect(entryFromCustomForm("gateway", { ...blankCustomForm(), id: "new" })?.extraBody).toBeUndefined();
 });

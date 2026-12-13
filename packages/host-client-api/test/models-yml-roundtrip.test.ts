@@ -6,6 +6,77 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { createOmpModelsService } from "../src/omp-models-adapter.js";
 
+test("request options round-trip for custom and catalog models, clear to inheritance, and retain unknown YAML", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "studio-request-options-"));
+  const file = join(directory, "models.yml");
+  const service = createOmpModelsService({ agentDir: directory });
+  const options = {
+    supportsNoneToolChoice: false, supportsPromptCacheBreakpoints: true, neutralizeDeepseekSpecialTokens: false,
+    thinkingFormat: "qwen-chat-template", promptCacheSessionHeader: "x-cache-session", sessionHeader: "x-session",
+    voice: "alloy", speechFormats: ["mp3", "pcm"],
+  };
+  const base = { id: "gateway", name: "Gateway", api: "openai-completions", auth: { type: "none" as const } };
+  try {
+    await writeFile(file, "providers:\n  gateway:\n    extra: keep\n    models:\n      - id: custom\n        futureField: keep\n        compat:\n          futureCompat: keep\n    modelOverrides:\n      catalog:\n        futureField: keep\n        compat:\n          futureCompat: keep\n");
+    await service.upsertProvider({ ...base, models: [{ id: "custom", ...options }], modelOverrides: { catalog: options } });
+    const saved = parseYaml(await readFile(file, "utf8")).providers.gateway;
+    for (const row of [saved.models[0], saved.modelOverrides.catalog]) {
+      assert.equal(row.compat.supportsNoneToolChoice, false);
+      assert.equal(row.compat.neutralizeDeepseekSpecialTokens, false);
+      assert.equal(row.compat.thinkingFormat, options.thinkingFormat);
+      assert.equal(row.compat.promptCacheSessionHeader, "x-cache-session");
+      assert.equal(row.compat.sessionHeader, "x-session");
+      assert.equal(row.compat.supportsPromptCacheBreakpoints, true);
+      assert.equal(row.voice, "alloy");
+      assert.deepEqual(row.speechFormats, ["mp3", "pcm"]);
+    }
+    const config = await service.get();
+    const custom = config.providers.find(provider => provider.id === "gateway")!.models.find(model => model.id === "custom")!;
+    for (const key of Object.keys(options)) assert.deepEqual((custom as unknown as Record<string, unknown>)[key], options[key as keyof typeof options]);
+    await service.upsertProvider({ ...base, models: [{ id: "custom" }], modelOverrides: { catalog: {} } });
+    const cleared = parseYaml(await readFile(file, "utf8")).providers.gateway;
+    for (const row of [cleared.models[0], cleared.modelOverrides.catalog]) {
+      assert.equal(row.futureField, "keep");
+      assert.deepEqual(row.compat, { futureCompat: "keep" });
+      assert.equal(row.voice, undefined);
+      assert.equal(row.speechFormats, undefined);
+    }
+    assert.equal(cleared.extra, "keep");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("preserves top-level provider icons and previews bounded raster data from the config folder", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "studio-provider-icons-"));
+  try {
+    const modelsFile = join(directory, "models.yml");
+    await writeFile(modelsFile, "providerIcons:\n  another: cpu\nproviders:\n  gateway:\n    api: openai-completions\n    extra: keep\n");
+    const service = createOmpModelsService({ agentDir: directory });
+    const base = { id: "gateway", name: "Gateway", api: "openai-completions", auth: { type: "none" as const } };
+    await service.upsertProvider({ ...base, api: "", type: "vllm", discovery: { type: "openai-models-list" }, icon: "mark.png" });
+    const model = await service.get();
+    assert.deepEqual(model.providerIcons, { another: "cpu", gateway: "mark.png" });
+    assert.deepEqual(model.providers[0]?.engine, { type: "vllm", source: "explicit" });
+    assert.equal(model.providers[0]?.api, "openai-completions");
+    assert.equal(model.providers[0]?.engineDefaultsApi, true);
+    assert.equal(model.providers[0]?.discovery?.type, "openai-models-list");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6X8AAAAASUVORK5CYII=", "base64");
+    await writeFile(join(directory, "mark.png"), png);
+    await writeFile(join(directory, "fake.png"), "<svg onload='alert(1)'></svg>");
+    assert.equal((await service.previewProviderIcon!("mark.png")).image, `data:image/png;base64,${png.toString("base64")}`);
+    for (const value of ["fake.png", "../profile.png", "https://example.test/mark.png"]) {
+      assert.deepEqual(await service.previewProviderIcon!(value), {});
+    }
+    await service.upsertProvider({ ...base, icon: null });
+    const result = parseYaml(await readFile(modelsFile, "utf8"));
+    assert.deepEqual(result.providerIcons, { another: "cpu" });
+    assert.deepEqual(result.providers.gateway.discovery, { type: "openai-models-list" });
+    assert.equal(result.providers.gateway.type, "vllm");
+    assert.equal(result.providers.gateway.extra, "keep");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 for (const [name, apiKey] of [
   ["numeric credential", "001234567890123456789"],
   ["alias-like credential", "*local-token"],

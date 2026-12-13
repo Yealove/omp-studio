@@ -10,13 +10,18 @@ import {
   conversationRedactKey,
   publicConversationToolCallId,
   type ConversationContentBlock,
+  type ConversationBranchNav,
+  type ConversationRootBranchNav,
   type ConversationItem,
   type JsonValue,
+  workTapeResultDetails,
+  sessionExecutionText, turnLatencyFromMessage,
   type OpaqueCursor,
   type SessionId,
 } from "@omp-studio/studio-protocol";
 
-import { GzipFileError, readGunzipCapped, readGunzipPrefix } from "./gzip-file.js";
+import { GzipFileError, readGunzipCapped } from "./gzip-file.js";
+import { readSessionHeaderPrefix, SESSION_HEADER_PREFIX_BYTES } from "./session-header-prefix.js";
 import { defaultOmpArchiveRoot } from "./session-catalog.js";
 import { sameWorkspacePath } from "./workspace-path.js";
 import { SharedRead } from "./shared-read.js";
@@ -77,6 +82,7 @@ export interface SessionArchiveTranscriptPage {
   readonly sessionId: SessionId;
   readonly transcriptRevision: string;
   readonly branchLeafId: string | null;
+  readonly rootBranchNav?: ConversationRootBranchNav;
   readonly items: readonly ConversationItem[];
   readonly olderCursor?: OpaqueCursor;
   readonly headCursor: OpaqueCursor;
@@ -196,6 +202,8 @@ type ArchiveSnapshot = {
    * 扫描；跟着快照一起活着，追加续读只需要补上新记录。
    */
   byId: Map<string, ArchiveEntry>;
+  /** Recomputed per file revision, including off-branch appends with the same active leaf. */
+  navigation?: ReturnType<typeof projectArchiveBranchNavigation>;
 };
 
 type FileVersion = string;
@@ -237,6 +245,7 @@ type ProjectionState = {
 };
 
 type CachedProjection = {
+  readonly entryCount: number;
   readonly leafId: string | null;
   /** 折叠过的分支（按引用），用来判断新分支是否只是它的追加。 */
   readonly branch: readonly ArchiveEntry[];
@@ -335,6 +344,7 @@ export class StudioSessionArchiveReader {
       ...(signal ? { signal } : {}),
     });
     const items = await this.#projectedItems(located.path, snapshot, signal);
+    const navigation = snapshot.navigation ??= projectArchiveBranchNavigation(snapshot.entries, snapshot.branchLeafId);
     let endExclusive = items.length;
     if (input.cursor !== undefined) {
       const cursor = this.#decodeCursor(input.cursor);
@@ -356,7 +366,10 @@ export class StudioSessionArchiveReader {
       }
     }
     const start = selectArchivePageStart(items, endExclusive, limit);
-    let pageItems = items.slice(start, endExclusive);
+    let pageItems = items.slice(start, endExclusive).map(item => {
+      const branchNav = navigation.branches.get(item.itemId);
+      return item.kind === "message" && branchNav !== undefined ? { ...item, branchNav } : item;
+    });
     let hasMoreBefore = start > 0;
     const cursorBase = {
       sessionId: snapshot.sessionId,
@@ -371,6 +384,7 @@ export class StudioSessionArchiveReader {
       sessionId: snapshot.sessionId as SessionId,
       transcriptRevision: snapshot.transcriptRevision,
       branchLeafId: snapshot.branchLeafId,
+      ...(navigation.rootBranchNav ? { rootBranchNav: navigation.rootBranchNav } : {}),
       items: pageItems,
       ...(hasMoreBefore && pageItems[0] !== undefined
         ? { olderCursor: this.#encodeCursor({ ...cursorBase, boundary: pageItems[0].itemId }) }
@@ -383,19 +397,22 @@ export class StudioSessionArchiveReader {
     // assistant/tool shell is more useful than a page that starts midway
     // through the tool chain. Mirrors the online transcript service.
     let page = pageOf();
-    if (Buffer.byteLength(JSON.stringify(page), "utf8") > CONVERSATION_LIMITS.PAGE_MAX_BYTES) {
+    let oversized = exceedsPageByteLimit(page);
+    if (oversized) {
       for (const maxPayloadBytes of PAGE_PAYLOAD_BYTE_STEPS) {
         pageItems = pageItems.map((item) => shrinkItem(item, maxPayloadBytes));
         page = pageOf();
-        if (Buffer.byteLength(JSON.stringify(page), "utf8") <= CONVERSATION_LIMITS.PAGE_MAX_BYTES) break;
+        oversized = exceedsPageByteLimit(page);
+        if (!oversized) break;
       }
     }
-    while (Buffer.byteLength(JSON.stringify(page), "utf8") > CONVERSATION_LIMITS.PAGE_MAX_BYTES && pageItems.length > 1) {
+    while (oversized && pageItems.length > 1) {
       pageItems = pageItems.slice(1);
       hasMoreBefore = true;
       page = pageOf();
+      oversized = exceedsPageByteLimit(page);
     }
-    if (Buffer.byteLength(JSON.stringify(page), "utf8") > CONVERSATION_LIMITS.PAGE_MAX_BYTES && pageItems.length === 1) {
+    if (oversized && pageItems.length === 1) {
       pageItems = [shrinkItem(pageItems[0]!, PAGE_PAYLOAD_BYTE_STEPS.at(-1)!)];
       page = pageOf();
     }
@@ -535,7 +552,11 @@ export class StudioSessionArchiveReader {
   }
 
   async #assertParentWorkspace(parentFile: string, sessionId: string): Promise<void> {
-    const header = await readHeader(parentFile, Math.min(this.#maxSessionBytes, 64 * 1024), this.#maxSessionBytes);
+    const indexed = this.#index.headers.get(parentFile);
+    const currentVersion = await readFileVersion(parentFile, this.#maxSessionBytes);
+    const header = indexed !== undefined && indexed.version === currentVersion
+      ? indexed
+      : await readHeader(parentFile, Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES), this.#maxSessionBytes);
     if (header === undefined || header.id !== sessionId) {
       throw new SessionArchiveError("SESSION_CORRUPT", "Session header is missing or invalid");
     }
@@ -576,7 +597,7 @@ export class StudioSessionArchiveReader {
       if (entry.isSymbolicLink() || !entry.isFile()) continue;
       if (entry.name !== plain && entry.name !== compressed) continue;
       const path = join(dir, entry.name);
-      const header = await readHeader(path, Math.min(this.#maxSessionBytes, 64 * 1024), this.#maxSessionBytes);
+      const header = await readHeader(path, Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES), this.#maxSessionBytes);
       if (header === undefined) continue;
       this.#index.versions.set(path, header.version);
       return { path, sessionId: header.id };
@@ -656,7 +677,7 @@ export class StudioSessionArchiveReader {
   }
 
   async #headerId(path: string): Promise<string | undefined> {
-    const header = await readHeader(path, Math.min(this.#maxSessionBytes, 64 * 1024), this.#maxSessionBytes);
+    const header = await readHeader(path, Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES), this.#maxSessionBytes);
     if (header) this.#index.versions.set(path, header.version);
     else this.#index.versions.delete(path);
     return header?.id;
@@ -676,9 +697,10 @@ export class StudioSessionArchiveReader {
       const path = matches[0]!;
       const currentVersion = await readFileVersion(path, this.#maxSessionBytes);
       if (currentVersion === this.#index.versions.get(path)) return path;
-      const header = await readHeader(path, Math.min(this.#maxSessionBytes, 64 * 1024), this.#maxSessionBytes);
+      const header = await readHeader(path, Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES), this.#maxSessionBytes);
       if (header?.id === sessionId) {
         this.#index.versions.set(path, header.version);
+        this.#index.headers.set(path, header);
         return path;
       }
       // A file was replaced in place. Rebuild once so the new identity is visible.
@@ -688,7 +710,7 @@ export class StudioSessionArchiveReader {
     }
     if (workspaceScoped && matches.length > 1) {
       const headers = await Promise.all(matches.map(path =>
-        readHeader(path, Math.min(this.#maxSessionBytes, 64 * 1024), this.#maxSessionBytes),
+        readHeader(path, Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES), this.#maxSessionBytes),
       ));
       matches = matches.filter((_, index) => {
         const header = headers[index];
@@ -863,15 +885,18 @@ export class StudioSessionArchiveReader {
     const cached = this.#projectionCache.get(path);
     const reusable =
       cached !== undefined && cached.leafId === snapshot.branchLeafId && isBranchPrefix(cached.branch, branch);
-    if (reusable && cached.branch.length === branch.length) return cached.state.items;
+    const captionStart = reusable ? cached.entryCount : 0;
+    if (reusable && cached.branch.length === branch.length && snapshot.entries.length === captionStart) return cached.state.items;
     const state = reusable ? { items: [...cached.state.items], toolOwners: new Map(cached.state.toolOwners), modelMentions: new Map(cached.state.modelMentions) } : createProjectionState();
     const from = reusable ? cached.branch.length : 0;
     if (!reusable || from < branch.length) await foldBranch(state, branch, from, signal);
+    applyArchiveStepSummaries(state.items, branch, snapshot.entries, captionStart);
+    applyArchiveJobResults(state.items, snapshot.entries, captionStart);
     this.#projectionCache.delete(path);
     // A projection retains the parsed branch. Do not let it smuggle an
     // oversized, deliberately uncached snapshot back into long-lived memory.
     if (this.#snapshotCache.get(path)?.snapshot === snapshot) {
-      this.#projectionCache.set(path, { leafId: snapshot.branchLeafId, branch, state });
+      this.#projectionCache.set(path, { leafId: snapshot.branchLeafId, entryCount: snapshot.entries.length, branch, state });
       const retained = this.#snapshotCache.get(path)!;
       this.#budget.retain(retained, retained.weight, true, () => this.#dropCachedSnapshot(path));
     }
@@ -1062,7 +1087,7 @@ export class StudioSessionArchiveReader {
       if (!force && this.#index.paths !== undefined && samePaths(this.#index.paths, paths)) return;
     }
     const build = (async () => {
-      const byteLimit = Math.min(this.#maxSessionBytes, 64 * 1024);
+      const byteLimit = Math.min(this.#maxSessionBytes, SESSION_HEADER_PREFIX_BYTES);
       const resolved = new Array<IndexedHeader | undefined>(paths.length);
       let nextIndex = 0;
       await Promise.all(
@@ -1252,24 +1277,9 @@ async function readHeader(path: string, byteLimit: number, maxSessionBytes: numb
     return undefined;
   }
   if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > maxSessionBytes) return undefined;
-  let text: string;
-  if (isCompressedSessionPath(path)) {
-    try {
-      const prefix = await readGunzipPrefix(path, byteLimit, maxSessionBytes);
-      text = prefix.toString("utf8");
-    } catch {
-      return undefined;
-    }
-  } else {
-    const handle = await open(path, "r");
-    try {
-      const buffer = Buffer.alloc(Math.min(byteLimit, metadata.size));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      text = buffer.subarray(0, bytesRead).toString("utf8");
-    } finally {
-      await handle.close();
-    }
-  }
+  const text = await readSessionHeaderPrefix(path, isCompressedSessionPath(path) ? byteLimit : Math.min(byteLimit, metadata.size), maxSessionBytes)
+    .catch(() => undefined);
+  if (text === undefined) return undefined;
   for (const line of text.split(/\r?\n/u).slice(0, 8)) {
     try {
       const value = JSON.parse(line) as unknown;
@@ -1299,6 +1309,27 @@ async function readFileVersion(path: string, maxSessionBytes: number): Promise<F
 
 function fileVersion(stat: { dev: number | bigint; ino: number | bigint; size: number | bigint; mtimeMs: number | bigint }): FileVersion {
   return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.size)}:${String(stat.mtimeMs)}`;
+}
+
+/** Upper bound includes UTF-8 and JSON escaping, without scanning string contents. */
+function estimateJsonBytes(value: unknown): number {
+  if (typeof value === "string") return value.length * 6 + 2;
+  if (value === null || typeof value !== "object") return 24;
+  let bytes = 2;
+  if (Array.isArray(value)) {
+    for (const entry of value) bytes += estimateJsonBytes(entry) + 1;
+  } else {
+    for (const key of Object.keys(value)) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) bytes += key.length * 6 + 4 + estimateJsonBytes(entry);
+    }
+  }
+  return bytes;
+}
+
+function exceedsPageByteLimit(page: SessionArchiveTranscriptPage): boolean {
+  if (estimateJsonBytes(page) <= CONVERSATION_LIMITS.PAGE_MAX_BYTES * 0.75) return false;
+  return Buffer.byteLength(JSON.stringify(page), "utf8") > CONVERSATION_LIMITS.PAGE_MAX_BYTES;
 }
 
 function samePaths(left: readonly string[], right: readonly string[]): boolean {
@@ -1418,6 +1449,100 @@ function activeBranch(byId: ReadonlyMap<string, ArchiveEntry>, leafId: string | 
   return branch;
 }
 
+/** Visibility-only index: do not re-sanitize every historic body to build branch controls. */
+function isArchiveBranchContent(entry: ArchiveEntry): boolean {
+  if (entry.type === "reset_boundary") return true;
+  if (entry.type === "compaction") return typeof entry.summary === "string" && entry.summary.trim().length > 0;
+  if (entry.type !== "message" && entry.type !== "custom_message") return false;
+  const message = entry.type === "message" ? (isRecord(entry.message) ? entry.message : {}) : { ...entry, role: "custom" };
+  // Tool results are visible on their owning assistant item, but remain real
+  // content leaves so switching branches keeps the entire persisted tool batch.
+  if (entry.type === "message" && (message.role === "toolResult" || message.role === "bashExecution" || message.role === "pythonExecution")) return true;
+  if (isHarnessInjectedUserMessage(message)) return false;
+  const role = publicArchiveConversationRole(message.role, message);
+  if (role === undefined) return false;
+  if (role === "advisor") {
+    const notes = isRecord(message.details) ? message.details.notes : undefined;
+    if (Array.isArray(notes) && notes.some(note => isRecord(note) && typeof note.note === "string")) return true;
+    return typeof message.content === "string" ? message.content.length > 0 : Array.isArray(message.content)
+      && message.content.some(block => isRecord(block) && block.type === "text" && typeof block.text === "string" && block.text.length > 0);
+  }
+  const content = message.content;
+  if (typeof content === "string") return true;
+  return Array.isArray(content) && content.some(block => isRecord(block) && (
+    (block.type === "text" && typeof block.text === "string")
+    || (block.type === "thinking" && typeof block.thinking === "string")
+    || (block.type === "toolCall" && typeof block.id === "string" && typeof block.name === "string")
+    || block.type === "image"
+  ));
+}
+
+/** Same content-tree semantics as Runtime; metadata never creates a sibling or leaf. */
+export function projectArchiveBranchNavigation(
+  entries: readonly ArchiveEntry[],
+  leafId: string | null,
+): { branches: ReadonlyMap<string, ConversationBranchNav>; rootBranchNav?: ConversationRootBranchNav } {
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const content = entries.filter(isArchiveBranchContent);
+  const contentIds = new Set(content.map(entry => entry.id));
+  const effective = new Map<string, string | null>();
+  const nearestContent = (start: string | null): string | null => {
+    let id = start;
+    const path = new Set<string>();
+    while (id !== null && !contentIds.has(id)) {
+      if (effective.has(id)) { id = effective.get(id)!; break; }
+      if (path.has(id)) throw new SessionArchiveError("SESSION_CORRUPT", "Session branch contains a cycle");
+      path.add(id);
+      id = byId.get(id)?.parentId ?? null;
+    }
+    for (const metadataId of path) effective.set(metadataId, id);
+    return id;
+  };
+  const positions = new Map(entries.map((entry, index) => [entry.id, index]));
+  const times = new Map(content.map(entry => [entry.id, typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) || 0 : 0]));
+  const compare = (left: string, right: string): number => (times.get(left)! - times.get(right)!) || (positions.get(left)! - positions.get(right)!);
+  const parents = new Map<string, string | null>();
+  const children = new Map<string | null, string[]>();
+  for (const entry of content) {
+    const parent = nearestContent(entry.parentId);
+    parents.set(entry.id, parent);
+    const siblings = children.get(parent) ?? [];
+    siblings.push(entry.id);
+    children.set(parent, siblings);
+  }
+  // Fold leaves upward once. This stays linear even for very deep histories,
+  // and a newer-timestamp internal node can never replace a real content leaf.
+  const pendingChildren = new Map(content.map(entry => [entry.id, children.get(entry.id)?.length ?? 0]));
+  const queue = content.filter(entry => pendingChildren.get(entry.id) === 0).map(entry => entry.id);
+  const latest = new Map(queue.map(id => [id, id]));
+  for (let index = 0; index < queue.length; index++) {
+    const id = queue[index]!;
+    const parent = parents.get(id)!;
+    if (parent === null) continue;
+    const candidate = latest.get(id)!;
+    const previous = latest.get(parent);
+    if (previous === undefined || compare(candidate, previous) > 0) latest.set(parent, candidate);
+    const remaining = pendingChildren.get(parent)! - 1;
+    pendingChildren.set(parent, remaining);
+    if (remaining === 0) queue.push(parent);
+  }
+  if (queue.length !== content.length) throw new SessionArchiveError("SESSION_CORRUPT", "Session branch contains a cycle");
+  const branches = new Map<string, ConversationBranchNav>();
+  for (const siblings of children.values()) {
+    if (siblings.length < 2) continue;
+    siblings.sort(compare);
+    const siblingLeaves = siblings.map(id => latest.get(id)!);
+    siblings.forEach((id, index) => branches.set(id, { index: index + 1, total: siblings.length, siblingLeaves }));
+  }
+  const roots = children.get(null) ?? [];
+  if (roots.length > 0 && nearestContent(leafId) === null) {
+    const leaves = roots.map(id => latest.get(id)!);
+    const latestLeafId = leaves.reduce((left, right) => compare(left, right) > 0 ? left : right);
+    return { branches, rootBranchNav: { total: roots.length, latestLeafId } };
+  }
+  return { branches };
+}
+
 function isArchiveTurnBoundaryItem(item: ConversationItem): boolean {
   return item.kind === "compaction" || item.kind === "resetBoundary" || item.role === "user";
 }
@@ -1518,6 +1643,56 @@ function isBranchPrefix(previous: readonly ArchiveEntry[], next: readonly Archiv
   return true;
 }
 
+function applyArchiveJobResults(items: ConversationItem[], entries: readonly ArchiveEntry[], start: number): void {
+  const finals = new Map<string, Record<string, unknown>>();
+  for (let i = start; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.type !== "custom" || entry.customType !== "job_result" || !isRecord(entry.data)) continue;
+    const { toolCallId, toolName, result } = entry.data;
+    if (typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(result) || !isRecord(result.details) || !isRecord(result.details.async)) continue;
+    const { jobId, state } = result.details.async;
+    if (typeof jobId === "string") finals.set(toolCallId + "\0" + jobId, { ...result, toolName, toolCallId, isError: result.isError === true || state === "failed" });
+  }
+  if (!finals.size) return;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind !== "message") continue;
+    let changed = false;
+    const content = item.content.map(block => {
+      if (block.type !== "toolResult" || !isRecord(block.data) || !isRecord(block.data.async)) return block;
+      const final = finals.get(block.toolCallId + "\0" + block.data.async.jobId);
+      if (!final) return block;
+      changed = true;
+      return projectToolResult(final, block.toolCallId);
+    });
+    if (changed) items[i] = { ...item, content };
+  }
+}
+
+function applyArchiveStepSummaries(items: ConversationItem[], branch: readonly ArchiveEntry[], entries: readonly ArchiveEntry[], start: number): void {
+  const captions = new Map<string, string>();
+  for (let i = start; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.type !== "model_usage" || entry.purpose !== "step-summary" || entry.stopReason === "error" || entry.stopReason === "aborted" ||
+        !entry.parentId || !isRecord(entry.completion) || typeof entry.completion.reply !== "string") continue;
+    const line = entry.completion.reply.trim().split(/\r?\n/u, 1)[0]?.trim();
+    if (line) captions.set(entry.parentId, sanitizeText(line, 1024).text);
+  }
+  if (!captions.size) return;
+  const summaries = new Map<string, string>();
+  let owner: string | undefined;
+  for (const entry of branch) {
+    if (entry.type === "message" && isRecord(entry.message) && entry.message.role === "assistant") owner = entry.id;
+    const caption = captions.get(entry.id);
+    if (owner && caption) summaries.set(owner, caption);
+  }
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const stepSummary = summaries.get(item.itemId);
+    if (stepSummary && item.kind === "message") items[i] = { ...item, stepSummary };
+  }
+}
+
 function createProjectionState(): ProjectionState {
   return { items: [], toolOwners: new Map<string, number>(), modelMentions: new Map<string, string>() };
 }
@@ -1574,6 +1749,17 @@ async function foldBranch(state: ProjectionState, branch: readonly ArchiveEntry[
         continue;
       }
     }
+    if (entry.type === "custom_message" && entry.customType === "idle-compaction-marker" && isRecord(entry.details)) {
+      const metadata = archiveCompactionMetadata(entry.details.method, entry.details.trigger === "cold-resume");
+      const previous = items.at(-1);
+      if (previous?.kind === "compaction" && previous.itemId === entry.parentId) {
+        items[items.length - 1] = { ...previous, ...metadata };
+      } else if (typeof entry.content === "string") {
+        items.push({ kind: "compaction", itemId: entry.id, parentId: entry.parentId,
+          createdAt: typeof entry.timestamp === "string" ? entry.timestamp : new Date(0).toISOString(), summary: sanitizeText(entry.content, 2048).text, ...metadata });
+      }
+      continue;
+    }
     const projected = projectEntry(entry);
     if (projected === undefined) continue;
     if (projected.kind === "message" && projected.content.length === 0) continue;
@@ -1610,7 +1796,7 @@ function publicArchiveConversationRole(
     message.customType !== "async-result" &&
     !message.customType.startsWith("irc:")
   ) {
-    return message.customType === "advisor" ? "advisor" : "extension";
+    return message.customType === "advisor" ? "advisor" : message.customType === "agy-assistant-attachments" ? "assistant" : "extension";
   }
   return undefined;
 }
@@ -1671,6 +1857,12 @@ function resolveTimeTravelRequests(
   return resolved;
 }
 
+function archiveCompactionMetadata(method: unknown, cold?: boolean): Pick<Extract<ConversationItem, { kind: "compaction" }>, "method" | "nativeMethod" | "cold"> {
+  const marker = cold === undefined ? {} : { cold };
+  if (method === "spotlight" || method === "shake" || method === "handoff" || method === "idle") return { ...marker, method };
+  return typeof method === "string" && method ? { ...marker, method: "normal", nativeMethod: method } : marker;
+}
+
 function projectEntry(entry: ArchiveEntry): ConversationItem | undefined {
   const createdAt = typeof entry.timestamp === "string" ? entry.timestamp : new Date(0).toISOString();
   if (entry.type === "custom_message") {
@@ -1693,22 +1885,26 @@ function projectEntry(entry: ArchiveEntry): ConversationItem | undefined {
       return undefined;
     }
     if (isHarnessInjectedUserMessage(message)) return undefined;
-    const role = publicArchiveConversationRole(message.role, message);
+    const execution = message.role === "bashExecution" || message.role === "pythonExecution";
+    const role = execution ? "extension" : publicArchiveConversationRole(message.role, message);
     if (role === undefined) return undefined;
+    const turnLatency = role === "assistant" ? turnLatencyFromMessage(message) : undefined;
     return {
       kind: "message",
       itemId: entry.id,
       parentId: entry.parentId,
       createdAt,
       role,
-      content: role === "advisor" ? projectAdvisorContent(message.details, message.content) : projectContent(message.content, `tool:${entry.id}`),
-      ...(message.role === "custom" && message.excludeFromContext === true ? { excludeFromContext: true } : {}),
+      ...(turnLatency ? { turnLatency } : {}),
+      content: role === "advisor" ? projectAdvisorContent(message.details, message.content) : projectContent(execution ? sessionExecutionText(message) : message.content, `tool:${entry.id}`),
+      ...((execution || message.role === "custom") && message.excludeFromContext === true ? { excludeFromContext: true } : {}),
       ...(message.role === "custom" && message.customType === "async-notify" ? { asyncNotify: true } : {}),
     };
   }
-  if (entry.type === "compaction" && typeof entry.summary === "string") {
+  if (entry.type === "compaction" && typeof entry.summary === "string" && entry.summary.trim().length > 0) {
     return {
       kind: "compaction",
+      ...archiveCompactionMetadata(entry.method),
       itemId: entry.id,
       parentId: entry.parentId,
       createdAt,
@@ -1738,8 +1934,9 @@ function projectAdvisorContent(details: unknown, content: unknown): Conversation
     }
   }
   if (blocks.length) return blocks;
-  const body = typeof content === "string" ? content : Array.isArray(content)
-    ? content.filter(part => part?.type === "text").map(part => part.text).join("\n") : "";
+  const texts = Array.isArray(content)
+    ? content.filter(part => isRecord(part) && part.type === "text" && typeof part.text === "string").map(part => part.text as string) : [];
+  const body = typeof content === "string" ? content : texts.some(text => text.length > 0) ? texts.join("\n") : "";
   return body ? projectContent(body, "") : [];
 }
 
@@ -1798,7 +1995,7 @@ function projectToolResult(
     }
   }
   const output = sanitizeText(outputs.join("\n"), CONVERSATION_LIMITS.TEXT_BLOCK_MAX_BYTES);
-  const details = projectBoundedJson(message.details);
+  const details = projectBoundedJson(workTapeResultDetails(message.details));
   const rawId = typeof message.toolCallId === "string" ? message.toolCallId : "";
   const publicId = publicConversationToolCallId(rawId, fallbackToolCallId);
   const nameSource = typeof message.toolName === "string" ? message.toolName : undefined;

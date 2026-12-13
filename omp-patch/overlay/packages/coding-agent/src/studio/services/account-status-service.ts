@@ -1,4 +1,5 @@
 import { oauthAccountKey } from "@oh-my-pi/pi-ai";
+import { providerAccessOff } from "@oh-my-pi/pi-catalog/compat/auth";
 import { serviceTierOffersByAccount } from "@oh-my-pi/pi-ai/types";
 import { computePolicyDiagnostics } from "../../cli/usage-cli";
 import { cfgRetryUsageReservePct, resetWindowSettings } from "../../session/settings";
@@ -15,7 +16,9 @@ import type {
 	AccountResetStatus,
 	AccountStatusResult,
 	StudioAccountStatus,
+	SessionOAuthAccountsReadModel,
 } from "../accounts-protocol";
+import { runtimeText } from "../locale";
 import { SessionControlError } from "./session-control-service";
 
 const clean = (value: string) =>
@@ -38,6 +41,26 @@ export function accountMatchesReport(account: OAuthAccountSummary, report: Usage
 	if (typeof metadata.email === "string") return metadata.email === account.email;
 	return false;
 }
+/** List-price usage recorded on attributed replies in this session's active branch. */
+function googlePlanCosts(session: AgentSession) {
+	const totals = new Map<number, { total: number; byModel: Map<string, number> }>();
+	for (const entry of session.sessionManager.getBranchView()) {
+		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+		const { provider, credentialId, usage, model } = entry.message;
+		if (
+			provider !== "google-ai-ultra" ||
+			credentialId === undefined ||
+			!finite(usage?.cost?.total) ||
+			usage.cost.total === 0
+		)
+			continue;
+		const cost = totals.get(credentialId) ?? { total: 0, byModel: new Map<string, number>() };
+		cost.total += usage.cost.total;
+		cost.byModel.set(model, (cost.byModel.get(model) ?? 0) + usage.cost.total);
+		totals.set(credentialId, cost);
+	}
+	return totals;
+}
 export function projectQuota(report: UsageReport, details = false): AccountQuotaWindow[] {
 	return report.limits.slice(0, 64).map(limit => {
 		const fraction = resolveUsedFraction(limit);
@@ -51,6 +74,7 @@ export function projectQuota(report: UsageReport, details = false): AccountQuota
 		return {
 			id: clean(limit.id) || "quota",
 			amount: {
+				// The provider normalizes token_based_billing per quota window.
 				unit: limit.amount.unit,
 				...(finite(limit.amount.used) ? { used: limit.amount.used } : {}),
 				...(finite(limit.amount.limit) ? { limit: limit.amount.limit } : {}),
@@ -103,6 +127,75 @@ export class StudioAccountStatusService {
 	#abort: AbortController | undefined;
 	constructor(readonly session: AgentSession) {}
 
+	/** Last fetched allowance for this exact stored grant; listing logins never polls providers. */
+	googlePlanReport(credentialId: number): UsageReport | undefined {
+		const accounts = this.session.modelRegistry.authStorage.oauth.accounts("google-ai-ultra");
+		return this.#reports
+			.filter(report => {
+				if (report.provider !== "google-ai-ultra") return false;
+				const owners = accounts.filter(account => accountMatchesReport(account, report));
+				return owners.length === 1 && owners[0].credentialId === credentialId;
+			})
+			.sort((left, right) => right.fetchedAt - left.fetchedAt)[0];
+	}
+
+	async listOAuth(sessionId: string): Promise<SessionOAuthAccountsReadModel> {
+		this.#requireSessionAccount(sessionId);
+		const list = await this.session.listCurrentProviderOAuthAccounts();
+		this.#requireSessionAccount(sessionId, list?.provider);
+		const sticky = list
+			? this.session.modelRegistry.authStorage.sessions.sticky?.(list.provider, sessionId)
+			: undefined;
+		return {
+			sessionId,
+			provider: list?.provider ?? null,
+			streaming: this.session.isStreaming,
+			accounts: (list?.accounts ?? []).map(account => ({
+				credentialId: account.credentialId,
+				label: clean(account.email ?? account.accountId ?? `#${account.credentialId}`),
+				active: account.active,
+				selection:
+					sticky?.credentialId === account.credentialId ? (sticky.explicit ? "pinned" : "affinity") : "available",
+			})),
+		};
+	}
+
+	async pin(sessionId: string, provider: string, credentialId: number): Promise<SessionOAuthAccountsReadModel> {
+		this.#requireSessionAccount(sessionId, provider, true);
+		if (!this.session.pinCurrentProviderOAuthAccount(credentialId))
+			throw new SessionControlError(
+				"COMMAND_BLOCKED",
+				runtimeText(
+					"此 OAuth 账户已不可用，请刷新列表",
+					"This OAuth account is no longer available; refresh the list",
+				),
+			);
+		return this.listOAuth(sessionId);
+	}
+
+	async unpin(sessionId: string, provider: string): Promise<SessionOAuthAccountsReadModel> {
+		this.#requireSessionAccount(sessionId, provider, true);
+		// Native unpin deliberately leaves automatic cache affinity untouched.
+		this.session.unpinCurrentProviderOAuthAccount();
+		return this.listOAuth(sessionId);
+	}
+
+	#requireSessionAccount(sessionId: string, provider?: string, writing = false): void {
+		if (sessionId !== this.session.sessionId || (provider !== undefined && provider !== this.session.model?.provider))
+			throw new SessionControlError(
+				"COMMAND_BLOCKED",
+				runtimeText("会话或当前服务商已改变", "The session or current provider changed"),
+			);
+		if (writing && this.session.isStreaming)
+			throw new SessionControlError(
+				"BUSY_STREAMING",
+				runtimeText(
+					"流式输出期间不能固定或取消固定 OAuth 账户",
+					"Cannot pin or unpin an OAuth account while streaming",
+				),
+			);
+	}
+
 	#resetPolicies(provider: string): AccountResetPolicy[] {
 		const windows = resetWindowSettings[provider as keyof typeof resetWindowSettings];
 		if (!windows) return [];
@@ -138,7 +231,7 @@ export class StudioAccountStatusService {
 		this.#generation++;
 		this.#abort?.abort();
 	}
-	async logout(sessionId: string, id: string): Promise<{ loggedOut: true }> {
+	async logout(sessionId: string, id: string): Promise<{ loggedOut: true; signOutError?: string }> {
 		if (sessionId !== this.session.sessionId)
 			throw new SessionControlError("COMMAND_BLOCKED", "Account session changed");
 		const auth = this.session.modelRegistry.authStorage;
@@ -147,7 +240,8 @@ export class StudioAccountStatusService {
 				.accounts(provider, sessionId)
 				.find(row => accountId(provider, String(row.credentialId)) === id);
 			if (!account) continue;
-			if (!(await logoutCredential(this.session, provider, account.credentialId)).removed)
+			const result = await logoutCredential(this.session, provider, account.credentialId);
+			if (!result.removed)
 				throw new SessionControlError(
 					"COMMAND_BLOCKED",
 					"This account has already changed; refresh the account list",
@@ -160,7 +254,7 @@ export class StudioAccountStatusService {
 			this.#resets = this.#resets.filter(
 				row => row.provider !== provider || row.credentialId !== account.credentialId,
 			);
-			return { loggedOut: true };
+			return { loggedOut: true, ...(result.signOutError ? { signOutError: result.signOutError } : {}) };
 		}
 		throw new SessionControlError("INVALID_ARGUMENT", "The selected OAuth account is no longer available");
 	}
@@ -221,9 +315,10 @@ export class StudioAccountStatusService {
 			});
 			await this.#refreshing;
 		}
+		const available = this.session.modelRegistry.getAvailable("all");
 		const providers = new Set([
 			...auth.credentials.list().map(row => row.provider),
-			...this.session.modelRegistry.getAvailable("all").map(model => model.provider),
+			...available.map(model => model.provider),
 		]);
 		const accounts: StudioAccountStatus[] = [];
 		const assigned = new Set<UsageReport>();
@@ -232,7 +327,18 @@ export class StudioAccountStatusService {
 			const model = this.session.model?.provider === provider ? this.session.model : undefined;
 			const tier = this.session.isUltrafastModeEnabled?.() ? ("ultrafast" as const) : ("priority" as const);
 			const fastOffers = model ? serviceTierOffersByAccount(model, tier) : undefined;
-			const stickyId = auth.sessions?.sticky?.(provider, this.session.sessionId)?.credentialId;
+			const sticky = auth.sessions?.sticky?.(provider, this.session.sessionId);
+			const stickyId = sticky?.credentialId;
+			const google = provider === "google-ai-ultra" && native.length > 0;
+			const planCosts = google ? googlePlanCosts(this.session) : undefined;
+			const groundingModels = google
+				? new Set(
+						available
+							.filter(model => model.provider === provider && model.webSearch === "gemini")
+							.map(model => model.id),
+					)
+				: undefined;
+			const planCredentials = google ? auth.credentials.list(provider) : [];
 			for (const account of native) {
 				const matches = this.#reports.filter(
 					report =>
@@ -242,7 +348,16 @@ export class StudioAccountStatusService {
 				);
 				const report = matches.sort((left, right) => right.fetchedAt - left.fetchedAt)[0];
 				if (report) matches.forEach(item => assigned.add(item));
+				const credential = planCredentials.find(row => row.id === account.credentialId)?.credential;
+				const grounding =
+					credential?.type === "oauth" &&
+					!providerAccessOff(provider, credential.scope) &&
+					!!groundingModels?.size;
+				const cost = planCosts?.get(account.credentialId);
+				const limits = report ? projectQuota(report, details || provider === "kiro") : [];
 				accounts.push({
+					...(cost === undefined ? {} : { equivalentListPriceUsd: cost.total }),
+					...(google ? { googleSearchGrounding: grounding } : {}),
 					policy: computePolicyDiagnostics(provider, account, report?.limits, {
 						globalReservePct: cfgRetryUsageReservePct.get(this.session.settings),
 						getAccountPolicy: (provider, identity) => auth.oauth.policy(provider, identity),
@@ -268,10 +383,22 @@ export class StudioAccountStatusService {
 						: {}),
 					active: account.active,
 					activeCredential: account.active,
+					selection: stickyId === account.credentialId ? (sticky?.explicit ? "pinned" : "affinity") : "available",
 					credentialId: account.credentialId,
 					subscriptionPlan: usageSubscriptionPlan(report),
 					resetPolicies: this.#resetPolicies(provider),
-					limits: report ? projectQuota(report, details || provider === "kiro") : [],
+					limits: google
+						? limits.map(limit => {
+								const modelCost = limit.model && cost?.byModel.get(limit.model);
+								return {
+									...limit,
+									...(typeof modelCost === "number" ? { equivalentListPriceUsd: modelCost } : {}),
+									...(grounding && limit.model && groundingModels?.has(limit.model)
+										? { googleSearchGrounding: true }
+										: {}),
+								};
+							})
+						: limits,
 					...(report ? { reportedAt: report.fetchedAt } : {}),
 					resets: resetStatus(
 						this.#resets.find(item => item.provider === provider && item.credentialId === account.credentialId),

@@ -1,8 +1,11 @@
+import type { WorkTapeDetails } from "./work-tape.js";
 /**
  * OMP 18.11–18.12 Runtime features surfaced to Studio: remembered approvals,
  * job inspection and widgets, and MCP re-authorization.
  * Validation stays at shape level; the overlay services enforce semantics.
  */
+import type { StudioTaskStepState } from "./agents-jobs.js";
+import type { JobActionsView } from "./job-actions.js";
 
 /** Upstream `TspTone` (pi-wire): colour intent of a widget part. */
 export type JobWidgetTone = "neutral" | "accent" | "info" | "success" | "warning" | "error" | "pending" | "muted" | "user";
@@ -24,10 +27,6 @@ export interface JobWidgetView {
   updatedAt: number;
 }
 
-/** Upstream `AsyncJobInspection` for one job. */
-import type { StudioTaskStepState } from "./agents-jobs.js";
-import type { JobActionsView } from "./job-actions.js";
-
 export interface JobOutputStream {
   id: string;
   kind: "pipe" | "file";
@@ -37,7 +36,8 @@ export interface JobOutputStream {
   open: boolean;
   modified: number;
 }
-export interface JobInspection {
+/** Upstream `AsyncJobInspection` for one job. */
+export interface JobInspection extends WorkTapeDetails {
   streams?: JobOutputStream[];
   selectedStreamId?: string;
   binary?: boolean;
