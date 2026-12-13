@@ -50,7 +50,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.30** 修复多窗口、重连或旧进程晚退出后打开会话仍停在旧分支的问题：恢复会跟随磁盘上最新的对话分支，会话树选择的分支则持久保留。内置 Runtime 升级为 `19.4.9-studio.18`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.30)
+> **0.3.0** 合入上游 Studio 0.2.15 / 0.2.16：草稿恢复、回退与非破坏性分叉、活动中心、统一设置目录、动态 MCP、Browser Relay v2 等；内置 Runtime 升级为 `19.5.0-studio.15`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.0)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 

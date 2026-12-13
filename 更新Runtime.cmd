@@ -53,13 +53,16 @@ call npm.cmd run omp:patches:regen
 if errorlevel 1 goto :fail
 
 echo [3/5] Checking native addon...
-if not exist "omp-patch\vendor\oh-my-pi\packages\natives\native\pi_natives.win32-%ARCH%.node" (
+set "NATIVE_ADDON=omp-patch\vendor\oh-my-pi\packages\natives\native\pi_natives.win32-%ARCH%.node"
+if not exist "%NATIVE_ADDON%" (
   echo       Native addon missing; compiling with CARGO_BUILD_JOBS=1...
   set "CARGO_BUILD_JOBS=1"
   call npm.cmd run omp:build:natives
   if errorlevel 1 goto :fail
 ) else (
-  echo       Reusing existing pi_natives.win32-%ARCH%.node
+  echo       Stamping existing pi_natives.win32-%ARCH%.node with the current natives version...
+  call "%BUN%" "omp-patch\vendor\oh-my-pi\scripts\stamp-native-version.ts" "%NATIVE_ADDON%"
+  if errorlevel 1 goto :fail
 )
 
 echo [4/5] Building Runtime JS bundle...

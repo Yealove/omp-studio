@@ -26,8 +26,12 @@ describe("Studio process diagnostics", () => {
 
 	it("reports global and environment policy without opening a credential store", async () => {
 		const previous = process.env.OMP_AUTH_ENCRYPT;
+		const previousMediaRoot = process.env.OMP_STUDIO_MEDIA_ROOT;
 		try {
 			delete process.env.OMP_AUTH_ENCRYPT;
+			// The host process running the suite may set this; this case asserts the
+			// no-media-channel policy, so isolate it from the ambient environment.
+			delete process.env.OMP_STUDIO_MEDIA_ROOT;
 			const config = path.join(dirs.dir, "config.yml");
 			const contents = "auth:\n  encrypt: false\n  broker:\n    token: confidential-fixture\n";
 			await Bun.write(config, contents);
@@ -49,6 +53,8 @@ describe("Studio process diagnostics", () => {
 		} finally {
 			if (previous === undefined) delete process.env.OMP_AUTH_ENCRYPT;
 			else process.env.OMP_AUTH_ENCRYPT = previous;
+			if (previousMediaRoot === undefined) delete process.env.OMP_STUDIO_MEDIA_ROOT;
+			else process.env.OMP_STUDIO_MEDIA_ROOT = previousMediaRoot;
 		}
 	});
 

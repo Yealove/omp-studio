@@ -3,13 +3,13 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createRequire } from "node:module";
 import { remoteEnvironmentSigningBytes, verifyRemoteEnvironment } from "@omp-studio/runtime-installer";
 import { rebuildRemoteEnvironments } from "./rebuild-remote-environments.mjs";
 
-const { zipSync } = createRequire(import.meta.url)("fflate");
+const { unzipSync, zipSync } = createRequire(import.meta.url)("fflate");
 const sourceRepo = "upstream/omp-studio";
 const repo = "fork/omp-studio";
 const forkKeyId = "fork-test";
@@ -72,6 +72,16 @@ async function extractTar(archive, directory) {
   execFileSync("tar", ["-xzf", archive, "-C", directory]);
 }
 
+async function extractZip(archive, directory) {
+  const entries = unzipSync(await readFile(archive));
+  for (const [name, bytes] of Object.entries(entries)) {
+    if (name.endsWith("/")) continue;
+    const path = join(directory, ...name.split("/"));
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  }
+}
+
 test("rebuilds a Linux remote environment around the fork host and keys", async () => {
   const root = await mkdtemp(join(tmpdir(), "omp-remote-source-"));
   const node = Buffer.from("upstream-node");
@@ -128,7 +138,7 @@ test("rebuilds a Windows remote environment as a zip", async () => {
   const envelope = JSON.parse(await readFile(join(f.output, "remote-environment-win32-x64.json"), "utf8"));
   verifyRemoteEnvironment(envelope, keys, repo, "win32-x64", "0.2.15");
   const extracted = join(f.root, "extracted");
-  execFileSync("unzip", ["-q", join(f.output, written.asset), "-d", extracted]);
+  await extractZip(join(f.output, written.asset), extracted);
   assert.deepEqual(await readFile(join(extracted, "host.mjs")), f.forkHost);
   assert.deepEqual(await readFile(join(extracted, "node/node.exe")), node);
   assert.equal(await readFile(join(extracted, "web/renderer/web.html"), "utf8"), "<html>fork</html>");

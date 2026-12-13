@@ -50,7 +50,7 @@
 </p>
 
 > [!NOTE]
-> **0.2.30** fixes conversations reopening on an older branch after multiple windows, a reconnect or a late exit from an old process: resume follows the newest conversation branch on disk, while a branch selected in the session tree stays selected. Bundled Runtime is now `19.4.9-studio.18`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.2.30)
+> **0.3.0** absorbs upstream Studio 0.2.15 / 0.2.16: draft restore, rewind and non-destructive forks, Activity Center, unified settings directory, dynamic MCP, Browser Relay v2 and more. Bundled Runtime is now `19.5.0-studio.15`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.0)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 

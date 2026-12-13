@@ -53,13 +53,13 @@ export async function resignOfficeComponents(options) {
     const manifest = envelope.manifest;
     if (manifest.platform !== platform || manifest.component !== "office-preview") throw new Error(`Office component identity mismatch: ${platform}`);
     if (!verifier.verify(envelope.signature, signingBytes(manifest))) throw new Error(`Office component signature invalid: ${platform}`);
-    const archive = join(source, manifest.archive.url.split("/").at(-1));
-    if (!names.has(archive.split("/").at(-1))) throw new Error(`Missing Office component archive: ${manifest.archive.url}`);
+    const file = manifest.archive.url.split("/").at(-1);
+    const archive = join(source, file);
+    if (!names.has(file)) throw new Error(`Missing Office component archive: ${manifest.archive.url}`);
     if ((await stat(archive)).size !== manifest.archive.bytes) throw new Error(`Office component size mismatch: ${platform}`);
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(archive)) hash.update(chunk);
     if (hash.digest("hex") !== manifest.archive.sha256) throw new Error(`Office component digest mismatch: ${platform}`);
-    const file = archive.split("/").at(-1);
     const next = { ...manifest, archive: { ...manifest.archive, url: `https://github.com/${repo}/releases/download/${tag}/${file}` } };
     const signature = { algorithm: "ed25519", keyId, payloadSha256: createHash("sha256").update(signingBytes(next)).digest("hex"), signature: sign(null, signingBytes(next), signingKey).toString("base64url") };
     if (!verifier.verify(signature, signingBytes(next))) throw new Error(`Office component re-signature invalid: ${platform}`);

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+本版把上游 OMP Studio `0.2.15` / `0.2.16` 的能力整体合入 fork，并把内置 Runtime 从 `19.4.9` 升级到 `19.5.0`。上游架构与交互（统一设置注册表、协议镜像、Seam Ports、会话胶囊、回退/分叉、任务栏与活动中心、Chat 模式、后台下载更新、Composer tray、终端右键菜单）全部保留，fork 自有能力（容器目标、Git dock、左侧标签页、环境分组、套餐额度、诊断、fork 发布链）继续可用。
+
 ### Added
 
 - Web 工作台在桌面端运行时可以打开桌面端已连接的 SSH / WSL / 容器工作位置，项目、会话、文件和远程终端都经桌面端转发；桌面端未运行时仍只显示 Host 本机项目。
@@ -14,11 +18,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Web workbench can open the desktop's connected SSH / WSL / container targets while the desktop app is running, forwarding their projects, conversations, files and remote terminals; without the desktop it still shows only this Host's local projects.
 - Web access now supports an optional long-lived password alongside one-time pairing codes. Only an scrypt hash is stored, failed attempts back off per source, and changing or clearing the password signs out password-created sessions.
 - 侧栏把分叉出的对话收在来源会话下，用连线标出来路，可整支折叠；分叉行的右键菜单可把它移出所在分支，之后也能移回。
+- 合入上游 Studio 0.2.15 / 0.2.16：草稿恢复、分类引用与 `session://`、大段粘贴处理、秘密锁芯片、会话级采样与 OAuth 账户固定、定时提示、子代理收件人、回退/撤销回退、分支切换与非破坏性分叉、分支对比、活动中心、生成速度图表、终端右键菜单。
+- 合入上游设置与模型能力：统一设置目录与来源标记、模型目录四级回退、请求兼容项与 `compat.extraBody`、供应商图标、Copilot 积分、服务截止日、中英文设置项。
+- 合入上游阅读与运维能力：Markdown 思考/工具输出、工具图片、Grep 高亮、Bash/Eval 落盘变更审核、JSON 大结果分层、图片编辑器、Browser Relay v2、MCP 动态挂载、已学习技能、GitLab 只读浏览、项目迁移、进程诊断、远端会话本机麦克风、容器/SSH 失败诊断。
+- Absorbed upstream Studio 0.2.15 / 0.2.16: draft restore, categorized references and `session://`, large-paste handling, secret chips, per-session sampling and OAuth account pinning, scheduled prompts, subagent recipients, rewind/undo, branch switching and non-destructive forks, branch comparison, Activity Center, generation-speed charts, terminal context menu.
+- Absorbed upstream settings and model work: unified settings registry with sources, four-stage model catalog fallback, request compatibility options and `compat.extraBody`, provider icons, Copilot credits, service end dates, bilingual setting labels.
+- Absorbed upstream reading and operations work: Markdown thinking/tool output, viewed images, Grep highlights, Bash/Eval on-disk change review, layered JSON results, image editor, Browser Relay v2, dynamic MCP mounts, learned skills, read-only GitLab, project relocation, process diagnostics, local microphone for remote sessions, container/SSH failure diagnostics.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.15`：上游固定 `a5f826f`（OMP 19.5.0），patchset `studio.15`；恢复 fork 的会话退出叶节点与 managed 下载接缝增量。
+- Bundled Runtime is now `19.5.0-studio.15`: upstream pinned at `a5f826f` (OMP 19.5.0), patchset `studio.15`; the fork's session exit-leaf and managed-download seam deltas are restored.
+- Runtime 19.5.0 的命名空间改为 `@int:`（旧 `@mcp:` 仍兼容），新增 `/tan`、`/handoff --local`、`/precise`、`/effort persistent`、统一 usage 行、`git://status|log|show` 与 `--output-schema`；默认编辑模式改为 `sloppy`，Bash `async` 参数移除。
+- Runtime 19.5.0 renames the mention namespace to `@int:` (legacy `@mcp:` still works) and adds `/tan`, `/handoff --local`, `/precise`, `/effort persistent`, a unified usage line, `git://status|log|show` and `--output-schema`; the default edit mode is now `sloppy` and the Bash `async` argument is gone.
 
 ### Fixed
 
 - 修复对话命令块的「在终端执行 / 复制」按钮被代码块盖住、点击无效的问题。
 - Fixed code-block Run and Copy buttons in conversations receiving no clicks because the code block painted above them.
+- 合并适配：左侧标签页停靠时的拖放命中、模型 YAML 的小写环境变量引用、Forge 目标类型、托盘可选刷新回调，以及上游长按/滚动与对话拖拽的交互合并。
+- Merge adaptations: dock hit-testing with the tabbed left panel, lowercase environment-variable references in model YAML, forge target types, the optional tray reload callback, and the interaction merge between upstream drag/scroll and conversation dragging.
 
 ## [0.2.30] - 2026-12-12
 

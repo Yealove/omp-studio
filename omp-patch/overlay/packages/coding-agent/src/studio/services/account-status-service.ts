@@ -269,9 +269,7 @@ export class StudioAccountStatusService {
 		} catch {
 			const reports: UsageReport[] = [];
 			const providers = [...new Set(auth.credentials.list().map(row => row.provider))];
-			const settled = await Promise.allSettled(
-				providers.map(provider => auth.usage.reports({ provider, signal })),
-			);
+			const settled = await Promise.allSettled(providers.map(provider => auth.usage.reports({ provider, signal })));
 			for (const item of settled) {
 				if (item.status === "fulfilled" && item.value !== null) reports.push(...item.value);
 			}
