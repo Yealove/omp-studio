@@ -15,6 +15,7 @@ import { AnnotationButton } from "../annotations/Annotations";
 import { useBrowserReveal } from "../browser/browserRevealContext";
 import { SessionCapabilitiesBar } from "./SessionCapabilitiesBar";
 import { previewSessionCapabilities } from "../preview/runtime195Preview";
+import { conversationProvider } from "../usage/conversationProvider";
 import { TokenUsagePanel } from "../usage/TokenUsagePanel";
 import { setCapIntent, setSettingsIntent } from "../pageIntents";
 import { useEffect, useMemo, useState } from "react";
@@ -199,12 +200,16 @@ export function AppTopbar({ state, client, chrome, onRoute, threadTitle, sideOpe
     ...(telemetryRefreshToken === undefined ? {} : { refreshToken: telemetryRefreshToken }),
   });
   const telemetry = preview ? null : (viewedTelemetry.telemetry ?? null);
-  // Quota section follows the model this conversation actually runs on; the Runtime
-  // still probes every credential, but the popup only presents the current provider.
-  const currentProvider = preview ? undefined
-    : telemetry?.servedModel?.split("/")[0]
-      ?? telemetry?.requestedModel?.split("/")[0]
-      ?? liveSnapshot?.model?.provider;
+  // Quota section follows the provider this conversation actually runs on; the
+  // Runtime probes every credential, but the popup only presents that provider.
+  // Telemetry's model selectors carry a vendor prefix, not the serving provider.
+  const currentProvider = preview ? undefined : conversationProvider({
+    liveSessionId: liveSnapshot?.sessionId,
+    viewedSessionId,
+    liveProvider: liveSnapshot?.model?.provider,
+    servedModel: telemetry?.servedModel,
+    requestedModel: telemetry?.requestedModel,
+  });
   useEffect(() => { if (conversation && !conversation.active) setOpenMenu(null); }, [conversation?.active]);
 
   useEffect(() => {

@@ -111,6 +111,7 @@ export const CORE_RENDERER_SUITES = [
   "src/layout/useWorkbenchLayout.test.tsx",
   "src/terminalSessions.test.tsx",
   "src/usage/usagePolling.test.ts",
+  "src/usage/conversationProvider.test.ts",
   "src/perf/tiers.test.ts",
   "src/perf/tierControl.test.ts",
 ];

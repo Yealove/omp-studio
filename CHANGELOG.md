@@ -5,6 +5,13 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- 用量面板按当前对话的实际服务商读取套餐额度；模型选择器里的厂商前缀不再被误当成服务商，使用 commandcode 等网关的会话能正确显示额度。
+- The usage panel scopes plan quotas to the conversation's actual provider instead of a vendor prefix in the model selector, so sessions on gateways such as commandcode show their quotas again.
+
 ## [0.3.1] - 2026-12-14
 
 ### Changed
