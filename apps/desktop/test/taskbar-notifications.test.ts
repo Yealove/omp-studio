@@ -57,7 +57,7 @@ class FakeNotification implements NotificationLike {
 }
 
 describe("DesktopNotificationService", () => {
-  test("smart policy suppresses active-session popups, alerts on background urgent items, and routes clicks", () => {
+  test("smart policy suppresses active-session popups, alerts on other sessions, and routes clicks", () => {
     let focused = true;
     let now = 10_000;
     const created: FakeNotification[] = [];
@@ -124,6 +124,15 @@ describe("DesktopNotificationService", () => {
       target: { sessionId: "s-3" },
     }), true);
     assert.equal(created.length, 2);
+
+    // Focused elsewhere + a background completion -> pops instead of being buried in the app.
+    assert.equal(service.notify({
+      kind: "taskDone",
+      title: "Background finished",
+      activeSession: false,
+      target: { sessionId: "s-4" },
+    }), true);
+    assert.equal(created.length, 3);
 
     // Unfocused -> taskDone fires normally; DND pauses non-system popups; force overrides DND.
     focused = false;

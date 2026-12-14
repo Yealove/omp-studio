@@ -46,7 +46,7 @@
 
 ### 需求二
 
-- 对话完成时，默认**无论窗口是否失焦**都提示；可勾选「仅窗口失焦时通知」（`notifyOnlyWhenUnfocused`，默认关闭）。
+- 对话完成时是否弹出系统通知由统一的「系统弹窗触发时机」（`notifyPolicy`：智能 / 仅未聚焦 / 始终）决定；不再有独立的「仅窗口失焦时通知」开关。
 - 提示 = 系统通知 + 可选提示音；同一会话同一轮只提示一次。
 - 只对根会话（`residents` / 当前主会话）提示，不对子 Agent、标题生成、压缩等后台调用提示。
 - 预览模式不发系统通知、不播放声音。
@@ -157,16 +157,19 @@ const decodeTps =
 
 ### 4.2 何时提示
 
-默认在窗口有焦点时也提示。焦点只作为可选项，由 `notifyOnlyWhenUnfocused` 控制：
+合并上游统一通知系统后，焦点策略只有一处：`notifyPolicy`，由 Main 的 `DesktopNotificationService` 执行。
 
-| `notifyOnlyWhenUnfocused` | 窗口焦点 | 系统通知 | 声音 |
-|---|---|---|---|
-| 关闭（默认） | 任意 | 是 | 是（若 `notifyTaskSound` 开启） |
-| 开启 | 失焦 / 最小化 | 是 | 是（若开启） |
-| 开启 | 有焦点 | 否 | 否 |
-| 预览模式 | 任意 | 否 | 否 |
+| `notifyPolicy` | 窗口焦点 | 系统通知 |
+|---|---|---|
+| 智能（默认） | 失焦 / 最小化 | 是 |
+| 智能 | 有焦点，事件属于当前正在看的会话 | 否（只进应用内通知中心） |
+| 智能 | 有焦点，事件属于其他会话 | 是（前台更新提示仍由应用内处理） |
+| 仅未聚焦 | 失焦 / 最小化 | 是 |
+| 仅未聚焦 | 有焦点 | 否 |
+| 始终 | 任意 | 是 |
+| 预览模式 | 任意 | 否 |
 
-不再按「完成的会话是否正在显示」二次拦截：用户明确要求没有窗口失焦也要有通知。当前正在看的对话完成时同样会提示；如果以后要减少这种提示，应另加独立设置，而不是复用焦点条件。
+不再按 `document.hasFocus()` 在 Renderer 里二次拦截：Renderer 只负责偏好开关、免打扰、去重和应用内收件箱，焦点判断交给 `notifyPolicy`。没有 Main 策略引擎的旧 preload 由 `desktopNotice` 用同一套规则兜底。
 
 同一会话同一轮只提示一次：
 
@@ -183,40 +186,26 @@ const decodeTps =
 
 ### 4.4 `desktopNotice` 与焦点门
 
-`settings/desktopNotice.ts` 不再无条件按 `document.hasFocus()` 拦截任务完成通知；焦点判断上移到调用方，并通过 `notifyOnlyWhenUnfocused` 控制。
-
-实际改动：
+`settings/desktopNotice.ts` 不再有 `allowFocused` 这类按 kind 写死的焦点门。只保留一个与 Main 完全一致、在缺少 Main 策略引擎时才启用的兜底：
 
 ```ts
-export interface DesktopNoticeOptions {
-  /** `task` only: allow the notice while the window has focus. */
-  readonly allowFocused?: boolean;
+function passesFocusPolicy(kind: DesktopNoticeKind, activeSession: boolean, policy: NotifyPolicy): boolean {
+  if (kind === "system") return true;
+  if (typeof document !== "undefined" && !document.hasFocus()) return true;
+  if (policy === "always") return true;
+  if (policy === "unfocused") return false;
+  // smart：当前正在看的会话只进应用内通知中心，其他会话照常弹出；前台更新由应用内处理。
+  if (activeSession) return false;
+  return kind !== "update";
 }
 
-export function desktopNotice(
-  kind: DesktopNoticeKind,
-  title: string,
-  body?: string,
-  options?: DesktopNoticeOptions,
-): boolean {
-  if (!getAppSettings()[PREF_BY_KIND[kind]]) return false;
-  const focusBlocked =
-    (kind === "longTask" || (kind === "task" && options?.allowFocused !== true)) &&
-    typeof document !== "undefined" &&
-    document.hasFocus();
-  if (focusBlocked) return false;
-  try {
-    void globalThis.ompStudioChrome?.notify?.({ title, ...(body === undefined ? {} : { body }) });
-  } catch { /* 尽力而为 */ }
-  return true;
-}
+if (!options.force && typeof globalThis.ompStudioChrome?.syncAttention !== "function"
+  && !passesFocusPolicy(kind, activeSession, settings.notifyPolicy)) return false;
 ```
 
-- 调用方传 `allowFocused: !notifyOnlyWhenUnfocused`；默认 `notifyOnlyWhenUnfocused = false`，因此窗口有焦点也会通知。
-- 只有 `notifyOnlyWhenUnfocused = true` 时，`desktopNotice` 才在失焦前提前返回。
-- `longTask` 仍保持「失焦才提醒」，不受该开关影响。
-- 返回值供调用方判断是否真正发出；声音使用独立的 `notifyTaskSound` 门，不依赖 `notifyTaskDone`。
-- Web / 没有 `ompStudioChrome.notify` 的环境仍然静默跳过；声音是本地能力，不依赖该通道。
+- 有 Main 策略引擎（`syncAttention` 存在）时，Renderer 不预判，交给 Main 的 `notifyPolicy`；这样「始终」不会在 Renderer 被旧的失焦逻辑吃掉。
+- 旧的「仅窗口失焦时通知」开关已删除；它的语义由 `notifyPolicy = "unfocused"` 承担。合并时它残留在 UI 里但已无调用方，属于死开关。
+- 开关之间保持独立：`notifyTaskDone` 只控任务完成通知，`notifyTaskSound` 只控完成提示音。
 
 ### 4.5 声音实现
 
@@ -228,39 +217,29 @@ export function desktopNotice(
 - 不使用 `<audio src>` 外部资源，避免打包、路径和自动播放策略问题；不依赖 `shell.beep()`，保证三平台一致。
 - Chromium 自动播放策略：如果用户尚未与页面交互，`resume()` 可能失败；此时不循环、不伪造、不再重试。用户发送过消息后通常已解锁。
 
-调用点：
+调用点（`useActivityCoordinator` 发系统通知，`AppShell` 在会话转为空闲时补声）：
 
 ```ts
-const allowFocused = !appSettings.notifyOnlyWhenUnfocused;
-const canAnnounce = !preview && (!mdi || mdi.active) && (allowFocused || !document.hasFocus());
-if (canAnnounce) {
-  desktopNotice("task", title, body, { allowFocused });
-  if (appSettings.notifyTaskSound) playCompletionSound();
-}
+if (!preview && appSettings.notifyTaskSound) playCompletionSound();
 ```
 
-通知与声音使用**独立开关**：`notifyTaskDone` 控制系统通知，`notifyTaskSound` 控制声音。用户可以「只响铃、不弹通知」。只有焦点条件同时作用于二者。
+通知与声音使用**独立开关**：`notifyTaskDone` 控制系统通知，焦点时机再由 `notifyPolicy` 决定；`notifyTaskSound` 控制声音。用户可以「只响铃、不弹通知」。
 
-### 4.6 新设置项
+### 4.6 设置项
 
-在 `AppSettings` 增加：
+- 焦点时机只有上游统一的 `notifyPolicy`，不再新增 `notifyOnlyWhenUnfocused`。
+- 本需求只新增 `notifyTaskSound`：
 
 ```ts
-/** 仅在窗口失焦时提示；默认关闭，即有焦点也提醒。 */
-readonly notifyOnlyWhenUnfocused: boolean;
 readonly notifyTaskSound: boolean;
 ```
 
-- 默认值：`notifyOnlyWhenUnfocused: false`，`notifyTaskSound: true`。
-- 解析：`appSettings.ts` 的 `parse` 增加两个 `pickBoolean` 分支。
-- 设置页：`LocalSettings.tsx` 的通知分组加入两个开关；`reset` 列表同步。
-- 搜索：`settings/catalog.ts` 的 localKeys 增加两个键。
+- 默认值：`notifyTaskSound: true`。
+- 解析：`appSettings.ts` 的 `parse` 增加 `pickBoolean` 分支。
+- 设置页：`LocalSettings.tsx` 的通知分组加入「完成提示音」开关；`reset` 列表同步。
+- 搜索：`settings/catalog.ts` 的 localKeys 增加 `notifyTaskSound`（合并时漏加，后续补回）。
 - 预览：`preview/settingsPreview.ts` 增加默认值。
-- 文案：`i18n/locales/{zh,en}.ts` 的 `settings.general` 增加：
-  - `notifyOnlyWhenUnfocused`：`仅窗口失焦时通知` / `Only When Window Is Unfocused`
-  - `notifyTaskSound`：`完成提示音` / `Completion Sound`
-  - 对应 `Desc` 文案。
-- `notifyDesc` 更新为「窗口有焦点时也会提醒，可改为仅失焦时提醒」/ `Focused windows are notified too unless you opt into unfocused-only.`
+- 文案：`i18n/locales/{zh,en}.ts` 的 `settings.general` 增加 `notifyTaskSound` / `notifyTaskSoundDesc`。
 
 ### 4.7 多窗口与 Web
 
@@ -273,8 +252,9 @@ readonly notifyTaskSound: boolean;
 
 ### 4.8 验收
 
-- 默认（`notifyOnlyWhenUnfocused = false`）：窗口有焦点、停留在当前对话完成时也弹通知并响铃。
-- 开启「仅窗口失焦时通知」：有焦点完成时不弹通知、不响铃；失焦完成时通知 + 声音。
+- 智能 + 窗口有焦点：当前对话完成只进应用内通知中心；其他会话完成弹系统通知。
+- 触发时机选「始终」：窗口有焦点、停留在当前对话完成时也弹系统通知（带系统提示音）。
+- 触发时机选「仅窗口未聚焦」：有焦点完成时不弹通知；失焦完成时通知 + 声音。
 - 关闭 `notifyTaskDone`：不弹系统通知；`notifyTaskSound` 开启时仍响铃。
 - 后台会话完成、窗口有焦点且用户在看另一个对话：通知 + 声音。
 - 子 Agent 完成、标题生成、压缩完成：不触发。
@@ -303,12 +283,12 @@ readonly notifyTaskSound: boolean;
 
 | 文件 | 改动 |
 |---|---|
-| `apps/renderer/src/settings/appSettings.ts` | `notifyOnlyWhenUnfocused` / `notifyTaskSound` 类型、默认值、解析 |
+| `apps/renderer/src/settings/appSettings.ts` | `notifyTaskSound` 类型、默认值、解析 |
 | `apps/renderer/src/settings/LocalSettings.tsx` | 新开关与 reset 列表 |
 | `apps/renderer/src/settings/catalog.ts` | 设置搜索项 |
-| `apps/renderer/src/settings/desktopNotice.ts` | `desktopNotice` 返回值与 `allowFocused` |
+| `apps/renderer/src/settings/desktopNotice.ts` | `desktopNotice` 返回值与 `notifyPolicy` 兜底 |
 | `apps/renderer/src/settings/completionSound.ts` | 新增：Web Audio 提示音 |
-| `apps/renderer/src/workbench/AppShell.tsx` | 完成判定、标题回退、焦点开关、调用通知与声音 |
+| `apps/renderer/src/workbench/AppShell.tsx` | 完成判定、标题回退、完成提示音 |
 | `apps/renderer/src/preview/settingsPreview.ts` | 新设置默认值 |
 | `apps/renderer/src/i18n/locales/zh.ts` / `en.ts` | 新设置与通知说明 |
 | `apps/renderer/src/settings/desktopNotice.test.ts`（新增） | 焦点门、返回值和去重 |

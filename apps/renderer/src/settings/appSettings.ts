@@ -73,8 +73,6 @@ export interface AppSettings {
   readonly notifyPolicy: NotifyPolicy;
   readonly notifySound: boolean;
   readonly notifyTaskDone: boolean;
-  /** Only raise completion notices while the window is unfocused. Defaults off. */
-  readonly notifyOnlyWhenUnfocused: boolean;
   readonly notifyTaskSound: boolean;
   readonly notifyErrors: boolean;
   readonly notifyConfirmations: boolean;
@@ -131,7 +129,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notifyPolicy: "smart",
   notifySound: true,
   notifyTaskDone: true,
-  notifyOnlyWhenUnfocused: false,
   notifyTaskSound: true,
   notifyErrors: true,
   notifyConfirmations: true,
@@ -230,7 +227,6 @@ function parseStoredSettings(raw: string | null): AppSettings {
       notifyPolicy: pick(value.notifyPolicy, NOTIFY_POLICIES) ?? DEFAULT_APP_SETTINGS.notifyPolicy,
       notifySound: pickBoolean(value.notifySound) ?? DEFAULT_APP_SETTINGS.notifySound,
       notifyTaskDone: pickBoolean(value.notifyTaskDone) ?? DEFAULT_APP_SETTINGS.notifyTaskDone,
-      notifyOnlyWhenUnfocused: pickBoolean(value.notifyOnlyWhenUnfocused) ?? DEFAULT_APP_SETTINGS.notifyOnlyWhenUnfocused,
       notifyTaskSound: pickBoolean(value.notifyTaskSound) ?? DEFAULT_APP_SETTINGS.notifyTaskSound,
       notifyErrors: pickBoolean(value.notifyErrors) ?? DEFAULT_APP_SETTINGS.notifyErrors,
       notifyConfirmations: pickBoolean(value.notifyConfirmations) ?? DEFAULT_APP_SETTINGS.notifyConfirmations,

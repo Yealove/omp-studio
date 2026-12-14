@@ -59,7 +59,6 @@ export const PREVIEW_APP_SETTINGS: AppSettings = {
   notifyPolicy: "smart",
   notifySound: true,
   notifyTaskDone: true,
-  notifyOnlyWhenUnfocused: false,
   notifyTaskSound: true,
   notifyErrors: true,
   notifyConfirmations: true,

@@ -118,7 +118,6 @@ export function LocalSettings({ ctl, section }: { ctl: SettingsCtl; section: "ge
         "notifyPolicy",
         "notifySound",
         "notifyTaskDone",
-        "notifyOnlyWhenUnfocused",
         "notifyTaskSound",
         "notifyErrors",
         "notifyConfirmations",
@@ -146,9 +145,7 @@ export function LocalSettings({ ctl, section }: { ctl: SettingsCtl; section: "ge
       <SettingRow label={t("settings.general.notifySound")} desc={t("settings.general.notifySoundDesc")} source={source("notifySound")}>
         <Switch label={t("settings.general.notifySound")} checked={app.notifySound} onChange={(notifySound) => updateApp({ notifySound })} />
       </SettingRow>
-      <SettingRow label={t("settings.general.notifyOnlyWhenUnfocused")} desc={t("settings.general.notifyOnlyWhenUnfocusedDesc")} source={source("notifyOnlyWhenUnfocused")}>
-        <Switch label={t("settings.general.notifyOnlyWhenUnfocused")} checked={app.notifyOnlyWhenUnfocused} onChange={(notifyOnlyWhenUnfocused) => updateApp({ notifyOnlyWhenUnfocused })} />
-      </SettingRow>
+
       <SettingRow label={t("settings.general.notifyTaskSound")} desc={t("settings.general.notifyTaskSoundDesc")} source={source("notifyTaskSound")}>
         <Switch label={t("settings.general.notifyTaskSound")} checked={app.notifyTaskSound} onChange={(notifyTaskSound) => updateApp({ notifyTaskSound })} />
       </SettingRow>

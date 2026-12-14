@@ -234,9 +234,9 @@ export class DesktopNotificationService {
     if (policy === "always") return true;
     if (policy === "unfocused") return false;
     // "smart": never pop an OS toast for the session the user is actively looking at;
-    // when focused elsewhere, only raise OS notifications for urgent interrupts.
+    // other sessions still pop, except foreground update-ready toasts the app raises itself.
     if (activeSession === true) return false;
-    return URGENT_KINDS.has(kind);
+    return kind !== "update";
   }
 
   #pruneMap(map: Map<string, number>, now: number, ttlMs: number): void {

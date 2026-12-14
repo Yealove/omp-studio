@@ -2771,8 +2771,6 @@ export const en: LocaleDictionary = {
       "notifySoundDesc": "Play the system notification sound; turn off for silent popups",
       "notifyTaskDone": "Task Completed Notification",
       "notifyTaskDoneDesc": "Notify when a session completes its current turn",
-      "notifyOnlyWhenUnfocused": "Only When Window Is Unfocused",
-      "notifyOnlyWhenUnfocusedDesc": "When off, completed conversations are announced even while the window has focus",
       "notifyTaskSound": "Completion Sound",
       "notifyTaskSoundDesc": "Play a sound when a session finishes",
       "notifyErrors": "Error Notification",

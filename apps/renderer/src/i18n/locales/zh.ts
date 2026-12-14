@@ -2771,8 +2771,6 @@ const zhRaw = {
       "notifySoundDesc": "弹出系统通知时使用系统默认提示音；关闭则静默弹出",
       "notifyTaskDone": "任务完成通知",
       "notifyTaskDoneDesc": "会话正常结束当前回合时通知",
-      "notifyOnlyWhenUnfocused": "仅窗口失焦时通知",
-      "notifyOnlyWhenUnfocusedDesc": "关闭时，窗口有焦点也会提醒已完成的对话",
       "notifyTaskSound": "完成提示音",
       "notifyTaskSoundDesc": "会话结束时播放提示音",
       "notifyErrors": "错误通知",

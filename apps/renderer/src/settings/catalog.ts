@@ -67,7 +67,7 @@ const localKeys: Array<[string, ActiveSettingsGroup, string, string?]> = [
     "notifyPolicy",
     "notifySound",
     "notifyTaskDone",
-    "notifyOnlyWhenUnfocused",
+    "notifyTaskSound",
     "notifyErrors",
     "notifyConfirmations",
     "notifyPtyWait",

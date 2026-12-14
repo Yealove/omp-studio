@@ -10,7 +10,7 @@
  */
 
 import { isZh } from "../i18n";
-import { getAppSettings, type AppSettings } from "./appSettings";
+import { getAppSettings, type AppSettings, type NotifyPolicy } from "./appSettings";
 import {
   activityHub,
   type DesktopNotificationKind,
@@ -49,8 +49,6 @@ export interface DesktopNoticeOptions {
   readonly urgency?: "normal" | "critical" | "low" | undefined;
   /** Skip recording into the in-app inbox (e.g. test notification if desired). */
   readonly skipInbox?: boolean | undefined;
-  /** `task` only: allow the notice while the window has focus (fork `notifyOnlyWhenUnfocused` off). */
-  readonly allowFocused?: boolean | undefined;
 }
 
 const DEDUPE_TTL_MS = 60_000;
@@ -77,6 +75,18 @@ function rememberWithinWindow(map: Map<string, number>, key: string, ttlMs: numb
 
 function askNoticeKey(interactionId: string, leaseGeneration: number, sessionId?: string): string {
   return `ask:${sessionId ?? ""}:${interactionId}:${leaseGeneration}`;
+}
+
+/** Same decision Main's `DesktopNotificationService` makes from `notifyPolicy`. */
+function passesFocusPolicy(kind: DesktopNoticeKind, activeSession: boolean, policy: NotifyPolicy): boolean {
+  if (kind === "system") return true;
+  if (typeof document !== "undefined" && !document.hasFocus()) return true;
+  if (policy === "always") return true;
+  if (policy === "unfocused") return false;
+  // "smart": the session the user is looking at stays in-app; other sessions pop,
+  // except foreground update-ready toasts which the app raises itself.
+  if (activeSession) return false;
+  return kind !== "update";
 }
 
 export function desktopNotice(
@@ -113,13 +123,9 @@ export function desktopNotice(
 
   if (!options.force && settings.notifyDoNotDisturb && kind !== "system") return false;
 
-  // Fallback focus check when running without Main's policy engine (e.g. older preload).
-  // Task completions may opt into focused delivery (fork `notifyOnlyWhenUnfocused` off).
-  const hasRichChrome = typeof globalThis.ompStudioChrome?.syncAttention === "function";
-  const focusGated = kind === "longTask" || kind === "backgroundTask" || (kind === "task" && options.allowFocused !== true);
-  if (!hasRichChrome && !options.force && focusGated) {
-    if (typeof document !== "undefined" && document.hasFocus()) return false;
-  }
+  // Without Main's policy engine (older preload / Web), mirror its `notifyPolicy` here so
+  // the renderer never contradicts the setting the user picked.
+  if (!options.force && typeof globalThis.ompStudioChrome?.syncAttention !== "function" && !passesFocusPolicy(kind, activeSession, settings.notifyPolicy)) return false;
 
   try {
     void globalThis.ompStudioChrome?.notify?.({
