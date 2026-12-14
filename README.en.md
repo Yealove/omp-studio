@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.2** fixes the plan-quota panel staying empty for gateway sessions such as `commandcode`: quotas now follow the conversation's actual provider instead of a vendor prefix in the model selector. Bundled Runtime remains `19.5.0-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.2)
+> **0.3.3** makes reasoning effort a directly clickable level bar in the Composer row, and fixes “Always show OS notifications” being blocked by a leftover unfocused-only switch from the upstream merge. Bundled Runtime remains `19.5.0-studio.17`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.3)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 

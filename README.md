@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.2** 修复网关会话（如 `commandcode`）的套餐额度面板不显示额度的问题：按对话实际服务商读取，而不再使用模型选择器里的厂商前缀。内置 Runtime 仍为 `19.5.0-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.2)
+> **0.3.3** 思考强度改为底栏档位条直接点选；修复合并后「始终弹出系统通知」被残留的仅失焦开关拦截的问题。内置 Runtime 仍为 `19.5.0-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.3)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 

@@ -5,6 +5,20 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-14
+
+### Added
+
+- 思考强度改为底栏档位条：宽度够时直接点选 `Off / Minimal / Low / Medium / High / XHigh / Max`，不再需要先开弹层。
+- Reasoning effort is now an inline level bar in the Composer row; pick a level directly without opening the popover.
+
+### Fixed
+
+- 宽度不足时思考档位条先收成当前档胶囊（点击仍打开原滑条弹层），快捷键与模式胶囊不会因此提前收进加号菜单。
+- When space is tight the effort bar folds into the current-value pill first — it still opens the slider popover — and shortcuts or the mode cluster stay inline.
+- 系统通知：合并上游后残留的「仅窗口失焦时通知」开关已无调用方，却仍让任务通知按仅失焦处理，导致「始终弹出系统通知」不生效；现在焦点策略只在 `notifyPolicy` 一处，`smart` 也会提醒非当前会话，`notifyTaskSound` 重新可在设置中搜索到。
+- System notifications: the merged leftover “only when unfocused” switch had no caller but still forced task notices to unfocused-only, so “Always show OS notifications” did nothing. Focus policy now lives only in `notifyPolicy`; `smart` alerts other sessions too, and `notifyTaskSound` is searchable again.
+
 ## [0.3.2] - 2026-12-14
 
 ### Fixed
