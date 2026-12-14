@@ -80,10 +80,11 @@ export function useActivityCoordinator(input: ActivityCoordinatorInput): void {
   const isConversationFocused = isFocusedWindow && route === "workbench";
   const zhRef = useRef(zh);
   zhRef.current = zh;
-  const streamingSinceRef = useRef<{ on: boolean; since: number }>({ on: false, since: 0 });
+  const streamingSinceRef = useRef<{ scope: string; on: boolean; since: number }>({ scope: "", on: false, since: 0 });
   const residentStartedAtRef = useRef<Map<string, number>>(new Map());
   const residentLongNotifiedRef = useRef<Set<string>>(new Set());
-  const previousResidentsRef = useRef<Map<string, PriorResident>>(new Map());
+  /** Rosters are per execution target: switching environment must not look like sessions stopping. */
+  const previousResidentsRef = useRef<{ scope: string; rows: Map<string, PriorResident> }>({ scope: "", rows: new Map() });
   const previousPlanReviewRef = useRef<string | null>(null);
 
   const isSessionActivelyViewed = useCallback(
@@ -174,6 +175,11 @@ export function useActivityCoordinator(input: ActivityCoordinatorInput): void {
     if (residentModel === undefined || residentModel === null) {
       const nowRunning = snapshot?.isStreaming === true && !runtimeDisconnected;
       const prev = streamingSinceRef.current;
+      if (prev.scope !== scopeKey) {
+        prev.scope = scopeKey;
+        prev.on = false;
+        prev.since = 0;
+      }
       const wsId = selectedWorkspaceId ?? (workspaces?.activeWorkspaceId ? String(workspaces.activeWorkspaceId) : undefined);
       const wsName = workspaceNameOf(wsId);
       const sid = snapshot?.sessionId ? String(snapshot.sessionId) : undefined;
@@ -185,10 +191,10 @@ export function useActivityCoordinator(input: ActivityCoordinatorInput): void {
         ...(snapshot?.sessionTitle ? { sessionTitle: snapshot.sessionTitle } : {}),
         activeSession: isSessionActivelyViewed(sid),
       };
-      if (nowRunning && !prev.on) streamingSinceRef.current = { on: true, since: Date.now() };
+      if (nowRunning && !prev.on) streamingSinceRef.current = { scope: scopeKey, on: true, since: Date.now() };
       if (!nowRunning && prev.on) {
         const elapsed = Date.now() - prev.since;
-        streamingSinceRef.current = { on: false, since: 0 };
+        streamingSinceRef.current = { scope: scopeKey, on: false, since: 0 };
         if (snapshot?.lastTurnError === true) notifyTurnError(ctx);
         else notifyTaskCompleted(ctx, elapsed);
       }
@@ -211,7 +217,9 @@ export function useActivityCoordinator(input: ActivityCoordinatorInput): void {
     }
 
     const current = new Map<string, PriorResident>();
-    const previous = previousResidentsRef.current;
+    const previous = previousResidentsRef.current.scope === scopeKey
+      ? previousResidentsRef.current.rows
+      : new Map<string, PriorResident>();
     const hubSessions: ActivitySessionEntry[] = [];
     const ptyWaitSessionIds = new Set(activePtyWaits.map((row) => String(row.sessionId)));
 
@@ -302,7 +310,7 @@ export function useActivityCoordinator(input: ActivityCoordinatorInput): void {
       });
     }
 
-    previousResidentsRef.current = current;
+    previousResidentsRef.current = { scope: scopeKey, rows: current };
     activityHub.setSessionScope(scopeKey, hubSessions, ptyWaitCount, ownerId);
   }, [isTargetOwner, ownerId, preview, targetId, residentModel, residentRows, runtimeStatus, snapshot?.isStreaming, snapshot?.isCompacting, snapshot?.sessionId, snapshot?.sessionTitle, snapshot?.lastTurnError, snapshot?.pendingInteraction, snapshot?.plan?.status, snapshot?.ptyInputWaits, selectedWorkspaceId, workspaces?.activeWorkspaceId, workspaceNameOf, sessionTitleOf, isSessionActivelyViewed]);
 

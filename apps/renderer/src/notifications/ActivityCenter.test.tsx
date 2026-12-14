@@ -2,6 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "@omp-studio/client-contract";
+import type { ChromeNotifyInput } from "../../../desktop/src/chrome-notify-shared";
 import type { ComponentUpdateState, UnifiedUpdateSnapshot } from "@omp-studio/runtime-installer";
 import { __resetAppUpdateForTests, receiveUnifiedUpdate } from "../settings/appUpdate";
 import { closeAppUpdateDialog, isAppUpdateDialogOpen, openAppUpdateDialog } from "../settings/updateDialogState";
@@ -280,6 +281,61 @@ describe("ActivityCenter & unified notification hub", () => {
         />,
       );
       expect(notifyMock).toHaveBeenCalledWith(expect.objectContaining({ kind: "taskDone", activeSession: false }));
+    } finally {
+      globalThis.ompStudioChrome = prevChrome;
+    }
+  });
+
+  it("does not announce stopped sessions when the execution environment switches", () => {
+    const notifyMock = vi.fn(async (_payload: ChromeNotifyInput) => true);
+    const prevChrome = globalThis.ompStudioChrome;
+    globalThis.ompStudioChrome = {
+      ...(prevChrome ?? {}),
+      notify: notifyMock,
+      syncAttention: vi.fn(async () => undefined),
+    } as typeof globalThis.ompStudioChrome;
+
+    function CoordinatorHarness(props: ActivityCoordinatorInput) {
+      useActivityCoordinator(props);
+      return null;
+    }
+
+    type ResidentRow = ActivityCoordinatorInput["residentRows"][number];
+    const resident = (sessionId: string, workspaceId: string, title: string) =>
+      ({ sessionId, workspaceId, title, phase: "running", lastActivityAt: new Date().toISOString() }) as unknown as ResidentRow;
+    const props = (targetId: string | null, row: ResidentRow): ActivityCoordinatorInput => ({
+      isFocusedWindow: false,
+      isTargetOwner: true,
+      ownerId: `doc-${targetId ?? "local"}`,
+      route: "workbench",
+      preview: false,
+      zh: true,
+      targetId,
+      runtimeStatus: "connected",
+      snapshot: { sessionId: row.sessionId, sessionTitle: row.title } as ActivityCoordinatorInput["snapshot"],
+      residentModel: { generatedAt: new Date().toISOString(), residents: [row] } as unknown as ActivityCoordinatorInput["residentModel"],
+      residentRows: [row],
+      workspaces: undefined,
+      selectedWorkspaceId: String(row.workspaceId),
+      focusedSessionId: undefined,
+      projectHistories: {},
+      notifyLongTasks: false,
+      notifyLongTaskMinutes: 5,
+    });
+
+    try {
+      const remote = resident("s-remote", "ws-remote", "Remote build");
+      const local = resident("s-local", "ws-local", "Local build");
+      const view = render(<CoordinatorHarness {...props("ssh-a", remote)} />);
+      expect(activityHub.getSnapshot().runningCount).toBe(1);
+
+      // The old environment's roster must not be diffed against the new environment's.
+      view.rerender(<CoordinatorHarness {...props(null, local)} />);
+      view.rerender(<CoordinatorHarness {...props("ssh-b", remote)} />);
+      view.rerender(<CoordinatorHarness {...props("ssh-a", remote)} />);
+
+      expect(notifyMock.mock.calls.filter(([payload]) => String(payload?.title).includes("任务已停止"))).toEqual([]);
+      expect(notifyMock.mock.calls.map(([payload]) => payload.kind)).not.toContain("taskDone");
     } finally {
       globalThis.ompStudioChrome = prevChrome;
     }
