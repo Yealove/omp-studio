@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { SessionHistoryBranchSummary, SessionHistoryEntry, StudioClient } from "@omp-studio/client-contract";
 import type { RemoteConnectionStatus } from "../../../desktop/src/remote/shared";
 import { useConversationView } from "../conversationWorkspace/Context";
@@ -12,11 +12,14 @@ import { sidebarThreadTitle } from "./provisionalThread";
 import { ThreadSpin } from "./ThreadSpin";
 import { ThreadTrailingSlot } from "./ThreadTrailingSlot";
 import { relativeThreadTime, resolveThreadTrailingState } from "./threadTrailing";
+import { residentForSession, residentIsRunning, type TargetLiveState } from "./threadRunning";
+import { threadErrorFromLive } from "./threadError";
+import { waitKindFromResident } from "./threadWait";
 import { PROJECT_HISTORY_QUERY_MAX, type ProjectHistoryStore } from "./useProjectHistories";
 import { forkTreeMemory, layoutForks } from "./forkTree";
 import { ForkFoldButton, ForkMenuItems, forkArrival, forkBranch, renderForkForest } from "./ForkTreeRow";
 import { SessionPathRow, type PathMenu } from "./SessionPathRow";
-import { useOffPageSessions } from "./useSidebarActivity";
+import { useSidebarActivity } from "./useSidebarActivity";
 import { ThreadRowMenu } from "../workbench/menus";
 import type { PathAction } from "../workbench/types";
 
@@ -28,12 +31,15 @@ export interface SidebarHistoryTargets {
   open(item: UnifiedProjectItem, entry: SessionHistoryEntry, branch?: SessionHistoryBranchSummary, action?: PathAction): Promise<void>;
 }
 
-export function TargetProjectHistory({ item, status, limit, targets, menu }: {
+const NO_CLIENT = { query: async () => { throw new Error("Execution target unavailable"); } } as unknown as StudioClient;
+
+export function TargetProjectHistory({ item, status, limit, targets, menu, live }: {
   menu: PathMenu;
   item: UnifiedProjectItem;
   status: RemoteConnectionStatus | undefined;
   limit: number;
   targets: SidebarHistoryTargets;
+  live?: TargetLiveState | undefined;
 }) {
   const { t, resolvedLanguage } = useI18n();
   const { connect } = useExecutionTarget();
@@ -58,7 +64,10 @@ export function TargetProjectHistory({ item, status, limit, targets, menu }: {
   const tree = useSyncExternalStore(memory.subscribe, memory.snapshot);
   // A reconnect invalidates in-flight ancestor reads even when the session ids repeat.
   const source = useCallback(() => readyClient(targetId), [readyClient, targetId, generation]);
-  const extra = useOffPageSessions(source, connected && history ? { [workspaceId]: history } : undefined, new Set([workspaceId]));
+  const residents = live?.residents;
+  const expanded = useMemo(() => new Set([String(workspaceId)]), [workspaceId]);
+  const histories = useMemo(() => connected && history ? { [workspaceId]: history } : undefined, [connected, history, workspaceId]);
+  const activity = useSidebarActivity(live?.client ?? NO_CLIENT, residents, histories, expanded, false, []);
 
   if (!connected && targetId !== null) {
     const host = item.badge?.name ?? targetId;
@@ -83,13 +92,29 @@ export function TargetProjectHistory({ item, status, limit, targets, menu }: {
     </>;
   }
 
-  const entries = [...(history?.model?.entries ?? []), ...extra.map(row => row.entry)];
+  const entries = [
+    ...(history?.model?.entries ?? []),
+    ...activity.extra
+      .filter(row => row.workspaceId === workspaceId && row.entry.sessionId && !(history?.model?.entries ?? []).some(entry => entry.sessionId === row.entry.sessionId))
+      .map(row => row.entry),
+  ];
+  const residentOf = (entry: SessionHistoryEntry) => residentForSession(residents, entry.sessionId);
+  const runningOf = (entry: SessionHistoryEntry) => residentIsRunning(residentOf(entry));
+  const waitOf = (entry: SessionHistoryEntry) => runningOf(entry) ? undefined : waitKindFromResident(residentOf(entry));
+  const completedOf = (entry: SessionHistoryEntry) => !runningOf(entry) && waitOf(entry) === undefined && entry.sessionId !== undefined && activity.ended.has(entry.sessionId);
+  const erroredOf = (entry: SessionHistoryEntry) => !runningOf(entry) && waitOf(entry) === undefined && threadErrorFromLive({
+    ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
+    ...(residents === undefined ? {} : { residents }),
+    ...(entry.lastTurnError === undefined ? {} : { persistedLastTurnError: entry.lastTurnError }),
+  });
+  const rankOf = (entry: SessionHistoryEntry) => runningOf(entry) ? 0 : completedOf(entry) ? 1 : erroredOf(entry) ? 1 : 3;
+  entries.sort((a, b) => rankOf(a) - rankOf(b) || Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
   const forks = layoutForks(entries, {
     sessionIdOf: entry => entry.sessionId,
     listedSourceOf: entry => entry.parentSessionId ?? entry.forkedFromSessionId,
     pathsOf: entry => entry.branches,
     originOf: entry => entry.originLeafId,
-    rankOf: () => 0,
+    rankOf,
     isActive: () => false,
   }, tree, limit, targetId, workspaceId);
   const remaining = (history?.model?.total ?? 0) - forks.shown - forks.hidden;
@@ -107,11 +132,18 @@ export function TargetProjectHistory({ item, status, limit, targets, menu }: {
     {renderForkForest(forks.rows, node => {
       const { item: entry, branch } = node;
       if (branch) return <SessionPathRow key={node.key} row={node} branch={branch} memory={memory}
-        active={false} running={false} menu={menu} onAction={action => void open(entry, branch.summary, action)} />;
+        active={false} running={runningOf(entry)} menu={menu} onAction={action => void open(entry, branch.summary, action)} />;
       const title = titleOf(entry);
       const id = "target-thread:" + node.key;
       const hasMenu = !!node.source || node.forks > 0;
-      const trailing = resolveThreadTrailingState({ timeLabel: relativeThreadTime(entry.lastActiveAt, resolvedLanguage === "zh") });
+      const running = runningOf(entry);
+      const wait = waitOf(entry);
+      const errored = erroredOf(entry);
+      const completed = completedOf(entry);
+      const trailing = resolveThreadTrailingState({
+        wait, running, completed,
+        timeLabel: relativeThreadTime(entry.lastActiveAt, resolvedLanguage === "zh"),
+      });
       return <div className="thread-row" key={entry.historyId} {...forkArrival(node, tree.arrived)}
         data-trailing-hover={hasMenu ? "reveal" : undefined}
         onContextMenu={hasMenu ? event => menu.open(event, id) : undefined}>
@@ -123,7 +155,7 @@ export function TargetProjectHistory({ item, status, limit, targets, menu }: {
             if (mdi) dragConversation(event, mdi.store, { ref: { targetId, workspaceId, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, title }, resolvedLanguage === "zh");
           }}
           onClick={() => void open(entry)}>
-          <ThreadSpin running={false} branch={forkBranch(node)} />
+          <ThreadSpin running={running} errored={errored} branch={forkBranch(node)} />
           <span className="t-title">
             {entry.pinned ? <span className="t-pin" role="img" aria-label={t("history.pinned")}><Icon name="pin" extra="sm" /></span> : null}
             <span className="t-scroll">{title}</span>

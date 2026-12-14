@@ -36,6 +36,23 @@ it.each([false, true])("keeps recovery scoped and lets the user append after swi
   } finally { book.dispose(); }
 });
 
+it("retires a copy once the same prompt is a persisted user message", async () => {
+  const book = createComposerDraftBook({ persistence: createMemoryDraftPersistence() });
+  try {
+    book.set("request", snapshotFromText("hello"), { kind: "pending-prompt", promptSessionId: "A" });
+    const record = book.getRecord("request")!;
+    const view = (createdAt: string) => <I18nProvider forcedLanguage="zh">
+      <ComposerTray><PendingPromptRecovery book={book} owner="A" commands={{}} sending={false} hasDraft={false}
+        deliveredUserMessages={[{ text: "hello", createdAt }]} onRestore={() => false} /></ComposerTray>
+    </I18nProvider>;
+    const { rerender } = render(view(new Date(record.updatedAt - 10_000).toISOString()));
+    expect(screen.getByText("上次发送未确认")).toBeTruthy();
+    rerender(view(new Date(record.updatedAt + 1_000).toISOString()));
+    await waitFor(() => expect(book.get("request")).toBeUndefined());
+    expect(screen.queryByText("上次发送未确认")).toBeNull();
+  } finally { book.dispose(); }
+});
+
 it("removes a recovered record when its completion arrives", () => {
   const book = createComposerDraftBook({ persistence: createMemoryDraftPersistence() });
   try {

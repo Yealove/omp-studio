@@ -15,10 +15,12 @@ interface RecoveryProps {
   hasDraft: boolean;
   previewText?: string | undefined;
   demoMark?: boolean;
+  /** User messages already persisted in this conversation, oldest first. */
+  deliveredUserMessages?: ReadonlyArray<{ readonly text: string; readonly createdAt: string }> | undefined;
   onRestore: (value: ComposerSnapshot) => boolean;
 }
 
-export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft, previewText, demoMark, onRestore }: RecoveryProps) {
+export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft, previewText, demoMark, deliveredUserMessages, onRestore }: RecoveryProps) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const presence = useSyncExternalStore(book.subscribePresence, book.getPresenceSnapshot);
@@ -27,6 +29,18 @@ export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft
   useEffect(() => {
     for (const key of keys) if (commands[key]?.status === "completed") book.deleteDraft(key);
   }, [book, keys, commands]);
+  // The command receipt is not the only completion evidence: a resync or an
+  // app restart drops receipts, but a successful prompt is already a user item
+  // in the conversation. Treat that as delivered instead of warning forever.
+  useEffect(() => {
+    for (const key of keys) {
+      const record = book.getRecord(key);
+      const text = record?.snapshot.text.trim();
+      if (!record || !text) continue;
+      if (deliveredUserMessages?.some(message => message.text.trim() === text
+        && Date.parse(message.createdAt) >= record.updatedAt - 2_000)) book.deleteDraft(key);
+    }
+  }, [book, deliveredUserMessages, keys]);
   const pending = keys.filter(id => {
     const status = commands[id]?.status;
     return status === undefined || status === "outcome_unknown" || status === "rejected" || status === "failed";

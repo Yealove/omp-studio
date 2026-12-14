@@ -49,7 +49,7 @@ import { ForkFoldButton, ForkMenuItems, forkArrival, forkBranch, renderForkFores
 import { relativeThreadTime, resolveThreadTrailingState, trailingHoverMode } from "./threadTrailing";
 import { sessionComposerDraftBook, type NewChatDraftSummary } from "../composer/draftStore";
 import { useSidebarActivity } from "./useSidebarActivity";
-import { residentForSession, residentRowsOf, threadRunningFromLive } from "./threadRunning";
+import { residentForSession, residentRowsOf, threadRunningFromLive, type TargetLiveState } from "./threadRunning";
 import { sidebarProjectOrder } from "./projectOrder";
 import { applyStoredOrder, environmentOrderStore, moveVisibleId, projectOrderStore, SIDEBAR_ENVIRONMENT_DRAG_TYPE, SIDEBAR_PROJECT_DRAG_TYPE, useProjectOrder } from "./orderMemory";
 import { isPlaceholderSessionTitle, projectHasSession, provisionalThreadForHistoryEntry, sidebarThreadTitle } from "./provisionalThread";
@@ -63,7 +63,7 @@ import { snapshotFrom } from "../workbench/shellState";
 import { AppMenu, ThreadActionMenuItems, ThreadRowMenu } from "../workbench/menus";
 import { CopySessionMenuItem } from "../composer/SessionReferences";
 import { useExecutionTarget } from "../workspaces/ExecutionTargets";
-import { EnvironmentGroupHead, useSidebarEnvironments, type SidebarEnvironment } from "./EnvironmentProjects";
+import { EnvironmentGroupHead, EnvironmentProjectGroup, useSidebarEnvironments, type SidebarEnvironment } from "./EnvironmentProjects";
 import { RemoteTargetIcon } from "../workspaces/RemoteHostLabel";
 import { buildRemoteHostBadge, type RemoteHostBadgeInfo } from "../workspaces/remoteHostBadge";
 import { previewProjectHostBadge } from "../preview/remoteProjects";
@@ -736,7 +736,7 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
       ? chrome.unifiedProjects
       : sidebarProjects.filter(group => (group.workspaceId === CHAT_WORKSPACE_ID) === chat);
     const previewGroups = !preview ? [] : chat ? [getPreviewChatProject(zh)] : getPreviewProjects(zh);
-  const renderProjectItem = (item: UnifiedProjectItem) => {
+  const renderProjectItem = (item: UnifiedProjectItem, live?: TargetLiveState) => {
         const sameTarget = item.targetId === executionTarget.id;
         const workspaceId = item.workspaceId;
         const status = executionTarget.inventory.statuses.find(entry => entry.id === item.targetId);
@@ -748,6 +748,9 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
         if (!sameTarget || !connected || (!currentWorkspace && historyTargets)) {
           const projectMenuId = `target-project:${item.key}`;
           const toggle = () => historyTargets?.toggle(item);
+          const liveResidents = live?.residents?.filter(resident => resident.workspaceId === workspaceId) ?? [];
+          const liveRunning = liveResidents.filter(resident => resident.phase === "running" || resident.phase === "compacting").length;
+          const liveWaiting = liveResidents.filter(resident => resident.phase === "waiting").length;
           return (
             <div className="project" key={item.key}>
               <div
@@ -762,7 +765,10 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
                   current={item.active}
                   connecting={connectingThis}
                   onClick={toggle}
-                />
+                >
+                  {liveRunning > 0 ? <span className="chip green xs" aria-label={zh ? `运行 ${liveRunning}` : `${liveRunning} running`}>{liveRunning}</span> : null}
+                  {liveWaiting > 0 ? <span className="chip amber xs" aria-label={zh ? `等待 ${liveWaiting}` : `${liveWaiting} waiting`}>{liveWaiting}</span> : null}
+                </ProjectHead>
                 <span className="p-actions">
                   <ThreadRowMenu
                     id={projectMenuId}
@@ -801,7 +807,7 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
                   </button>
                 </span>
               </div>
-              <SidebarFold open={open}>{() => historyTargets ? <TargetProjectHistory item={item} status={status} limit={limit} targets={historyTargets} menu={pathMenu} /> : null}</SidebarFold>
+              <SidebarFold open={open}>{() => historyTargets ? <TargetProjectHistory item={item} status={status} limit={limit} targets={historyTargets} menu={pathMenu} live={live} /> : null}</SidebarFold>
             </div>
           );
         }
@@ -1238,11 +1244,11 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
           {...environmentDropHandlers(group.key)}
         >
           <EnvironmentGroupHead env={group.env} active={group.key === activeEnvironmentKey} busy={peerBusy === group.key} {...(group.key === activeEnvironmentKey ? {} : { onActivate: () => activateEnvironment(group.env) })} {...environmentDragHandlers(group.key)} />
-          {group.items.map(renderProjectItem)}
+          <EnvironmentProjectGroup env={group.env} items={group.items} renderProject={renderProjectItem} />
         </div>
       ))
     ) : realGroups.length ? (
-      realGroups.map(renderProjectItem)
+      realGroups.map(item => renderProjectItem(item))
     ) : chrome.projectsLoading ? (
       <div className="project">
         <div className="empty" style={{ padding: "16px 8px" }}>

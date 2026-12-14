@@ -1,25 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type DragEvent } from "react";
-import type { SessionHistoryEntry, StudioClient, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
+import type { ResidentSessionRow, StudioClient } from "@omp-studio/client-contract";
 import type { RemoteTargetKind } from "../../../desktop/src/remote/shared";
-import type { ConversationWorkspaceStore } from "../conversationWorkspace/store";
-import { hostErrorMessage } from "../hostError";
 import { useI18n } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { usePreviewMode } from "../preview/PreviewContext";
 import type { ClientStateSource } from "../workbench/types";
-import { PROJECT_THREADS_INITIAL } from "../workbench/sessionSelection";
 import { useExecutionTarget, useOptionalExecutionTargets } from "../workspaces/ExecutionTargets";
 import { executionTargetLabel } from "../workspaces/remoteStatus";
-import { SidebarProjectList } from "./expandMemory";
-import { applyStoredOrder, environmentOrderStore, moveVisibleId, projectOrderStore, SIDEBAR_PROJECT_DRAG_TYPE, useEnvironmentOrder, useProjectOrder } from "./orderMemory";
-import { sidebarProjectOrder } from "./projectOrder";
-import { sidebarThreadTitle } from "./provisionalThread";
-import { relativeTime } from "./relativeTime";
-import { residentForSession, residentIsRunning, residentRowsOf } from "./threadRunning";
-import { waitKindFromResident } from "./threadWait";
-import { ThreadSpin } from "./ThreadSpin";
-import { useProjectHistories } from "./useProjectHistories";
-import { useSidebarActivity } from "./useSidebarActivity";
+import type { UnifiedProjectItem } from "../workspaces/unifiedProjects";
+import { applyStoredOrder, environmentOrderStore, useEnvironmentOrder } from "./orderMemory";
+import { type TargetLiveState } from "./threadRunning";
 
 export type SidebarEnvironment = {
   id: string | null;
@@ -58,6 +48,46 @@ export function useSidebarEnvironments(): ReadonlyArray<SidebarEnvironment> {
     environmentOrderStore().set(environments.map((env) => env.id ?? "local"));
   }, [environments, order, preview]);
   return environments;
+}
+
+const NOOP = () => {};
+
+/**
+ * Live resident roster for one sidebar environment. Selecting a target client
+ * opens its event stream; its reducer state then carries `entities.residents`
+ * exactly like the active environment, so peer threads get the same markers.
+ */
+export function useTargetLiveState(targetId: string | null, connected: boolean): TargetLiveState {
+  const registry = useOptionalExecutionTargets();
+  const registryRef = useRef(registry);
+  registryRef.current = registry;
+  const [client, setClient] = useState<StudioClient>();
+  useEffect(() => {
+    setClient(undefined);
+    if (!connected) return;
+    let live = true;
+    void registryRef.current?.readyClient(targetId).then(
+      value => { if (live) setClient(value); },
+      () => { if (live) setClient(undefined); },
+    );
+    return () => { live = false; };
+  }, [connected, targetId]);
+  const source = client as ClientStateSource | undefined;
+  const subscribe = useCallback((listener: () => void) => source?.onState?.(listener) ?? NOOP, [source]);
+  const read = useCallback(() => source?.getState?.(), [source]);
+  const state = useSyncExternalStore(subscribe, read);
+  const residents: ReadonlyArray<ResidentSessionRow> | undefined = state?.entities.residents?.residents;
+  return { ...(client ? { client } : {}), ...(residents ? { residents } : {}) };
+}
+
+/** One environment's projects share a single live-state subscription. */
+export function EnvironmentProjectGroup({ env, items, renderProject }: {
+  env: SidebarEnvironment;
+  items: ReadonlyArray<UnifiedProjectItem>;
+  renderProject: (item: UnifiedProjectItem, live: TargetLiveState) => ReactNode;
+}) {
+  const live = useTargetLiveState(env.id, env.connected);
+  return <>{items.map(item => renderProject(item, live))}</>;
 }
 
 export function EnvironmentGroupHead({
@@ -104,31 +134,3 @@ export function EnvironmentGroupHead({
         onClick={onActivate}
       >{body}</button>;
 }
-
-type CatalogState =
-  | { status: "loading" }
-  | { status: "offline" }
-  | { status: "ready"; model: WorkspaceListReadModel }
-  | { status: "error"; error: string };
-
-/** One in-flight projects.list per workspace store and target; several mounted sidebars share it. */
-const inflight = new WeakMap<object, Map<string, Promise<WorkspaceListReadModel>>>();
-
-function requestCatalog(store: ConversationWorkspaceStore | undefined, targetKey: string, client: Pick<StudioClient, "query">): Promise<WorkspaceListReadModel> {
-  if (!store) return client.query("projects.list", {});
-  let byTarget = inflight.get(store);
-  if (!byTarget) { byTarget = new Map(); inflight.set(store, byTarget); }
-  const pending = byTarget.get(targetKey);
-  if (pending) return pending;
-  const request = client.query("projects.list", {}).then(value => {
-    store.rememberCatalog(targetKey === "local" ? null : targetKey, value);
-    return value;
-  });
-  byTarget.set(targetKey, request);
-  const clear = () => { if (byTarget.get(targetKey) === request) byTarget.delete(targetKey); };
-  request.then(clear, clear);
-  return request;
-}
-
-const MISSING_CLIENT = { query: async () => { throw new Error("Execution target unavailable"); } } as unknown as Pick<StudioClient, "query">;
-

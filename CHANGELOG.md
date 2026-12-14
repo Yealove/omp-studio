@@ -5,7 +5,21 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-14
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.17`（patchset `studio.15` → `studio.17`），上游固定 `a5f826f` 不变；运行时额度适配器修复随本版发布。
+- Bundled Runtime is now `19.5.0-studio.17` (patchset `studio.15` → `studio.17`) at upstream `a5f826f`; the Runtime usage-adapter fix ships with this release.
+
+### Fixed
+
+- 套餐额度：模型配置同时把同一个 API Key 写入 `models.yml` 和凭据库时，Runtime 不再把该 Key 当成未知网关密钥跳过，内置额度适配器会正常读取 5 小时 / 每周窗口与余额。
+- Plan quotas: when the model editor stores the same API key in both `models.yml` and the credential store, the Runtime no longer treats it as an unknown gateway key; the built-in usage adapter reads the 5-hour, weekly and balance windows again.
+- 侧栏运行态：非当前环境（SSH / WSL / 本机）的对话也显示运行中的 loading，并按运行 / 等待 / 出错状态排序；项目表头同时显示运行与等待数量。
+- Sidebar live status: conversations in non-active environments (SSH / WSL / local) now show the running spinner, sort by running / waiting / error state, and their project headers carry the running and waiting counts.
+- 发送恢复：命令回执在重同步或重启后丢失时，只要该消息已经出现在会话记录里，就按已送达处理并清掉恢复副本，不再误报“上次发送未确认”。
+- Message recovery: when a command receipt is lost to a resync or restart, a prompt that already appears in the conversation is treated as delivered and its recovery copy is removed instead of warning “Previous message unconfirmed”.
 
 ## [0.3.0] - 2026-12-13
 

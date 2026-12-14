@@ -1,6 +1,12 @@
-import type { ResidentsReadModel, ResidentSessionRow } from "@omp-studio/client-contract";
+import type { ResidentsReadModel, ResidentSessionRow, StudioClient } from "@omp-studio/client-contract";
 
 export type ResidentRows = ReadonlyArray<ResidentSessionRow> | ResidentsReadModel | null | undefined;
+
+/** Live roster of a non-active environment, read from its own target client. */
+export type TargetLiveState = {
+  readonly client?: StudioClient;
+  readonly residents?: ReadonlyArray<ResidentSessionRow> | undefined;
+};
 
 export function residentRowsOf(residents: ResidentRows): ReadonlyArray<ResidentSessionRow> | undefined {
   if (residents === undefined || residents === null) return undefined;

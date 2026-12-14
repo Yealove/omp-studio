@@ -171,6 +171,53 @@ index 762a38f313..541d810a17 100644
  	/** Read the current credential snapshot generation. */
  	readonly generation: number;
  	/** Subscribe to credential snapshot generation changes. */
+diff --git a/packages/ai/src/auth/usage.ts b/packages/ai/src/auth/usage.ts
+index 84b3737e18..7e1a52fd7d 100644
+--- a/packages/ai/src/auth/usage.ts
++++ b/packages/ai/src/auth/usage.ts
+@@ -790,6 +790,20 @@ export class UsageService implements UsageApi {
+ 		return true;
+ 	}
+ 
++	/** Whether a models.yml key resolves to the same secret as one of the provider's stored API-key rows. */
++	async #configKeyMatchesStoredRow(
++		configKey: string,
++		entries: ReadonlyArray<{ credential: AuthCredential }>,
++	): Promise<boolean> {
++		const material = await this.#deps.overrides.resolve(configKey);
++		if (!material) return false;
++		for (const entry of entries) {
++			if (entry.credential.type !== "api_key") continue;
++			if ((await this.#deps.overrides.resolve(entry.credential.key)) === material) return true;
++		}
++		return false;
++	}
++
+ 	/** Collect resolved account requests, restricted to runtime providers when the store owns aggregate reports. */
+ 	async #collectUsageRequests(
+ 		options?: UsageReportsOptions,
+@@ -851,8 +865,20 @@ export class UsageService implements UsageApi {
+ 				}
+ 				entries = dedupedEntries;
+ 			}
++			// A models.yml key may be the same secret a stored row already holds
++			// (Studio's provider editor writes both). That row is the provider's own
++			// credential, not an anonymous gateway key, so probe it through the
++			// stored row and let the built-in adapter apply.
++			const configKeyIsStored =
++				configKey !== undefined &&
++				entries.length > 0 &&
++				(await this.#configKeyMatchesStoredRow(configKey, entries));
+ 
+-			if (runtimeKey || configKey !== undefined || (!oauthTokenEnv && entries.length === 0)) {
++			if (
++				runtimeKey ||
++				(configKey !== undefined && !configKeyIsStored) ||
++				(!oauthTokenEnv && entries.length === 0)
++			) {
+ 				// A models.yml key belongs to its gateway, not necessarily to the public
+ 				// provider sharing its id. Only use it with an explicitly registered usage
+ 				// adapter. Built-in adapters can ignore baseUrl and call a fixed public host.
 diff --git a/packages/ai/src/providers/anthropic.ts b/packages/ai/src/providers/anthropic.ts
 index 84b0d56c12..86c48c842d 100644
 --- a/packages/ai/src/providers/anthropic.ts
@@ -455,6 +502,33 @@ index e8d9ccf59d..ebb0b2988d 100644
  		expect(compacting.payload).toMatchObject({
  			compaction: { type: "summarize", instructions: "Record the findings." },
  			tool_choice: { type: "auto" },
+diff --git a/packages/ai/test/auth-storage-usage-cache.test.ts b/packages/ai/test/auth-storage-usage-cache.test.ts
+index 2dae919a05..f7444accfb 100644
+--- a/packages/ai/test/auth-storage-usage-cache.test.ts
++++ b/packages/ai/test/auth-storage-usage-cache.test.ts
+@@ -937,6 +937,22 @@ describe("AuthStorage usage cache: runtime usage provider registration", () => {
+ 		expect(await storage.usage.reports(options)).toHaveLength(1);
+ 	});
+ 
++	it("probes a models.yml key that duplicates a stored row through the built-in adapter", async () => {
++		const seen: string[] = [];
++		const adapter = fakeProvider("synthetic", async params => {
++			seen.push(params.credential.type === "api_key" ? (params.credential.apiKey ?? "") : "");
++			return { provider: params.provider, fetchedAt: Date.now(), limits: [] };
++		});
++		const { storage } = await setup({ provider: adapter }, [apiKeyRow(3, "synthetic", "private-gateway-key")]);
++		storage.keys.setConfig("synthetic", "private-gateway-key");
++		const reports = await storage.usage.reports({
++			provider: "synthetic",
++			baseUrlResolver: () => "https://gateway.example/v1",
++		});
++		expect(reports).toHaveLength(1);
++		expect(seen).toEqual(["private-gateway-key"]);
++	});
++
+ 	it("refetches when an extension replaces its adapter but shares cached reports with another process", async () => {
+ 		const counters = [{ calls: 0 }, { calls: 0 }, { calls: 0 }];
+ 		const { store, storage: first } = await setup(noResolver, extensionRows());
 diff --git a/packages/coding-agent/src/archive/archive.ts b/packages/coding-agent/src/archive/archive.ts
 index 9e40142ac4..b0505725f2 100644
 --- a/packages/coding-agent/src/archive/archive.ts

@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.0** 合入上游 Studio 0.2.15 / 0.2.16：草稿恢复、回退与非破坏性分叉、活动中心、统一设置目录、动态 MCP、Browser Relay v2 等；内置 Runtime 升级为 `19.5.0-studio.15`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.0)
+> **0.3.1** 修复套餐额度读取、非当前环境会话运行态与“上次发送未确认”误报；内置 Runtime 更新为 `19.5.0-studio.17`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.1)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 
@@ -65,7 +65,7 @@
 |---|---|
 | Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16`（commit `17ea586`） |
 | Runtime 上游 | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0`（commit `a5f826f`） |
-| 随应用分发 | Runtime `19.5.0-studio.15`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
+| 随应用分发 | Runtime `19.5.0-studio.17`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
 
 同步方式：能直接合入的上游改动走普通合并；Studio 对上游文件的新增改动只放在 `omp-patch/overlay/`，对上游已有文件的接缝改动只放在 `omp-patch/patches/*.patch`，由 `omp:overlay:apply` 与 `omp:patches:regen` 维护，`studio-*` 测试随 overlay 一起维护。
 

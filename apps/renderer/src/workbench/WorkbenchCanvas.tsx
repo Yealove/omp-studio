@@ -148,7 +148,7 @@ import { projectAgentTestRuns, rerunTestPrompt } from "../conversation/agentTest
 import { revealConversationTool, revealConversationTarget } from "../conversation/conversationReveal";
 import { useConversation } from "../conversation/useConversation";
 import type { PendingUser } from "../conversation/conversationViewModel";
-import { tailInterrupted } from "../conversation/conversationViewModel";
+import { messageText, tailInterrupted } from "../conversation/conversationViewModel";
 import { snapshotFromEditorFill, userMessageRestoreDisabledReason, type UserMessageEditorFill } from "../conversation/userMessageRestore";
 import { forkSupportFromManifest, useConversationTreeActions, type ForkDestination } from "../conversation/useConversationTreeActions";
 import type { ForkOpenMode } from "../conversation/ForkDialog";
@@ -843,6 +843,8 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     deferHydrate: deferResidentHydrate,
     ...(previewThreadId === undefined ? {} : { previewThreadId }),
   });
+  const deliveredUserMessages = useMemo(() => convo.state.items.flatMap(item =>
+    item.kind === "message" && item.role === "user" ? [{ text: messageText(item), createdAt: item.createdAt }] : []), [convo.state.items]);
   const cachedBodyReady = selectedSessionId !== undefined && convo.state.identity?.sessionId === selectedSessionId && convo.rows.length > 0;
   const contentLoading = state.loading && !draftInteractiveReady && !cachedBodyReady;
   const [compactReloadHold, setCompactReloadHold] = useOwnerState(scope, false);
@@ -3263,6 +3265,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
             {(preview ? previewThreadId : composerOwner) && <PendingPromptRecovery key={preview ? previewThreadId : composerOwner} book={draftBook}
               owner={preview ? previewThreadId! : composerOwner!} commands={commands}
               previewText={preview ? previewUnconfirmedPrompt(previewThreadId, zh) : undefined} demoMark={preview && marks}
+              deliveredUserMessages={deliveredUserMessages}
               sending={sending} hasDraft={textReady} onRestore={value => {
                 if (!sessionCurrent() || (!preview && selectedTargetRef.current.selectedSessionId !== composerOwner)) return false;
                 const current = takeComposerSnapshot();
