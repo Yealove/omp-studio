@@ -5013,7 +5013,7 @@ button.compact-rule.is-open .compact-rule-chev { transform: rotate(180deg); }
   border-radius: var(--r-full);
   background: var(--accent);
 }
-.composer-bar[data-collapse]:not([data-collapse="full"]) .cmp-tools-active { display: block; }
+.composer-bar:is([data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-tools-active { display: block; }
 .cmp-tools-menu {
   min-width: 0;
   width: min(240px, calc(100vw - 24px));
@@ -5149,11 +5149,11 @@ button.compact-rule.is-open .compact-rule-chev { transform: rotate(180deg); }
    隐藏的标签和入口保留自然宽度，碰撞检测可一次读完各档位的尺寸。 */
 .composer-bar[data-collapse] { position: relative; }
 .composer-bar[data-collapse] .mode-chip { flex: none; }
-.composer-bar[data-collapse="full"] .cmp-shortcuts-toggle,
-.composer-bar[data-collapse]:not([data-collapse="full"]) :is(.cb-shortcuts, .cmp-mode-cluster) {
+.composer-bar:is([data-collapse="full"], [data-collapse="effort"]) .cmp-shortcuts-toggle,
+.composer-bar:is([data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) :is(.cb-shortcuts, .cmp-mode-cluster) {
   position: absolute; inset-inline-end: 0; width: max-content; visibility: hidden;
 }
-.composer-bar[data-collapse]:not([data-collapse="full"]) .cmp-tools-wrap { order: -1; }
+.composer-bar:is([data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-tools-wrap { order: -1; }
 .composer-bar:is([data-collapse="compact"], [data-collapse="minimal"]) .cmp-pill-wrap .cmp-responsive-pill,
 .composer-bar[data-collapse="minimal"] .approval-pill-wrap > .cmp-responsive-pill {
   width: var(--cmp-icon-width);
@@ -5178,8 +5178,48 @@ button.compact-rule.is-open .compact-rule-chev { transform: rotate(180deg); }
   gap: var(--sp-2);
   padding-inline: var(--sp-4);
 }
-.composer-bar[data-collapse]:not([data-collapse="full"]) .queue-edit .qe-label {
+.composer-bar:is([data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .queue-edit .qe-label {
   position: absolute; visibility: hidden; width: max-content;
+}
+/* 思考强度档位条：空间够时在底栏直接点选。它是第一个主动让位的控件 ——
+   先收成 24px 图标胶囊（effort），仍不够才轮到快捷键与模式胶囊收进加号。 */
+.composer-bar .cmp-effort-bar {
+  height: 24px;
+  padding: 1px;
+  gap: 0;
+  overflow: visible;
+  border-radius: var(--r-full);
+}
+.composer-bar .cmp-effort-bar > button {
+  height: 20px;
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-full);
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  font-weight: var(--fw-medium);
+}
+.composer-bar .cmp-effort-bar > button.active {
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+.cmp-thinking-wrap:not(.is-inline) > .cmp-effort-bar { display: none; }
+.cmp-thinking-wrap.is-inline > .cmp-thinking-pill {
+  position: absolute; inset-inline-start: 0; bottom: 0;
+  visibility: hidden; pointer-events: none;
+}
+.composer-bar:is([data-collapse="effort"], [data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-thinking-wrap.is-inline > .cmp-effort-bar {
+  position: absolute; inset-inline-start: 0; bottom: 0; width: max-content;
+  visibility: hidden; pointer-events: none;
+}
+.composer-bar:is([data-collapse="effort"], [data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-thinking-wrap.is-inline > .cmp-thinking-pill {
+  position: static; visibility: visible; pointer-events: auto;
+  width: var(--cmp-icon-width); padding-inline: 0; justify-content: center; column-gap: 0;
+}
+.composer-bar:is([data-collapse="effort"], [data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-thinking-wrap :is(.cmp-pill-label, .cmp-pill-caret) {
+  position: absolute; visibility: hidden; inset-inline-end: 0;
+}
+.composer-bar:is([data-collapse="effort"], [data-collapse="tools"], [data-collapse="compact"], [data-collapse="minimal"]) .cmp-thinking-wrap .cmp-compact-icon {
+  display: block;
 }
 .cmp-menu {
   position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 41;

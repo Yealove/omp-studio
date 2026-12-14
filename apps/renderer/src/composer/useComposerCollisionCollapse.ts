@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 
-const modes = ["full", "tools", "compact", "minimal"] as const;
+const modes = ["full", "effort", "tools", "compact", "minimal"] as const;
 type Mode = typeof modes[number];
 type Widths = Record<Exclude<Mode, "minimal">, number>;
 
@@ -8,6 +8,7 @@ function measureWidths(view: Window, items: Element[], ruler: Element, current: 
   const metrics = view.getComputedStyle(ruler);
   const gap = parseFloat(metrics.columnGap);
   let full = 2 * parseFloat(metrics.paddingLeft);
+  let effortSaving = 0;
   let toolsSaving = 0;
   let compactSaving = 0;
   for (const item of items) {
@@ -25,8 +26,17 @@ function measureWidths(view: Window, items: Element[], ruler: Element, current: 
     } else if (item.matches(".queue-edit")) {
       const label = item.querySelector(".qe-label")!;
       const saving = label.getBoundingClientRect().width + parseFloat(view.getComputedStyle(item).columnGap);
-      if (current !== "full") width += saving;
+      // Shortcuts and the mode cluster already live in the plus menu below this width.
+      if (current !== "full" && current !== "effort") width += saving;
       toolsSaving += saving;
+    } else if (item.classList.contains("cmp-thinking-wrap") && item.classList.contains("is-inline")) {
+      // The inline effort bar is the first control to give way: its collapsed
+      // pill keeps the same 24px footprint as every other icon pill.
+      const bar = item.querySelector(":scope > .cmp-effort-bar");
+      if (bar) {
+        width = bar.getBoundingClientRect().width;
+        effortSaving += width - parseFloat(metrics.width);
+      }
     } else {
       const pill = item.querySelector(":scope > .cmp-responsive-pill");
       if (pill) {
@@ -44,7 +54,12 @@ function measureWidths(view: Window, items: Element[], ruler: Element, current: 
     }
     full += width + gap;
   }
-  return { full, tools: full - toolsSaving, compact: full - toolsSaving - compactSaving };
+  return {
+    full,
+    effort: full - effortSaving,
+    tools: full - effortSaving - toolsSaving,
+    compact: full - effortSaving - toolsSaving - compactSaving,
+  };
 }
 
 function collapseMode(widths: Widths, available: number): Mode {

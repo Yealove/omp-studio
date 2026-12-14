@@ -116,6 +116,25 @@ it("shares the preview speed between model suffixes and the speed control", asyn
   expect(client.command).not.toHaveBeenCalled();
 });
 
+it("selects a thinking level directly from the inline effort bar", async () => {
+  const models = { ...createPreviewModelConfig(false), roles: [], availableModels: [{
+    provider: "test", id: "reasoner", selector: "test/reasoner", name: "Reasoner", reasoning: true,
+    thinkingConfig: { mode: "effort" as const, requiresEffort: true, efforts: ["low", "medium", "high"] as const },
+  }] };
+  const client = { query: vi.fn(async () => models) } as unknown as StudioClient;
+  const run = vi.fn(async () => true);
+  render(<I18nProvider forcedLanguage="en"><PreviewModeProvider>
+    <ComposerModelPicker busy={false} preview={false} client={client}
+      snapshot={{ ...contractFixtures.bootstrap.snapshot!, model: {
+        selector: "test/reasoner", provider: "test", id: "reasoner", thinking: "low",
+      } }} can={() => true} onRun={run} />
+  </PreviewModeProvider></I18nProvider>);
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Low" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Medium" }));
+  expect(run).toHaveBeenCalledWith("session.thinking.set", { level: "medium" });
+});
+
 it.each(["switch", "close"])("keeps queued thinking changes bound to their conversation (%s)", async (action) => {
   const models = { ...createPreviewModelConfig(false), roles: [], availableModels: [{
     provider: "test", id: "reasoner", selector: "test/reasoner", name: "Reasoner", reasoning: true,

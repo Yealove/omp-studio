@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { contractFixtures } from "@omp-studio/testkit";
 import { __resetAppSettingsForTests, updateAppSettings } from "../settings/appSettings";
@@ -90,12 +90,9 @@ async function choosePreset() {
   const more = await screen.findByRole("button", { name: "More Models" });
   fireEvent.mouseEnter(more); fireEvent.click(more);
   fireEvent.click(await screen.findByRole("option", { name: /Chosen model/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Reasoning Effort" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Reasoning Effort" }));
-  const slider = await screen.findByRole("slider", { name: "Reasoning Effort" });
-  fireEvent.click(screen.getByRole("button", { name: "High" }));
-  await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("High"));
-  fireEvent.keyDown(slider, { key: "Escape" });
+  const effort = () => within(screen.getByRole("group", { name: "Reasoning Effort" }));
+  await waitFor(() => expect(effort().getByRole("button", { name: "High" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(effort().getByRole("button", { name: "High" }));
   fireEvent.click(screen.getByRole("button", { name: /Permission Mode/ }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: /^Review/ }));
 }
@@ -158,7 +155,7 @@ it.each([true, false])("stages every preset without starting a process, preserve
     expect(JSON.parse(chip.dataset.chip!).label).toBe(language === "zh" ? "图1" : "Img1");
     expect(chip.querySelector(".cm-chip-label")?.textContent).toContain(language === "zh" ? "图1" : "Img1");
     expect(screen.getByRole("button", { name: language === "zh" ? "选择模型" : "Select Model" }).getAttribute("aria-description")).toBe("Chosen model");
-    expect(screen.getByRole("button", { name: language === "zh" ? "思考强度" : "Reasoning Effort" }).getAttribute("aria-description")).toBe("High");
+    expect(within(screen.getByRole("group", { name: language === "zh" ? "思考强度" : "Reasoning Effort" })).getByRole("button", { name: "High" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: language === "zh" ? "权限模式：Review" : "Permission Mode: Review" })).toBeTruthy();
     expectSameShell(before);
     expect(h.calls.filter(call => coldCommands.has(call.name))).toEqual([]);

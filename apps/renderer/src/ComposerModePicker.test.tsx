@@ -115,6 +115,14 @@ describe("Composer grouped tools", () => {
     expect(onRun).not.toHaveBeenCalled();
   });
 
+  it("keeps the mode cluster inline when only the effort bar collapses", async () => {
+    const { bar } = mountTools(true, "full", 1);
+    bar.dataset.collapse = "effort";
+    await waitFor(() => expect(bar.dataset.collapse).toBe("effort"));
+    expect(screen.getByRole("button", { name: "会话模式" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更多功能" })).toBeNull();
+  });
+
   it("does not reopen a dismissed mode menu when the toolbar changes width", async () => {
     const { bar } = mountTools(true, "full", 1);
     fireEvent.keyDown(window, { key: "Escape" });

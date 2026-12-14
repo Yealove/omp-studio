@@ -645,6 +645,9 @@ export function ComposerModelPicker({
     : "—";
   const modelSpeed = preview ? previewSpeed : snapshot?.model?.speed;
   const thinkingLabel = selectedModel?.thinkingConfig?.unverified ? (resolvedLanguage === "zh" ? "待探测" : "Awaiting probe") : thinking.items.find((item) => item.id === thinking.value)?.label ?? "—";
+  /** Bar first, pill once the composer tightens: the bar is the first control that yields. */
+  const inlineThinking = pick !== null && thinkingReady && !thinking.disabled && thinking.items.length > 1 && selectedModel?.thinkingConfig?.unverified !== true;
+  const thinkingLocked = draftBusy || (selecting && menu !== "thinking") || !pick || thinking.disabled || !thinkingReady;
 
   const closeAll = () => {
     setMenu("none");
@@ -860,11 +863,28 @@ export function ComposerModelPicker({
           />
         ) : null}
       </span>
-      <span className="cmp-pill-wrap">
+      <span className={`cmp-pill-wrap cmp-thinking-wrap${inlineThinking ? " is-inline" : ""}`}>
+        <span className="seg cmp-effort-bar" role="group" aria-label={t("composer.reasoningEffort")}>
+          {thinking.items.map((item) => {
+            const active = item.id === thinking.value;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={active ? "active" : undefined}
+                aria-pressed={active}
+                disabled={thinkingLocked || selecting}
+                onClick={() => { void commitThinking(item.id); }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </span>
         <button
           type="button"
-          className="pill-btn cmp-responsive-pill"
-          disabled={draftBusy || (selecting && menu !== "thinking") || !pick || thinking.disabled || !thinkingReady}
+          className="pill-btn cmp-responsive-pill cmp-thinking-pill"
+          disabled={thinkingLocked}
           aria-haspopup="dialog"
           aria-expanded={menu === "thinking"}
           aria-label={t("composer.reasoningEffort")}

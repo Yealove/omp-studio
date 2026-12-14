@@ -160,7 +160,9 @@ export function ComposerModePicker({
     const bar = buttonRef.current?.closest<HTMLElement>(".composer-bar");
     if (!bar) return;
     const sync = () => {
-      const next = bar.dataset.collapse !== undefined && bar.dataset.collapse !== "full";
+      // "effort" only folds the thinking bar; shortcuts and the mode cluster stay inline.
+      const collapse = bar.dataset.collapse;
+      const next = collapse === "tools" || collapse === "compact" || collapse === "minimal";
       if (next === collapsedRef.current) return;
       collapsedRef.current = next;
       setCollapsed(next);
