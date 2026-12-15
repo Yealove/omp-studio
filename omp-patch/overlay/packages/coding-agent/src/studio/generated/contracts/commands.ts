@@ -15,6 +15,8 @@ import type { PredictionOperation } from "./prediction";
 
 import type { UpgradeOperation } from "./runtime-upgrade";
 
+import type { ModelTextGenerateOperation } from "./composer-preflight";
+
 import type { AgentOperation, JobOperation } from "./agents-jobs";
 
 import type { EvaluationOperation } from "./evaluation";
@@ -383,6 +385,7 @@ export type TransferOperation = {
 };
 
 export type StudioOperation =
+	| ModelTextGenerateOperation
 	| SessionOwnerOperation
 	| ContextViewOperation
 	| RuntimeViewOperation

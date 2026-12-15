@@ -252,7 +252,7 @@ const presetGroups = (): ReadonlyArray<ModelPresetGroup> => [
       { id: "muse-code", name: "Muse Code", desc: hostText("Muse Spark 订阅、账号模型发现与额度", "Muse Spark subscription, account model discovery, and quota"), api: "openai-responses", auth: ["oauth"], oauth: true },
       { id: "anthropic", name: "Anthropic", desc: hostText("Claude 系列模型官方 API", "Official Claude model API"), api: "anthropic-messages", auth: ["oauth", "api-key"], popular: true, oauth: true, endpoint: "https://api.anthropic.com/v1" },
       { id: "openai", name: "OpenAI", desc: hostText("GPT 系列模型官方 API", "Official GPT model API"), api: "openai-responses", auth: ["oauth", "api-key"], popular: true, oauth: true, endpoint: "https://api.openai.com/v1" },
-      { id: "openai-codex", name: "OpenAI Codex", desc: hostText("Codex 订阅额度（ChatGPT 账号）", "Codex subscription quota (ChatGPT account)"), api: "openai-codex-responses", auth: ["oauth"], oauth: true, endpoint: "https://api.openai.com/v1" },
+      { id: "openai-codex", name: "OpenAI Codex", desc: hostText("Codex 订阅额度（ChatGPT 账号）", "Codex subscription quota (ChatGPT account)"), api: "openai-codex-responses", auth: ["oauth"], oauth: true, endpoint: "https://chatgpt.com/backend-api" },
       { id: "google-gemini", name: "Google Gemini", desc: hostText("Gemini 系列模型官方 API", "Official Gemini model API"), api: "google-generative-ai", auth: ["oauth", "api-key"], popular: true, oauth: true, endpoint: "https://generativelanguage.googleapis.com/v1beta" },
       { id: "gemini-cli", name: "Google Gemini CLI", desc: hostText("Gemini Code Assist 订阅", "Gemini Code Assist subscription"), api: "google-gemini-cli", auth: ["oauth"], oauth: true },
       { id: "antigravity-cli", name: "Antigravity CLI", desc: hostText("Runtime 托管的 ACP 服务，不是 HTTP API 配置", "Runtime-managed ACP service, not an HTTP API configuration"), api: "antigravity-acp", auth: ["oauth"], oauth: true, configurationMode: "managed" },
@@ -339,7 +339,8 @@ export function authProbeUrl(base: string, api: string): string | undefined {
   if (api === "anthropic-messages") {
     return trimmed.endsWith("/v1") ? `${trimmed}/models` : `${trimmed}/v1/models`;
   }
-  if (["openrouter", "openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "google-generative-ai", "google-vertex"].includes(api)) return `${trimmed}/models`;
+  if (api === "openai-codex-responses") return `${trimmed.replace(/\/codex(?:\/responses)?$/, "")}/codex/models`;
+  if (["openrouter", "openai-completions", "openai-responses", "azure-openai-responses", "google-generative-ai", "google-vertex"].includes(api)) return `${trimmed}/models`;
   // Judge/managed transports and unknown APIs do not inherit an OpenAI /models endpoint.
   return undefined;
 }
@@ -458,6 +459,12 @@ export function modelListRequest(
   const primary = authProbeUrl(base, api);
   if (primary === undefined) return { urls: [], headers };
   const trimmed = base.replace(/\/+$/, "");
+  if (api === "openai-codex-responses") {
+    // The official /models lists ChatGPT Web models, not Codex models.
+    const url = URL.parse(primary);
+    const official = url?.origin === "https://chatgpt.com" && url.pathname.startsWith("/backend-api/");
+    return { urls: official ? [primary] : [primary, primary.replace(/\/codex\/models$/, "/models")], headers };
+  }
   const versioned = `${trimmed.replace(/\/v1$/i, "")}/v1/models`;
   const urls = primary === versioned ? [primary] : [primary, versioned];
   return { urls, headers };
@@ -596,6 +603,10 @@ export function parseDiscoveryModels(payload: unknown, advertisedReasoning = tru
       else if (item && typeof item === "object") {
         const row = item as Record<string, unknown>;
         if (probeRecord(row.capabilities)?.completion_chat === false) continue;
+        if (typeof row.slug === "string" && typeof row.id !== "string") {
+          push(row.slug, typeof row.display_name === "string" ? row.display_name : undefined, probeModelMeta(row));
+          continue;
+        }
         const rawName = typeof row.name === "string" ? row.name : undefined;
         // Google Generative AI names models `models/<id>` and carries the
         // human label in `displayName`; Ollama's `name` already is the id.

@@ -135,6 +135,25 @@ test("an HTTP rejection is returned without another network route or request rep
   } finally { await proxy.close(); origin.closeAllConnections(); await new Promise<void>(resolve => origin.close(() => resolve())); }
 });
 
+test("resident workers authenticate across vault rotation; only health is public", async () => {
+  const { proxy, received, close } = await fixture();
+  try {
+    const headers = { Authorization: `Bearer ${proxy.brokerToken}` };
+    const snapshot = `${proxy.brokerUrl}/v1/snapshot`;
+    assert.equal((await fetch(snapshot, { headers })).status, 503);
+    proxy.vaultToken = "first";
+    assert.equal((await fetch(snapshot)).status, 401);
+    assert.equal((await fetch(snapshot, { headers: { Authorization: "Bearer wrong" } })).status, 401);
+    assert.equal((await fetch(`${proxy.brokerUrl}/v1/healthz`, { method: "POST" })).status, 401);
+    assert.equal(received.length, 0);
+    assert.equal((await fetch(`${proxy.brokerUrl}/v1/healthz`)).status, 200);
+    assert.equal((await fetch(snapshot, { headers })).status, 200);
+    proxy.vaultToken = "second";
+    assert.equal((await fetch(snapshot, { headers: { Authorization: "Bearer first" } })).status, 401);
+    assert.equal((await fetch(snapshot, { headers })).status, 200);
+    assert.deepEqual(received.map(row => row.authorization), ["Bearer first", "Bearer first", "Bearer second"]);
+  } finally { await close(); }
+});
 test("pinned Bun fetch uses proxy URL credentials without converting them to target credentials", { skip: !process.env.BUN_EXE }, async () => {
   const bun = process.env.BUN_EXE!;
   assert.equal((await execFileAsync(bun, ["--version"], { windowsHide: true })).stdout.trim(), "1.4.4");

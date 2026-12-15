@@ -15,6 +15,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	...RUNTIME_VIEW_KINDS,
 	...MODEL_SERVICES_COMMAND_KINDS,
 	"settings.approval",
+	"model.text.generate",
 	"prediction.query",
 	"composer.predictions",
 	...WORKBENCH_OPERATION_KINDS,

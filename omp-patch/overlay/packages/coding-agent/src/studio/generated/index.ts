@@ -14,6 +14,7 @@ export * as btw from "./contracts/btw";
 export * as canvas from "./contracts/canvas";
 export * as commands from "./contracts/commands";
 export * as composerMentions from "./contracts/composer-mentions";
+export * as composerPreflight from "./contracts/composer-preflight";
 export * as computerObservation from "./contracts/computer-observation";
 export * as computerWorkspace from "./contracts/computer-workspace";
 export * as contextView from "./contracts/context-view";

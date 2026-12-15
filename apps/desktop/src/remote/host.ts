@@ -126,7 +126,10 @@ export async function createRemoteHost(options: RemoteHostOptions): Promise<Remo
     return {
       updateTimeTravelSettings: async settings => { await timeTravelService(stateDirectory).updateSettings(settings); },
       network,
-      provision: input => applyRemoteProvisioning(stateDirectory, network.brokerUrl, input),
+      provision: async input => {
+        await applyRemoteProvisioning(stateDirectory, network.brokerUrl, { ...input, brokerToken: network.brokerToken });
+        network.vaultToken = input.brokerToken;
+      },
       replaceMemoryCredentials: entries => memoryCredentials.replace(entries),
       composition: host,
       workspacePath(workspaceId) {

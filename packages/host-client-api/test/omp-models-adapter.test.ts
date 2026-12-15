@@ -64,6 +64,20 @@ test("same-size writes remain visible when the filesystem reports identical time
   }
 });
 
+test("Codex discovery uses the subscription roster, with /models fallback only on custom gateways", () => {
+  const api = "openai-codex-responses";
+  const base = "https://chatgpt.com/backend-api";
+  for (const suffix of ["", "/", "/codex/", "/codex/responses"]) {
+    assert.deepEqual(modelListRequest(base + suffix, api).urls, [`${base}/codex/models`]);
+  }
+  assert.deepEqual(modelListRequest("https://gateway.invalid/v1", api).urls, [
+    "https://gateway.invalid/v1/codex/models", "https://gateway.invalid/v1/models",
+  ]);
+  const [model] = parseDiscoveryModels({ models: [{ slug: "gpt-6.3-astra", display_name: "GPT Astra" }] });
+  assert.equal(model?.id, "gpt-6.3-astra");
+  assert.equal(model.name, "GPT Astra");
+});
+
 test("Google Decisions uses the Google key header and unsupported model lists make no guessed HTTP requests", async () => {
   const request = modelListRequest("https://generativelanguage.googleapis.com/v1beta", "google-decisions", "test-key");
   assert.equal(request.headers["x-goog-api-key"], "test-key");
@@ -1698,6 +1712,8 @@ describe("provider presets", () => {
       const model = await service.get();
       const xai = model.presets.flatMap((group) => [...group.items]).find((item) => item.id === "xai");
       assert.equal(xai?.api, "openai-responses");
+      const codex = model.presets.flatMap((group) => [...group.items]).find((item) => item.id === "openai-codex");
+      assert.equal(codex?.endpoint, "https://chatgpt.com/backend-api");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

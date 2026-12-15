@@ -22,6 +22,7 @@ import { StudioPauseError } from "./services/pause-service";
 import { StudioPermissionControlService } from "./services/permission-control-service";
 import { captureStudioSessionInput, SessionControlService } from "./services/session-control-service";
 import { StudioSessionTranscriptService } from "./services/session-transcript-service";
+import { StudioTextGenerationService } from "./services/text-generation-service";
 import { expandSkillPrompts } from "./services/skill-prompt-expansion";
 import type { StudioStateProjector } from "./state-projector";
 import type { StudioHostRuntime } from "./studio-host-mode";
@@ -265,6 +266,36 @@ export class StudioBridgeDispatcher {
 		}
 		if (operation.kind === "runtime.snapshot") {
 			send(`snapshot-result:${request.requestId}`, this.projector.response(request.requestId));
+			return;
+		}
+		if (operation.kind === "model.text.generate") {
+			void (async () => {
+				const commandId = crypto.randomUUID();
+				try {
+					if (request.runtimeEpoch !== this.runtime.runtimeEpoch)
+						throw new StudioRuntimeCommandError("RUNTIME_EPOCH_STALE", "Runtime epoch is stale");
+					const result = await new StudioTextGenerationService(this.runtime.session).generate(operation);
+					send(`text-generation:${request.requestId}`, {
+						type: "studio.receipt",
+						requestId: request.requestId,
+						commandId,
+						runtimeEpoch: this.runtime.runtimeEpoch,
+						stateVersion: this.projector.stateVersion,
+						status: "completed",
+						result,
+					});
+				} catch (error) {
+					send(`text-generation:${request.requestId}`, {
+						type: "studio.receipt",
+						requestId: request.requestId,
+						commandId,
+						runtimeEpoch: this.runtime.runtimeEpoch,
+						stateVersion: this.projector.stateVersion,
+						status: "failed",
+						error: protocolError(error),
+					});
+				}
+			})();
 			return;
 		}
 		if (operation.kind === "prediction.query") {

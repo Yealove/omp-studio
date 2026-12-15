@@ -25,6 +25,10 @@ test("the local credential relay filters MCP secrets and refreshes OAuth at the 
   const server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/v1/healthz") res.end('{"ok":true}');
+    else if (req.url === "/v1/snapshot?wait=1000") {
+      if (req.headers["if-none-match"] === '"1"' && req.headers["omp-auth-broker-capabilities"] === "codex-meter-block-scopes") res.writeHead(304, { ETag: '"1"' }).end();
+      else res.writeHead(400).end();
+    }
     else if (req.url === "/v1/snapshot") res.end(JSON.stringify({ generation: 1, credentials: [{ id: 1, provider: "anthropic", credential: { type: "oauth", access: "access", refresh: "__remote__" } }, { id: 2, provider: "mcp:private", credential: { access: "mcp-secret" } }] }));
     else { refreshes++; res.end('{"entry":{"provider":"anthropic","credential":{"access":"new-access","refresh":"__remote__"}}}'); }
   });
@@ -33,8 +37,18 @@ test("the local credential relay filters MCP secrets and refreshes OAuth at the 
   const vault = new LocalCredentialVault({ agentDirectory: () => root, brokerFile: async () => brokerFile, runtimeExecutable: async () => { throw new Error("must use the live Runtime's vault"); } });
   try {
     const endpoint = await vault.networkEndpoint(), headers = { Authorization: `Bearer ${endpoint.token}` };
+    assert.equal((await fetch(`${endpoint.url}/v1/healthz`)).status, 200);
+    assert.equal((await fetch(`${endpoint.url}/v1/snapshot`)).status, 401);
     const snapshot = await (await fetch(`${endpoint.url}/v1/snapshot`, { headers })).text();
     assert.match(snapshot, /anthropic/); assert.doesNotMatch(snapshot, /mcp-secret|mcp:private|local-only-secret/);
+    const stream = await fetch(`${endpoint.url}/v1/snapshot/stream`, { headers });
+    assert.equal(stream.status, 404);
+    assert.match((await stream.json() as { error: string }).error, /^No route: /);
+    const unchanged = await fetch(`${endpoint.url}/v1/snapshot?wait=1000`, {
+      headers: { ...headers, "If-None-Match": '"1"', "OMP-Auth-Broker-Capabilities": "codex-meter-block-scopes" },
+    });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.headers.get("etag"), '"1"');
     const refresh = await fetch(`${endpoint.url}/v1/credential/1/refresh`, { method: "POST", headers });
     assert.equal(refresh.status, 200); assert.match(await refresh.text(), /new-access/); assert.equal(refreshes, 1);
     assert.equal((await fetch(`${endpoint.url}/v1/credential/2/refresh`, { method: "POST", headers })).status, 403);

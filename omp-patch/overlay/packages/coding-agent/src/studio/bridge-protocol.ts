@@ -1,4 +1,5 @@
 import type { EvaluationOperation } from "./evaluation-protocol";
+import type { ModelTextGenerateOperation } from "./generated/contracts/composer-preflight";
 import type {
 	SessionForkMode,
 	SessionRewindExecuteInput,
@@ -91,6 +92,7 @@ export interface StudioHelloResponse {
 }
 
 export type StudioOperation =
+	| ModelTextGenerateOperation
 	| SessionOwnerOperation
 	| ContextViewOperation
 	| RuntimeViewOperation
@@ -759,6 +761,22 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 		return input as unknown as StudioRequest;
 	}
 	switch (operation.kind) {
+		case "model.text.generate": {
+			exactKeys(operation, ["kind", "provider", "id", "system", "prompt", "maxTokens"]);
+			if (!nonEmptyString(operation.provider) || !nonEmptyString(operation.id) || !nonEmptyString(operation.prompt))
+				throw new StudioFrameError("Invalid text generation request");
+			if (operation.system !== undefined && typeof operation.system !== "string")
+				throw new StudioFrameError("Invalid text generation system prompt");
+			if (
+				operation.maxTokens !== undefined &&
+				(typeof operation.maxTokens !== "number" ||
+					!Number.isSafeInteger(operation.maxTokens) ||
+					operation.maxTokens < 1 ||
+					operation.maxTokens > 4096)
+			)
+				throw new StudioFrameError("Invalid text generation token budget");
+			break;
+		}
 		case "prediction.query": {
 			const { kind: _kind, ...query } = operation;
 			try {

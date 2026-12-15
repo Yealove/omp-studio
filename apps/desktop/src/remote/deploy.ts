@@ -76,7 +76,7 @@ export async function loadRemoteBundle(bundleDirectory: string): Promise<{ sha25
   return { sha256, payload, payloadHash: createHash("sha256").update(payload).digest("hex") };
 }
 
-export function remoteInstallScript(root: string, hash: string, payloadHash: string): string {
+export function remoteInstallScript(root: string, hash: string, payloadHash: string, start = true): string {
   return `
     const fs=require('node:fs'),p=require('node:path'),crypto=require('node:crypto'),cp=require('node:child_process');
     const root=${JSON.stringify(root)},hash=${JSON.stringify(hash)},payloadHash=${JSON.stringify(payloadHash)};
@@ -93,8 +93,10 @@ export function remoteInstallScript(root: string, hash: string, payloadHash: str
         if(fs.existsSync(target)){if(crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex')!==file.sha256)throw Error('Installed Host bundle is corrupt');}
         else fs.writeFileSync(target,content,{flag:'wx',mode:384});
       }
-      try { cp.execFileSync(process.execPath,[entry,'start','--state',state],{timeout:90000,stdio:['ignore','pipe','pipe'],windowsHide:true}); }
-      catch(error){process.stderr.write(String(error.stderr||error.message));process.exitCode=1;return;}
+      if (${start}) {
+        try { cp.execFileSync(process.execPath,[entry,'start','--state',state],{timeout:90000,stdio:['ignore','pipe','pipe'],windowsHide:true}); }
+        catch(error){process.stderr.write(String(error.stderr||error.message));process.exitCode=1;return;}
+      }
       process.stdout.write(JSON.stringify({entry,state,bundleVersion:hash}));
     });
   `;

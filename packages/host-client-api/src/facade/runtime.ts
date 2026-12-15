@@ -560,6 +560,10 @@ export class RuntimeFacade {
     return manifest.capabilities.some(capability => capability.id === kind && capability.grade !== "unavailable");
   }
 
+  async supportsCapability(kind: string): Promise<boolean> {
+    return this.hasRuntimeCapability(kind);
+  }
+
   async requireRuntimeCapability(kind: string): Promise<void> {
     if (!await this.hasRuntimeCapability(kind)) {
       throw clientError("CAPABILITY_UNAVAILABLE", hostText(`当前 Runtime 不支持 ${kind}，请升级 Runtime。`, `This Runtime does not support ${kind}. Upgrade the Runtime to use it.`));

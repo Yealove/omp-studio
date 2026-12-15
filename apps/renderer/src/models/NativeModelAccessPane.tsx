@@ -125,7 +125,9 @@ export function NativeModelAccessPane({ context, auth, visible, selected, onSele
   const panelError = !openCode && refreshError !== undefined ? refreshError || tr("无法读取原生目录", "Native roster unavailable") : auth.error;
   const heading = <h3>{accounts ? tr("原生登录与凭据", "Native sign-in and credentials") : tr("原生供应商目录", "Native provider roster")}{preview && marks ? tr(" · 演示", " · Demo") : ""}</h3>;
   const body = <>
-    {!openCode ? <p className="sec-desc">{tr("登录、风险确认与模型发现沿用当前 Runtime。Otari 等授权目录只显示该凭据实际获得的模型，不导入其他工作区的缓存。", "Sign-in, risk challenges and discovery use this Runtime. Authorized rosters such as Otari show only models granted to this credential, never another workspace's cache.")}</p> : null}
+    {context.credentialsReadOnly
+      ? <p className="sec-desc">{tr("在本机管理登录与凭据。此处显示当前远端会话可用的授权。", "Manage sign-in and credentials locally. Access shown here is for the current remote session.")}</p>
+      : !openCode ? <p className="sec-desc">{tr("登录、风险确认与模型发现沿用当前 Runtime。Otari 等授权目录只显示该凭据实际获得的模型，不导入其他工作区的缓存。", "Sign-in, risk challenges and discovery use this Runtime. Authorized rosters such as Otari show only models granted to this credential, never another workspace's cache.")}</p> : null}
     <div className="model-native-toolbar">
       <AppSelect className={openCode ? "model-native-key-picker" : ""} aria-label={tr("原生供应商", "Native provider")} value={selected} disabled={!auth.providers?.length || busy || !!auth.busyProvider} onChange={event => onSelect(event.target.value)}>
         {!auth.providers?.length ? <option value="">{auth.supported ? tr("正在读取…", "Loading…") : tr("原生授权不可用", "Native auth unavailable")}</option> : null}
@@ -135,7 +137,7 @@ export function NativeModelAccessPane({ context, auth, visible, selected, onSele
         <span className={`chip xs ${provider.authenticated ? "green" : "gray"}`}>{provider.authenticated ? tr("凭据已配置", "Credential configured") : tr("未配置凭据", "No credential")}</span>
         {provider.paused ? <span className="chip xs amber"><Icon name="pause" extra="sm" />{tr("已暂停", "Paused")}</span> : null}
       </span> : <span className="small muted">{tr("状态未知", "Status unknown")}</span>}
-      {!openCode ? <button className="btn small outline" disabled={!auth.canLogin || !provider?.available || provider.authStatus === "login-disabled" || !!auth.busyProvider || busy} onClick={() => void login()}><Icon name="key" extra="sm" />{tr("原生登录", "Native sign-in")}</button> : null}
+      {!openCode && !context.credentialsReadOnly ? <button className="btn small outline" disabled={!auth.canLogin || !provider?.available || provider.authStatus === "login-disabled" || !!auth.busyProvider || busy} onClick={() => void login()}><Icon name="key" extra="sm" />{tr("原生登录", "Native sign-in")}</button> : null}
       {!openCode && !accounts ? <button className="btn small outline" disabled={!provider || !canRefresh || busy || !!auth.busyProvider} onClick={() => void refresh()}><Icon name="refresh" extra="sm" />{tr("刷新授权目录", "Refresh authorized roster")}</button> : null}
     </div>
     <ProviderDeprecation info={provider?.deprecation} />

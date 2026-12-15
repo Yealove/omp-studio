@@ -25,6 +25,7 @@ import { quotaResetLabel, quotaWindowLabel } from "./quotaLabels";
 export function AccountStatusPane({
   client,
   standalone = false,
+  manageCredentials = true,
   visible = true,
   available = true,
   capabilities,
@@ -33,6 +34,7 @@ export function AccountStatusPane({
   client: StudioClient;
   sessionId?: string | undefined;
   standalone?: boolean;
+  manageCredentials?: boolean;
   visible?: boolean;
   available?: boolean;
   capabilities?: ClientBootstrap["capabilityManifest"] | undefined;
@@ -144,7 +146,7 @@ export function AccountStatusPane({
       generation.current++;
     };
   }, [client, preview, open, visible, available, capabilities, sessionId]);
-  const canLogout = preview || !!sessionId && supports("accounts.logout");
+  const canLogout = preview || manageCredentials && !!sessionId && supports("accounts.logout");
   const logout = async () => {
     if (!logoutTarget || logoutLock.current || busy || !canLogout) return;
     logoutLock.current = true;
@@ -191,7 +193,7 @@ export function AccountStatusPane({
     }
   };
   const windowLabel = (window: AccountResetPolicy["window"]) => ({ "5h": zh ? "5 小时" : "5 Hour", weekly: zh ? "每周" : "Weekly", fable: "Fable" }[window]);
-  const canSetPolicy = preview || !!sessionId && supports("models.accounts.resetPolicy.set");
+  const canSetPolicy = preview || manageCredentials && !!sessionId && supports("models.accounts.resetPolicy.set");
   const savePolicy = async (policy: AccountResetPolicy, mode: AccountResetPolicy["mode"]) => {
     if (busy || policyLock.current || !canSetPolicy) return;
     policyLock.current = true;

@@ -10,7 +10,7 @@ import { REMOTE_PROTOCOL_VERSION } from "./wire.js";
 import { powershellCommand, quotePs, quoteSh } from "./probe.js";
 import { remoteNodeCommand } from "./remote-command.js";
 import { uploadRemoteFile } from "./file-transfer.js";
-import { runSsh, type RemoteEnvironment, type RemoteInstallation } from "./deploy.js";
+import { loadRemoteBundle, remoteInstallScript, runSsh, type RemoteEnvironment, type RemoteInstallation } from "./deploy.js";
 import type { SshAuthentication } from "./authentication.js";
 import type { RemoteConnectionProfile, RemotePreparationStage } from "./shared.js";
 import { desktopText } from "../desktop-language-shared.js";
@@ -22,6 +22,8 @@ export interface EnvironmentInstallerOptions {
   fetcher?: typeof fetch; mirror?: () => Promise<string>;
   /** Local development and offline imports still authenticate this envelope. */
   localPackage?: { envelope: SignedRemoteEnvironment; archive: string };
+  /** Unpackaged Studio only. Node and Runtime still come from the verified release. */
+  previewHostDirectory?: string;
 }
 async function digest(path: string): Promise<string> {
   const hash = createHash("sha256"); for await (const bytes of createReadStream(path)) hash.update(bytes); return hash.digest("hex");
@@ -59,8 +61,7 @@ export class RemoteEnvironmentInstaller {
           : `set -e; [ "$( ${hashCommand} ${quoteSh(installed.node!)} | cut -d ' ' -f1)" = '${manifest.nodeSha256}' ] && [ "$( ${hashCommand} ${quoteSh(installed.entry)} | cut -d ' ' -f1)" = '${manifest.hostSha256}' ]`;
         await runSsh(profile, verifyInstalled, undefined, 30_000, signal, authentication);
         await runSsh(profile, remoteNodeCommand(environment, `if(process.platform!==${JSON.stringify(environment.platform)}||process.arch!==${JSON.stringify(environment.arch)}||process.versions.node!==${JSON.stringify(manifest.nodeVersion)})throw Error('Private Node target or version mismatch');`), undefined, 30_000, signal, authentication);
-        await this.start(profile, environment, installed, authentication, signal);
-        return installed;
+        return this.activate(profile, environment, installed, authentication, signal);
       }
     }
     progress("download", desktopText("正在获取匹配远端系统的签名运行包", "Fetching signed runtime bundle matching the remote OS"));
@@ -114,10 +115,11 @@ export class RemoteEnvironmentInstaller {
       progress("verify", desktopText("正在验证并激活签名 Runtime", "Verifying and activating signed Runtime"));
       const install = `const cp=require('node:child_process');try{cp.execFileSync(process.execPath,${JSON.stringify([installed.entry, "install", "--state", installed.state, "--keys", paths.join(destination, "trusted-keys"), "--artifact", paths.join(destination, "runtime")])},{stdio:['ignore','pipe','pipe'],timeout:180000,windowsHide:true});}catch(e){process.stderr.write(String(e.stderr||e.message));process.exitCode=1;}`;
       await runSsh(profile, remoteNodeCommand(environment, install), undefined, 200_000, signal, authentication);
-      await this.start(profile, environment, installed, authentication, signal);
+      const active = await this.activate(profile, environment, installed, authentication, signal);
+      // Keep the signed installation marker independent of the preview Host.
       await runSsh(profile, remoteNodeCommand(environment, `const fs=require('node:fs');const file=${JSON.stringify(marker)},tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(${JSON.stringify({ ...installed, appVersion: this.options.appVersion, protocolVersion: REMOTE_PROTOCOL_VERSION, envelope })}),{mode:384});fs.renameSync(tmp,file);fs.rmSync(${JSON.stringify(stage)},{recursive:true,force:true});`), undefined, 30_000, signal, authentication);
       activated = true;
-      return installed;
+      return active;
     } finally {
       if (!activated) {
         const cleanup = environment.platform === "win32"
@@ -126,6 +128,19 @@ export class RemoteEnvironmentInstaller {
         await runSsh(profile, cleanup, undefined, 15_000, undefined, authentication).catch(() => {});
       }
     }
+  }
+  private async activate(profile: RemoteConnectionProfile, environment: RemoteEnvironment, installed: RemoteInstallation, authentication: SshAuthentication | undefined, signal: AbortSignal): Promise<RemoteInstallation> {
+    let active = installed;
+    if (this.options.previewHostDirectory) {
+      const { sha256, payloadHash, payload } = await loadRemoteBundle(this.options.previewHostDirectory);
+      if (sha256 !== installed.bundleVersion) {
+        const script = remoteInstallScript(environment.root, sha256, payloadHash, false);
+        const staged = JSON.parse(await runSsh(profile, remoteNodeCommand(environment, script), payload, 105_000, signal, authentication)) as RemoteInstallation;
+        active = { ...installed, entry: staged.entry, bundleVersion: sha256 };
+      }
+    }
+    await this.start(profile, environment, active, authentication, signal);
+    return active;
   }
   private async start(profile: RemoteConnectionProfile, environment: RemoteEnvironment, installed: RemoteInstallation, authentication: SshAuthentication | undefined, signal: AbortSignal): Promise<void> {
     let input: Buffer | undefined;

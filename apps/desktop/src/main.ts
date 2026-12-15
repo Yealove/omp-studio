@@ -280,13 +280,12 @@ export async function main(): Promise<void> {
     execPath: process.execPath,
     resourcesPath: process.resourcesPath,
   });
-  const keysDirs = [
-    ...(runtimeInstallLayout !== undefined ? [runtimeInstallLayout.keysDirectory] : []),
-    defaultRuntimeKeysDirectory(),
-    join(app.getAppPath(), "packaging", "keys"),
-    join(app.getAppPath(), "..", "packaging", "keys"),
-  ];
-  const keysReady = loadInstallerTrustedKeys(keysDirs, { environment: !app.isPackaged }).then(keys => keys?.trustedKeys ?? {});
+  // Preview runs from apps/desktop. Local build keys must never replace the
+  // release trust root for downloaded remote environments or app updates.
+  const releaseKeysDirectory = runtimeInstallLayout?.keysDirectory ?? join(app.getAppPath(), "..", "..", "packaging", "keys");
+  const releaseKeysReady = loadInstallerTrustedKeys(releaseKeysDirectory, { environment: false }).then(keys => keys?.trustedKeys ?? {});
+  const localRuntimeKeysReady = app.isPackaged ? releaseKeysReady
+    : loadInstallerTrustedKeys([defaultRuntimeKeysDirectory(), releaseKeysDirectory]).then(keys => keys?.trustedKeys ?? {});
 
   const payloadRoot = resolve(app.getAppPath(), "..", PAYLOAD_DIR);
 
@@ -406,7 +405,7 @@ export async function main(): Promise<void> {
   });
   async function configureUpdates(): Promise<void> {
     if (!app.isPackaged || !runtimeInstallLayout || !(process.platform === "win32" || macBundle !== undefined || process.platform === "linux" && process.arch === "x64")) return;
-    const trustedKeys = await keysReady;
+    const trustedKeys = await releaseKeysReady;
     const { PreparedNsisUpdater, electronDifferentialDownload } = await import("./electron-update-adapter.js");
     const shared = {
       root: desktopPaths().updatesV2Root,
@@ -494,14 +493,15 @@ export async function main(): Promise<void> {
   }
   const remoteBundle = join(app.getAppPath(), "dist", "remote-host");
   const remoteHelpers = app.isPackaged ? join(process.resourcesPath, "ssh-askpass") : join(app.getAppPath(), "dist", "ssh-askpass");
-  const remoteInstaller = keysReady.then(keys => new RemoteEnvironmentInstaller({ logEnvironmentFallback: () => hostFactory.log?.write("warn", "remote.login_environment", "Login shell environment unavailable; using the target environment"), cache: join(desktopPaths().stateRoot, "remote-packages"), repo: "Yealove/omp-studio", appVersion: app.getVersion(), keys, fetcher: net.fetch.bind(net) as typeof fetch,
+  const remoteInstaller = releaseKeysReady.then(keys => new RemoteEnvironmentInstaller({ logEnvironmentFallback: () => hostFactory.log?.write("warn", "remote.login_environment", "Login shell environment unavailable; using the target environment"), cache: join(desktopPaths().stateRoot, "remote-packages"), repo: "Yealove/omp-studio", appVersion: app.getVersion(), keys, fetcher: net.fetch.bind(net) as typeof fetch,
+    ...(!app.isPackaged ? { previewHostDirectory: remoteBundle } : {}),
     mirror: async () => (await createUpdatePrefsStore({ appDataDirectory: desktopPaths().stateRoot }).read()).mirrorPrefix }));
   let remoteVaultInstaller: RuntimeInstaller | undefined;
   const remoteVault = new LocalCredentialVault({
     agentDirectory: () => defaultOmpAgentDir(),
     brokerFile: async () => join(await runtimeSocketDirectory(activeProfileDirectory()), "auth-broker.json"),
     runtimeExecutable: async () => {
-      const trustedKeys = await keysReady;
+      const trustedKeys = await localRuntimeKeysReady;
       const installer = remoteVaultInstaller ??= new RuntimeInstaller(
         runtimeInstallLayout?.installDirectory ?? join(app.getPath("appData"), "omp-studio", "runtimes"),
         { trustedKeys },
@@ -733,7 +733,7 @@ export async function main(): Promise<void> {
   };
 
   const createWindow: DesktopWindowFactory = async (context) => {
-    const [trustedKeys] = await Promise.all([keysReady, ready, cachedProfile, updatesConfigured]);
+    const [trustedKeys] = await Promise.all([releaseKeysReady, ready, cachedProfile, updatesConfigured]);
     const appPayloadInstaller = new AppPayloadInstaller(payloadRoot, { trustedKeys });
     powerMonitor.on("on-battery", () => { void perfProfiles.refresh(true); });
     powerMonitor.on("on-ac", () => { void perfProfiles.refresh(true); });

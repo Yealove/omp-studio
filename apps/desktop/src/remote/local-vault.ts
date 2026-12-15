@@ -99,14 +99,27 @@ export class LocalCredentialVault {
       const token = randomBytes(32).toString("base64url");
       const server = this.relay = createHttpServer((request, response) => {
         void (async () => {
-          if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+          // Released Hosts pass through the native client's unauthenticated health check.
+          const health = request.method === "GET" && request.url === "/v1/healthz";
+          if (!health && request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
           const route = new URL(request.url!, "http://broker");
-          if (route.pathname === "/v1/snapshot/stream") { response.writeHead(404).end(); return; }
+          // The filtered relay supports long polling, not unfiltered broker events.
+          // A bare 404 tells the Runtime to retry the stream after every poll.
+          if (route.pathname === "/v1/snapshot/stream") {
+            response.writeHead(404, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "No route: GET /v1/snapshot/stream" }));
+            return;
+          }
           const refresh = /^\/v1\/credential\/(\d+)\/refresh$/u.exec(route.pathname);
           const allowedGet = ["/v1/healthz", "/v1/snapshot", "/v1/usage", "/v1/usage/history", "/v1/credentials/disabled"];
           if (!(request.method === "GET" && allowedGet.includes(route.pathname)) && !(request.method === "POST" && (refresh || route.pathname === "/v1/usage/observed" || route.pathname === "/v1/usage/stale"))) { response.writeHead(403).end(); return; }
           const native = await this.endpoint();
-          const headers = { Authorization: `Bearer ${native.token}`, "Content-Type": "application/json" };
+          const headers: Record<string, string> = { Authorization: `Bearer ${native.token}`, "Content-Type": "application/json" };
+          if (route.pathname === "/v1/snapshot") {
+            for (const name of ["if-none-match", "omp-auth-broker-capabilities"]) {
+              const value = request.headers[name];
+              if (typeof value === "string") headers[name] = value;
+            }
+          }
           if (refresh) {
             const snapshot = await (await fetch(`${native.url}/v1/snapshot`, { headers })).json() as { credentials: { id: number; provider: string }[] };
             if (!snapshot.credentials.some(row => row.id === Number(refresh[1]) && !row.provider.startsWith("mcp:"))) { response.writeHead(403).end(); return; }
@@ -125,6 +138,8 @@ export class LocalCredentialVault {
           const controller = new AbortController(); response.once("close", () => controller.abort());
           const result = await fetch(`${native.url}${route.pathname}${route.search}`, { method: request.method!, headers, signal: controller.signal, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) });
           const text = await result.text();
+          const generation = result.headers.get("etag");
+          if (route.pathname === "/v1/snapshot" && generation) response.setHeader("ETag", generation);
           if (result.status === 304) { response.writeHead(304).end(); return; }
           let body: { credentials?: { provider: string }[]; entries?: { provider: string }[]; disabled?: { provider: string }[] };
           try { body = JSON.parse(text); } catch { response.writeHead(result.status).end(text); return; }

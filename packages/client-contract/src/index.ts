@@ -60,6 +60,7 @@ export { skillFileId, type SkillSelector } from "./skills.js";
 export type { SystemFileTarget, SystemFileInfo, SystemFileText, SystemFileChunkInput, SystemFileWrite, SystemFileSaveResult, SystemQuickKind, SystemPlaces, SystemEntry, SystemListInput, SystemDirectory, SystemFileMutationResult } from "./system-files.js";
 export type { ArtifactKind, ArtifactRecord, ArtifactListInput, ArtifactPage, ArtifactStorageState, StudioTaskStepState, JobActionsView, JobActionsRun, JobActionsJob, JobActionsStep, JobActionsFailedLog } from "@omp-studio/studio-protocol";
 export type { InteractionForm, InteractionFormField, InteractionFormSection, InteractionFormBlock, FormSpan, FormTextField, FormChoiceField, FormAnswerValue, FormAnswerData, FormOptionNote, FormSubmitValue } from "@omp-studio/studio-protocol";
+export type { ComposerPreflightModel, ComposerPreflightModelOption, ComposerPreflightConfig, ComposerPreflightSettings, ComposerPreflightMessage, ComposerPreflightCheckInput, ComposerPreflightResult, ComposerPreflightSetInput } from "@omp-studio/studio-protocol";
 
 export { MODEL_KINDS, BUILTIN_MODEL_ROLES, parseModelKind, modelAcceptsRole, type ModelKind } from "./model-kinds.js";
 

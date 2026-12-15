@@ -45,6 +45,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+import { getPreviewAccountStatus } from "./preview/accountsPreview";
 const T0 = "2026-08-20T00:00:00.000Z";
 
 // Editor interactions load CodeMirror on demand.
@@ -300,6 +301,77 @@ it("uses one legacy model read for an unverified connected roster across tab cha
   fireEvent.click(document.getElementById("mcTabProviders")!);
   await screen.findByText("Company Gateway");
   expect(client.command.mock.calls.filter(([name]) => name === "runtime.models.list")).toHaveLength(1);
+});
+
+it("shows the container account when the local configuration client has no session", async () => {
+  const local = fakeClient();
+  const status = getPreviewAccountStatus(false);
+  const account = { ...status.accounts[0]!, provider: "openai-codex", label: "Container account" };
+  const remote = {
+    query: async () => ({ ...readModel(), availability: { status: "verified", source: "runtime" } }),
+    command: async () => ({ requestId: "status" }),
+    getState: () => ({ commands: { status: { status: "completed", result: { result: { ...status, accounts: [account] } } } } }),
+    subscribe: () => () => {},
+  } as unknown as StudioClient;
+  const capabilities = { capabilities: ["accounts.status", "accounts.logout"].map(id => ({ id, grade: "stable" })) } as ClientBootstrap["capabilityManifest"];
+  render(<ModelConfigPage client={local} remoteSession={{ client: remote, available: true, sessionId: "container", capabilities }} />);
+  fireEvent.click(await screen.findByRole("tab", { name: /账户/ }));
+  const row = await screen.findByRole("region", { name: "openai-codex · Container account" });
+  expect(row.querySelector<HTMLButtonElement>(".account-signout")?.disabled).toBe(true);
+});
+
+it("distinguishes brokered OAuth without models from missing credentials and a disconnected container", async () => {
+  const provider = { ...gateway(), id: "openai-codex", name: "Codex", status: "not-authenticated" as const, models: [], auth: { type: "oauth" as const, hasSecret: false } };
+  const config = { ...readModel(), providers: [provider], availableModels: [], availability: { status: "verified", source: "runtime" } } as const;
+  const local = fakeClient(PROBE_OK, config);
+  const remote = {
+    query: async (name: string, input: { sessionId?: string }) => name === "models.auth.providers.read"
+      ? { providers: [{ id: provider.id, name: "Codex", kind: "oauth", authenticated: input.sessionId === "signed-in", credentials: [] }] }
+      : config,
+  } as unknown as StudioClient;
+  const capabilities = { capabilities: [{ id: "models.auth.providers.read", grade: "stable" }] } as ClientBootstrap["capabilityManifest"];
+  const page = (sessionId: string | undefined) => <ModelConfigPage client={local} remoteSession={{ client: remote, available: !!sessionId, sessionId, capabilities }} />;
+  const view = render(page("signed-in"));
+  expect(await screen.findByText(/已识别凭据，当前会话未返回可用模型/)).toBeTruthy();
+  expect(screen.queryByText("未登录")).toBeNull();
+  view.rerender(page("no-grant"));
+  expect(await screen.findByText("未登录")).toBeTruthy();
+  view.rerender(page(undefined));
+  expect(await screen.findByText("当前会话的授权状态未知")).toBeTruthy();
+  expect(screen.queryByText("未登录")).toBeNull();
+});
+
+it("refreshes brokered OAuth access in the container without offering remote sign-in", async () => {
+  const provider = { ...gateway(), id: "openai-codex", name: "Codex", models: [], auth: { type: "oauth" as const, hasSecret: false } };
+  const local = fakeClient(PROBE_OK, { ...readModel(), providers: [provider] });
+  let granted = false;
+  const remote = {
+    query: async (name: string) => {
+      if (name === "models.auth.providers.read") return { providers: [{ id: provider.id, name: "Codex", kind: "oauth", available: true, authenticated: granted, credentials: [] }] };
+      return { ...readModel(), providers: [provider], availability: { status: "verified", source: "runtime", total: granted ? 1 : 0 },
+        availableModels: granted ? [{ provider: provider.id, id: "codex", selector: "openai-codex/codex" }] : [] };
+    },
+    command: async (name: string, input: { sessionId: string }) => {
+      if (name !== "models.available.refresh" || input.sessionId !== "container") throw new Error("Unexpected command");
+      granted = true;
+      return { requestId: "refresh" };
+    },
+    getState: () => ({ commands: { refresh: { status: "completed", result: { refreshed: true } } } }),
+  } as unknown as StudioClient;
+  const capabilities = { capabilities: ["models.auth.providers.read", "models.auth.login", "models.available.refresh"].map(id => ({ id, grade: "stable" })) } as ClientBootstrap["capabilityManifest"];
+  const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={local} remoteSession={{ client: remote, available: true, sessionId: "container", capabilities }} />
+  </I18nProvider>;
+  const view = render(page("zh"));
+  fireEvent.click(await screen.findByRole("button", { name: "编辑供应商" }));
+  expect(await screen.findByText(/未读取到 OAuth 凭据/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "登录" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "刷新授权目录" }));
+  expect(await screen.findByText(/远端会话已识别/)).toBeTruthy();
+  view.rerender(page("en"));
+  expect(await screen.findByText(/remote session recognizes/)).toBeTruthy();
+  view.rerender(page("zh"));
+  expect(await screen.findByText(/远端会话已识别/)).toBeTruthy();
 });
 
 it("saves only the edited global provider limit from the main form while a session override is active", async () => {

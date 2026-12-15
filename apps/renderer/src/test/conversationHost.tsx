@@ -2,7 +2,7 @@ import { render, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import { StudioClientImpl } from "@omp-studio/client";
 import { contractFixtures } from "@omp-studio/testkit";
-import type { ClientBootstrap, ClientContextScope, ClientEvent, ClientTransport, CommandInput, ConversationMessageItem, ModelConfigReadModel, QueryInput, SessionHistoryReadModel, WorkspaceListReadModel } from "@omp-studio/client-contract";
+import type { ClientBootstrap, ClientContextScope, ClientEvent, ClientTransport, CommandInput, ComposerPreflightResult, ComposerPreflightSettings, ConversationMessageItem, ModelConfigReadModel, QueryInput, SessionHistoryReadModel, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import type { OperatorCommandManifest } from "@omp-studio/studio-protocol";
 import { App } from "../App";
 import { __resetAppSettingsForTests } from "../settings/appSettings";
@@ -27,6 +27,9 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
   let history: SessionHistoryReadModel = { entries: [], total: 0 };
   let workspaces: WorkspaceListReadModel = { workspaces: [], activeWorkspaceId: workspaceId };
   let failCommand: string | undefined;
+  let preflightSettings: ComposerPreflightSettings = { enabled: false, models: [], runtimeSupported: true };
+  let preflightResult: ComposerPreflightResult = { status: "clear" };
+  let preflightReads = 0;
   let beforeModeReceipt: ((rebind: (sessionId: string) => void) => Promise<void> | void) | undefined;
   const modelsResponse = contractFixtures.queryResponses["models.get"];
   if (!modelsResponse.ok) throw new Error("models fixture");
@@ -37,7 +40,7 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
   };
   const manifest = { ...fixture.capabilityManifest, capabilities: [
     ...fixture.capabilityManifest.capabilities,
-    ...["session.model.set", "mode.plan.enter", "mode.vibe.enter", "goal.create"].map(id => ({ id, grade: "stable" as const, version: 1, evidence: "test" })),
+    ...["session.model.set", "mode.plan.enter", "mode.vibe.enter", "goal.create", "model.text.generate"].map(id => ({ id, grade: "stable" as const, version: 1, evidence: "test" })),
   ] };
   let fresh = 0;
   function transport(scope?: ClientContextScope): ClientTransport {
@@ -101,6 +104,7 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
         }
         if (request.queryName === "capabilities.get") return { ok: true, queryName: request.queryName, result: current.capabilityManifest };
         if (request.queryName === "models.get") return { ok: true, queryName: request.queryName, result: models };
+        if (request.queryName === "composer.preflight.get") { preflightReads++; return { ok: true, queryName: request.queryName, result: preflightSettings }; }
         const response = structuredClone((contractFixtures.queryResponses as Record<string, unknown>)[request.queryName]) as any;
         if (request.queryName === "commands.getManifest") {
           if (!current.snapshot) response.result = coldManifest ?? { ...response.result, upstreamCommit: "", commands: [] };
@@ -129,7 +133,7 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
           emit({ kind: "command.receipt", receipt: { requestId: request.requestId, commandName: request.commandName, status: "failed", error: { code: "INVALID_ARGUMENT", message: "Could not apply preference" }, observedAt: new Date().toISOString() } });
           return { commandName: request.commandName, requestId: request.requestId, status: "accepted", acceptedAt: new Date().toISOString() };
         }
-        let result: unknown = request.commandName === "session.create" || request.commandName === "session.resume" || request.commandName === "session.model.set"
+        let result: unknown = request.commandName === "composer.preflight.check" ? preflightResult : request.commandName === "composer.preflight.set" ? preflightSettings : request.commandName === "session.create" || request.commandName === "session.resume" || request.commandName === "session.model.set"
           ? publishModel((request.input as { model?: string; selector?: string }).model ?? (request.input as { selector?: string }).selector, atomicPreset ? request.input as CommandInput<"session.create"> : undefined)
           : {};
         if (request.commandName === "session.thinking.set" || request.commandName === "permissions.mode.set") {
@@ -194,6 +198,8 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
     setWorkspaces: (next: WorkspaceListReadModel) => { workspaces = next; },
     onBeforeModeReceipt: (work: NonNullable<typeof beforeModeReceipt>) => { beforeModeReceipt = work; },
     failNextCommand: (name: string) => { failCommand = name; },
+    get preflightReads() { return preflightReads; },
+    setPreflight: (settings: ComposerPreflightSettings, result: ComposerPreflightResult = { status: "clear" }) => { preflightSettings = settings; preflightResult = result; },
   };
 }
 export async function mount(client: StudioClientImpl, options: { language?: "zh" | "en"; preview?: boolean; marks?: boolean } = {}) {

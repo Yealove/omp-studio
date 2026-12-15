@@ -1,0 +1,53 @@
+.preflight-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+}
+
+.preflight-body {
+  display: grid;
+  gap: var(--sp-12);
+  overflow-y: auto;
+}
+
+.preflight-reason {
+  padding: var(--sp-8) var(--sp-12);
+  border-radius: var(--r-8);
+  background: var(--bg-subtle);
+}
+
+.preflight-setting-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-8) 0;
+}
+
+.preflight-block h4 {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+}
+
+.preflight-text {
+  margin: 0;
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--border);
+  border-radius: var(--r-8);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.preflight-block.is-suggested .preflight-text {
+  border-color: var(--accent);
+  background: var(--bg-subtle);
+}
+
+.preflight-questions {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.preflight-foot {
+  flex-wrap: wrap;
+}

@@ -54,6 +54,9 @@ export class RemoteNetworkProxy {
   private readonly proxyAuthorization = `Basic ${Buffer.from(`omp-studio:${this.proxyPassword}`).toString("base64")}`;
   proxyUrl = "";
   brokerUrl = "";
+  // Workers keep this Host-scoped token across desktop reconnects.
+  readonly brokerToken = randomBytes(32).toString("base64url");
+  vaultToken = "";
   report: (route: "remote" | "local") => void = () => {};
   constructor(readonly dialRemote = connectTcp) {
     this.server = createServer((req, res) => {
@@ -78,7 +81,15 @@ export class RemoteNetworkProxy {
         this.pipe(socket, upstream);
       })().catch(() => { if (!socket.destroyed) socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"); });
     });
-    this.broker = createServer((req, res) => { void this.http(req, res, true); });
+    this.broker = createServer((req, res) => {
+      const health = req.method === "GET" && req.url === "/v1/healthz";
+      if (!health && req.headers.authorization !== `Bearer ${this.brokerToken}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      if (!this.vaultToken) { res.writeHead(503).end(); return; }
+      void this.http(req, res, true);
+    });
   }
   async start(): Promise<void> {
     const listen = (server: Server) => new Promise<string>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(`http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`); }); });
@@ -121,6 +132,7 @@ export class RemoteNetworkProxy {
       const url = new URL(req.url!, broker ? "http://broker" : undefined);
       stream = await this.open({ host: url.hostname, port: Number(url.port || 80), ...(broker ? { service: "broker" as const } : {}) });
       const headers = { ...req.headers }; delete headers["proxy-authorization"]; delete headers["proxy-connection"];
+      if (broker) headers.authorization = `Bearer ${this.vaultToken}`;
       // A dedicated Agent is required here: `agent: false` bypasses `createConnection`
       // and would let Node resolve/connect to the model host on the remote machine.
       const agent = new Agent({ keepAlive: false });

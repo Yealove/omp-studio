@@ -210,7 +210,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const previewMode = usePreviewMode();
   const chatAvailable = !!mdi && executionTarget.id === null && (previewMode.preview || !!state.model.workspaces?.chatWorkspaceId);
   const pureChat = mdi?.document.ref.sessionKind === "chat" || mdi?.document.ref.workspaceId === CHAT_WORKSPACE_ID;
-  const modelClient = (executionTarget.localClient ?? client) as ClientStateSource;
+  // Root Host views in context mode own no Runtime session, so session-scoped
+  // native model auth must read the local conversation context. Remote targets
+  // still keep the local Host client for local model configuration.
+  const modelClient = (executionTarget.id === null ? client : executionTarget.localClient ?? client) as ClientStateSource;
   const modelConnection = useModelConnection(modelClient);
   // Voice settings follow the Runtime that transcribes: the local one, even while a remote conversation is open.
   const localVoice = executionTarget.id !== null && executionTarget.localClient !== undefined;
@@ -4200,7 +4203,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           ) : pageRoute === "evaluation" ? (
             <EvaluationPage intent={evaluationIntent} onOpenModels={() => go("model-config")} onOpenDiagnostics={() => go("diagnostics")} client={client} sessionId={snapshot?.sessionId} workspaceId={hubWorkspaceId} available={hubRuntimeConnected} capabilities={capabilities} />
           ) : pageRoute === "model-config" ? (
-            <ModelConfigPage capabilities={capabilities} key={mcNonce} client={modelClient} sessionId={modelConnection.sessionId} workspaceId={modelConnection.workspaceId} runtimeAvailable={modelConnection.runtimeStatus === "connected"} />
+            <ModelConfigPage key={mcNonce} client={modelClient} sessionId={modelConnection.sessionId} workspaceId={modelConnection.workspaceId}
+              runtimeAvailable={modelConnection.runtimeStatus === "connected"}
+              capabilities={modelClient === client ? capabilities : localVoiceCapabilities}
+              remoteSession={modelClient === client ? undefined : { client, sessionId: snapshot?.sessionId, available: hubRuntimeConnected, capabilities }} />
           ) : pageRoute === "statistics" ? (
             <StatisticsPage workspaceId={contextWorkspaceId} sessionId={snapshot?.sessionId} client={client}/>
           ) : pageRoute === "settings" ? (

@@ -146,6 +146,11 @@ export class ModelsFacade {
     }
   }
 
+  /** Authoritative model configuration read, shared with Host-owned features. */
+  async readConfig(): Promise<ModelConfigReadModel> {
+    return this.#queryModels();
+  }
+
   async #queryModels(attempt = 0): Promise<ModelConfigReadModel> {
     const service = this.#context.options.models;
     if (service === undefined) {

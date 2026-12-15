@@ -6,6 +6,7 @@ import type { ContextViewOperation } from "./context-view";
 import type { WorkbenchOperation } from "./workbench";
 import type { PredictionOperation } from "./prediction.js";
 import type { UpgradeOperation } from "./runtime-upgrade";
+import type { ModelTextGenerateOperation } from "./composer-preflight.js";
 import type { AgentOperation, JobOperation } from "./agents-jobs";
 import type { EvaluationOperation } from "./evaluation";
 import type { RichTextPart, SessionTranscriptRead } from "./conversation";
@@ -199,6 +200,7 @@ export type TransferOperation = {
 };
 
 export type StudioOperation =
+  | ModelTextGenerateOperation
   | SessionOwnerOperation
   | ContextViewOperation
   | RuntimeViewOperation

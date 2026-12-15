@@ -5,6 +5,7 @@ import { hostErrorMessage, waitReceipt } from "../hostError";
 
 export interface ModelServiceContext {
   client: StudioClient | null;
+  credentialsReadOnly?: boolean;
   sessionId?: string | undefined;
   available?: boolean | undefined;
   capabilities?: ClientBootstrap["capabilityManifest"] | undefined;
@@ -25,19 +26,20 @@ export function useModelAuth(context: ModelServiceContext, preview: boolean, vis
   const [loginStartedAt, setLoginStartedAt] = useState<number>();
   const [error, setError] = useState("");
   const generation = useRef(0);
+  const readGeneration = useRef(0);
   const pending = useRef<string | undefined>(undefined);
   const loginPending = useRef<string | undefined>(undefined);
   const supported = preview || modelServiceAvailable(context, "models.auth.providers.read");
-  const canLogin = preview || modelServiceAvailable(context, "models.auth.login");
-  const canEdit = preview || modelServiceAvailable(context, "models.auth.key.set");
-  const canUnpause = preview || modelServiceAvailable(context, "models.auth.unpause");
+  const canLogin = preview || !context.credentialsReadOnly && modelServiceAvailable(context, "models.auth.login");
+  const canEdit = preview || !context.credentialsReadOnly && modelServiceAvailable(context, "models.auth.key.set");
+  const canUnpause = preview || !context.credentialsReadOnly && modelServiceAvailable(context, "models.auth.unpause");
   const reload = useCallback(async () => {
     if (!visible || !supported || preview || !sessionId || !client) return;
-    const epoch = generation.current;
+    const epoch = ++readGeneration.current;
     try {
       const result = await client.query("models.auth.providers.read", { sessionId });
-      if (epoch === generation.current) { setProviders(result.providers); setError(""); }
-    } catch (cause) { if (epoch === generation.current) { setProviders(undefined); setError(hostErrorMessage(cause, "Native credential status unavailable")); } }
+      if (epoch === readGeneration.current) { setProviders(result.providers); setError(""); }
+    } catch (cause) { if (epoch === readGeneration.current) { setProviders(undefined); setError(hostErrorMessage(cause, "Native credential status unavailable")); } }
   }, [client, sessionId, visible, supported, preview]);
   useEffect(() => {
     generation.current++;
@@ -50,6 +52,7 @@ export function useModelAuth(context: ModelServiceContext, preview: boolean, vis
     if (visible) void reload();
     return () => {
       generation.current++;
+      readGeneration.current++;
       const providerId = loginPending.current;
       pending.current = undefined;
       loginPending.current = undefined;

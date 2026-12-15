@@ -5,6 +5,28 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-15
+
+### Added
+
+- 新增可选的「发送前检查」：在「设置 → 互动」中选择单独的预检模型；发送前由 Host 检查本轮消息是否缺少清晰目标，需要补充时先弹出确认卡片，由你选择按原文发送、采用补充发送或取消，不会自动改写或发送。勾选和选择在预览、真实模式与中英文界面中均可用。
+- Added optional pre-send check under Settings → Interaction: a separately selected model reviews whether the next message names its target; when context is missing, a confirmation card lets you send the original, use the suggested supplement, or cancel. Nothing is rewritten or sent automatically.
+- 新增 Runtime 通用能力 `model.text.generate`，只执行单次文本生成，不接触对话记录、工具或会话队列；Host 将预检配置保存在本机 `studio-composer-preflight.json`。
+
+### Fixed
+
+- 修复容器 / SSH / WSL 环境中 OAuth 供应商显示离线或「当前会话的授权状态未知」，以及编辑供应商时报 `Runtime command failed` 的问题：授权状态和模型目录从当前远端会话读取，OAuth 登录和凭据管理仍留在本机；容器凭据代理使用独立的 Host 令牌并在重连时轮换本机令牌。
+- 修复 `openai-codex` 供应商预设和模型探测地址：默认使用 `https://chatgpt.com/backend-api` 与 `/codex/models`（自定义网关保留 `/models` 回退），避免 Codex 模型请求返回 404。
+- 修复开发预览连接容器时仍沿用已验证发布包中旧 Host 的问题，并隔离本机 Runtime 开发公钥与远端发布包验签公钥。
+- Fixed OAuth providers in container / SSH / WSL targets showing offline or unknown authorization, and `Runtime command failed` when editing a provider; authorization and the model roster now follow the current remote session while login and credential management stay local. The container credential proxy authenticates with a Host-scoped token and rotates the local vault token on reconnect.
+- Fixed the `openai-codex` provider preset and model discovery URL: official discovery uses `/codex/models` at the ChatGPT Codex backend, with a `/models` fallback only for custom gateways, preventing 404 responses.
+- Fixed packaged OAuth providers failing when a container reconnects after the local credential relay token changes, and separated local development Runtime keys from remote release-bundle verification.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.18`（patchset `studio.18`），新增 `model.text.generate` 能力与文本生成服务；上游固定 `a5f826f` 不变。
+- Bundled Runtime is now `19.5.0-studio.18` (patchset `studio.18`) with the generic `model.text.generate` capability and text-generation service; upstream remains pinned at `a5f826f`.
+
 ## [0.3.3] - 2026-12-14
 
 ### Added

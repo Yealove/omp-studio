@@ -12,6 +12,12 @@ import type { ContextViewOperation, ContextViewResultMap, ComputerWorkspaceQuery
 import type { ModelAdaptationInput, ModelAdaptationResult, ModelCatalogRefreshResult } from "./model-adaptation.js";
 import type { SecretsOperation, WorkbenchOperation, WorkbenchResultMap, WorkbenchQueryKind } from "@omp-studio/studio-protocol";
 import type { PredictionQuery, PredictionResult } from "@omp-studio/studio-protocol";
+import type {
+  ComposerPreflightCheckInput,
+  ComposerPreflightResult,
+  ComposerPreflightSetInput,
+  ComposerPreflightSettings,
+} from "@omp-studio/studio-protocol";
 import type { UpgradeOperation, UpgradeResultMap } from "@omp-studio/studio-protocol";
 import type { EvaluationOperation } from "@omp-studio/studio-protocol";
 import type { SkillSelector } from "./skills.js";
@@ -131,6 +137,7 @@ type WorkbenchQueryMap = { [K in WorkbenchQueryKind]: Omit<Extract<WorkbenchOper
 type ForgeRepositoryTarget<T = object> = T & ForgeTarget & { readonly repositoryPath?: string };
 export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, RuntimeViewQueryMap, ContextViewQueryMap, ComputerWorkspaceQueryMap, GitLabQueryInputMap {
   "composer.preferences.get": EmptyInput;
+  "composer.preflight.get": EmptyInput;
   "canvas.projects.list": EmptyInput;
   "canvas.project.read": { projectId: string };
   "canvas.project.runs": { projectId: string };
@@ -239,6 +246,7 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
 
 export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryKind>, Pick<import("@omp-studio/studio-protocol").SecretsResultMap, SecretsQueryKind>, Omit<RuntimeViewResultMap, "runtime.views.workbenchRead">, WorkbenchViewResults, ContextViewResultMap, Pick<ComputerWorkspaceResultMap, ComputerWorkspaceQuery["kind"]>, GitLabQueryResultMap {
   "composer.preferences.get": import("@omp-studio/studio-protocol").InputPreferences;
+  "composer.preflight.get": ComposerPreflightSettings;
   "canvas.projects.list": { projects: CanvasProject[] };
   "canvas.project.read": { project: CanvasProject; document: CanvasDocument };
   "canvas.project.runs": { runs: CanvasRunBinding[] };
@@ -723,6 +731,10 @@ interface CoreCommandInputMap {
   "permissions.mode.set": {
     readonly mode: ApprovalMode;
   };
+  /** Persist the Host-owned send-time preflight switch and model. */
+  "composer.preflight.set": ComposerPreflightSetInput;
+  /** Ask the configured preflight model whether the draft is clear. */
+  "composer.preflight.check": ComposerPreflightCheckInput;
   /** Create or update a custom provider in models.yml. */
   "models.provider.upsert": ModelProviderUpsertInput;
   /** Remove a custom provider from models.yml. */
@@ -905,6 +917,8 @@ interface CoreCommandResultMap {
     readonly appliedSessions: number;
     readonly failedSessions: number;
   };
+  "composer.preflight.set": ComposerPreflightSettings;
+  "composer.preflight.check": ComposerPreflightResult;
   "models.provider.upsert": ConfigWriteResult;
   "models.provider.delete": ConfigWriteResult;
   "models.provider.setEnabled": ConfigWriteResult;

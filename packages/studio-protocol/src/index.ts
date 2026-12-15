@@ -32,6 +32,7 @@ export * from "./contracts/runtime.js";
 export * from "./contracts/runtime-settings.js";
 export * from "./contracts/input-preferences.js";
 export * from "./contracts/composer-mentions.js";
+export * from "./contracts/composer-preflight.js";
 export * from "./contracts/state.js";
 export * from "./contracts/telemetry.js";
 export * from "./canonical-json.js";

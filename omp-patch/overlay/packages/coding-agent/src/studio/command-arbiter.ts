@@ -19,6 +19,7 @@ const CONCURRENT_WITH_LEASE_OPERATION_KINDS = new Set<string>([
 	...UPGRADE_OPERATION_KINDS,
 	...MODEL_SERVICES_COMMAND_KINDS,
 	"runtime.shutdown",
+	"model.text.generate",
 	"btw.ask",
 	"btw.abort",
 	"core.abort",

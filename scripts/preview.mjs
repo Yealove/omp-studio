@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, realpath, rm, rename } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rename } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 import { bundlePreload } from "./preload-bundle.mjs";
 import { ensureWorktreeDependencies, ensureWorktreeSubmodule, isLinkedWorktree } from "./setup-worktree.mjs";
@@ -74,6 +76,8 @@ const staleRuntimeDir = join(electronDist, "runtime");
 const previewElectronCopies = production
   ? join(root, "outputs", "production-preview", "electrons")
   : join(root, "outputs", "preview-electrons");
+/** Dev preview leaves a full Electron copy per run; keep only the newest few. */
+const previewElectronCopyLimit = 3;
 const appIcon = join(root, "apps", "desktop", "resources", "icon.ico");
 const rceditExe = join(root, "node_modules", "electron-winstaller", "vendor", "rcedit.exe");
 
@@ -137,6 +141,76 @@ async function cleanup() {
   if (stopping) return;
   stopping = true;
   await Promise.all(children.map((child) => stopChild(child)));
+}
+
+async function releaseStaleSharedHost() {
+  const desktopDist = join(root, "apps", "desktop", "dist");
+  const hostEntry = join(desktopDist, "web-host", "host.mjs");
+  if (!existsSync(hostEntry)) return;
+  const [{ desktopPaths }, { connectLocalChannel }] = await Promise.all([
+    import(pathToFileURL(join(desktopDist, "src", "platform", "desktop-paths.js")).href),
+    import(pathToFileURL(join(desktopDist, "src", "web", "local-channel.js")).href),
+  ]);
+  let peer;
+  try {
+    peer = await connectLocalChannel(desktopPaths().stateRoot);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ECONNREFUSED") return;
+    throw error;
+  }
+  let offClose;
+  try {
+    const expected = createHash("sha256").update(await readFile(hostEntry)).digest("hex");
+    const identity = await peer.request("host.call", { action: "identity" });
+    if (identity?.bundleVersion === expected) return;
+    console.log("[preview] Stopping shared Host from an older build...");
+    const closed = new Promise((resolve) => {
+      if (peer.input.closed) resolve();
+      else offClose = peer.onClose(() => resolve());
+    });
+    try {
+      await peer.request("host.call", { action: "shutdown", input: { force: false } });
+    } catch (error) {
+      throw new Error(
+        `Shared Host from an older build could not be stopped: ${error instanceof Error ? error.message : String(error)}. ` +
+        "Finish its tasks and terminals, or run `omp-studio-web stop`.",
+      );
+    }
+    await Promise.race([
+      closed,
+      new Promise((resolve) => { setTimeout(resolve, 5_000).unref?.(); }),
+    ]);
+  } finally {
+    offClose?.();
+    peer.close();
+  }
+}
+
+async function prunePreviewElectronCopies(container, keep, current) {
+  let entries;
+  try {
+    entries = await readdir(container, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const copies = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^electron-[A-Za-z0-9]+$/u.test(entry.name)) continue;
+    const target = join(container, entry.name);
+    try {
+      const info = await lstat(target);
+      if (!info.isDirectory() || info.isSymbolicLink()) continue;
+      copies.push({ target, mtimeMs: info.mtimeMs, current: target === current });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  copies.sort((a, b) => Number(b.current) - Number(a.current) || b.mtimeMs - a.mtimeMs);
+  for (const stale of copies.slice(keep)) {
+    // A previous preview may still hold its executable; next run retries.
+    await rm(stale.target, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function removeDirectoryWithin(base, target) {
@@ -399,6 +473,8 @@ async function main() {
     console.log("[preview] Building workspace...");
     await run(process.execPath, [npmCli, "run", "build"]);
 
+    if (!production) await releaseStaleSharedHost();
+
     console.log("[preview] Bundling sandboxed preload...");
     bundlePreload();
 
@@ -426,6 +502,10 @@ async function main() {
         throw error;
       }
     }
+  }
+
+  if (!production) {
+    await prunePreviewElectronCopies(previewElectronCopies, previewElectronCopyLimit, dirname(electronExecutable));
   }
 
   /**
