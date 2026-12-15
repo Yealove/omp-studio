@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 内置 Runtime 升级为 `19.5.0-studio.18`（patchset `studio.18`），新增 `model.text.generate` 能力与文本生成服务；上游固定 `a5f826f` 不变。
-- Bundled Runtime is now `19.5.0-studio.18` (patchset `studio.18`) with the generic `model.text.generate` capability and text-generation service; upstream remains pinned at `a5f826f`.
+- 内置 Runtime 升级为 `19.5.0-studio.19`（patchset `studio.19`），新增 `model.text.generate` 能力与文本生成服务；上游固定 `a5f826f` 不变。
+- Bundled Runtime is now `19.5.0-studio.19` (patchset `studio.19`) with the generic `model.text.generate` capability and text-generation service; upstream remains pinned at `a5f826f`.
 
 ## [0.3.3] - 2026-12-14
 
