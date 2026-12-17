@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FILE_VIEWER_CHANNELS as channels, type FileResourceTarget } from "./file-viewer-shared.js";
 import type { FileResources } from "./file-resources.js";
+import type { HtmlPreviewResources } from "./html-preview.js";
 import type { OfficeComponent } from "./office-component.js";
 import { desktopText } from "./desktop-language-shared.js";
 
@@ -8,7 +9,7 @@ type DocumentExit = "destroyed" | "did-navigate" | "render-process-gone";
 interface Sender { id: number; getURL(): string; send(channel: string, ...args: unknown[]): void; isDestroyed(): boolean; once(event: DocumentExit, listener: () => void): unknown; off(event: DocumentExit, listener: () => void): unknown }
 export function registerFileViewerIpc(options: {
   ipc: { handle(channel: string, listener: (event: { sender: Sender }, ...args: any[]) => unknown): void; removeHandler(channel: string): void };
-  trusted(sender: Sender): boolean; resources: FileResources; office: OfficeComponent;
+  trusted(sender: Sender): boolean; resources: FileResources; htmlPreview: HtmlPreviewResources; office: OfficeComponent;
   pickExport(name: string): Promise<string | undefined>; show(sender?: Sender): void;
   closeTimeoutMs?: number;
 }) {
@@ -26,7 +27,7 @@ export function registerFileViewerIpc(options: {
           sender,
           teardown() {
             if (senders.get(sender.id) !== document) return;
-            senders.delete(sender.id); dirty.delete(sender.id); options.resources.releaseOwner(sender.id);
+            senders.delete(sender.id); dirty.delete(sender.id); options.resources.releaseOwner(sender.id); options.htmlPreview.releaseOwner(sender.id);
             for (const event of ["destroyed", "did-navigate", "render-process-gone"] as const) sender.off(event, document.teardown);
             for (const [id, request] of closeRequests) if (request.owner === sender.id) { clearTimeout(request.timer); closeRequests.delete(id); request.resolve(false); }
           },
@@ -45,6 +46,8 @@ export function registerFileViewerIpc(options: {
   };
   register(channels.open, openResource);
   register(channels.release, (sender, id: string) => options.resources.release(id, sender.id));
+  register(channels.htmlOpen, (sender, input: Parameters<HtmlPreviewResources["open"]>[0]) => options.htmlPreview.open(input, sender.id));
+  register(channels.htmlRelease, (sender, id: string) => options.htmlPreview.release(id, sender.id));
   register(channels.export, async (sender, input: FileResourceTarget) => {
     const resource = await openResource(sender, input);
     try { const path = await options.pickExport(resource.file.name); if (!path) return false; await options.resources.copy(resource.id, path); return true; }
@@ -80,6 +83,6 @@ export function registerFileViewerIpc(options: {
       })));
       return outcomes.every(Boolean);
     },
-    dispose() { off(); for (const channel of registered) options.ipc.removeHandler(channel); for (const document of [...senders.values()]) document.teardown(); options.resources.dispose(); options.office.dispose(); },
+    dispose() { off(); for (const channel of registered) options.ipc.removeHandler(channel); for (const document of [...senders.values()]) document.teardown(); options.resources.dispose(); options.htmlPreview.dispose(); options.office.dispose(); },
   };
 }

@@ -1,6 +1,7 @@
 import type { BrowserWebClientTransport } from "@omp-studio/transport-web/browser";
 import type { ClientEvent } from "@omp-studio/client-contract";
 import type { RemoteApi } from "../../../desktop/src/remote/shared";
+import type { HtmlPreviewHandle, HtmlPreviewOpenInput } from "../../../desktop/src/file-viewer-shared";
 import type { WebDevice, WebStatus } from "../../../desktop/src/web/shared";
 import type { ControlState } from "../../../desktop/src/web/control";
 import type { SharedTerminal } from "../../../desktop/src/web/terminals";
@@ -129,6 +130,8 @@ export async function installBrowserServices(
     };
   };
   globalThis.ompStudioWebAccess = {
+    openHtmlPreview: (input: HtmlPreviewOpenInput) => request<HtmlPreviewHandle>("html-preview", input),
+    releaseHtmlPreview: (id: string) => request<void>("html-preview-release", { id }),
     status: async () => {
       const control = await request<ControlState & { password?: boolean }>(
         "control",

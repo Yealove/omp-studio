@@ -425,6 +425,7 @@ export function getPreviewFileTree(zh = isZh()): PreviewFileNode[] {
     ] },
     { type: "file", name: ".gitignore" },
     { type: "file", name: "AGENTS.md" },
+    { type: "file", name: "demo.html", status: "added" },
     { type: "file", name: "package.json", status: "modified", turn: true },
     { type: "file", name: "config.yml", status: "untracked" },
   ];

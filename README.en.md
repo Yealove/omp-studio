@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.4** adds an optional pre-send check and fixes OAuth provider authorization and model discovery in container / SSH / WSL targets, the Codex provider endpoint and model-discovery path, and credential-proxy token rotation after reconnecting. Bundled Runtime is now `19.5.0-studio.19`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.4)
+> **0.3.5** adds manual AI draft polish in the Composer and interactive HTML preview in file windows: polish shows the original beside the suggestion and changes only the draft after you confirm; HTML supports source / split / preview, zoom and viewport switching, renders scripts statically first and runs them on demand in an isolated sandbox. Bundled Runtime is now `19.5.0-studio.20`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.5)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
@@ -65,7 +65,8 @@ This project is a modified fork of [the-snowpear/omp-studio](https://github.com/
 |---|---|
 | Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16` (commit `17ea586`) |
 | Runtime upstream | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0` (commit `a5f826f`) |
-| Shipped Runtime | `19.5.0-studio.19`: Studio overlay + seam patches, built and signed in this repository |
+| Shipped Runtime | `19.5.0-studio.20`: Studio overlay + seam patches, built and signed in this repository |
+
 
 How sync works: upstream changes that merge cleanly are taken through ordinary merges. Studio-owned files live only in `omp-patch/overlay/`, and edits to existing upstream files live only in `omp-patch/patches/*.patch`, maintained with `omp:overlay:apply` and `omp:patches:regen`; `studio-*` tests travel with the overlay.
 

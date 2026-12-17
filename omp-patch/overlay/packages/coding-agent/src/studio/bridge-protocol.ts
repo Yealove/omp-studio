@@ -1,5 +1,5 @@
 import type { EvaluationOperation } from "./evaluation-protocol";
-import type { ModelTextGenerateOperation } from "./generated/contracts/composer-preflight";
+import type { ModelTextGenerateOperation } from "./generated/contracts/composer-polish";
 import type {
 	SessionForkMode,
 	SessionRewindExecuteInput,

@@ -67,7 +67,7 @@ import { ModelsFacade } from "./facade/models.js";
 import { WorkspaceFacade } from "./facade/workspace.js";
 import { RuntimeFacade } from "./facade/runtime.js";
 import { EvaluationsFacade } from "./facade/evaluations.js";
-import { PreflightFacade } from "./facade/preflight.js";
+import { PolishFacade } from "./facade/polish.js";
 import {
   CommandRegistry,
   clientError,
@@ -225,7 +225,7 @@ export class StudioHostClientFacade implements ClientTransport {
   readonly #runtime: RuntimeFacade;
   readonly #history: HistoryFacade;
   readonly #models: ModelsFacade;
-  readonly #preflight: PreflightFacade;
+  readonly #polish: PolishFacade;
   readonly #workspace: WorkspaceFacade;
   readonly #evaluations: EvaluationsFacade;
 
@@ -258,7 +258,7 @@ export class StudioHostClientFacade implements ClientTransport {
     this.#runtime = new RuntimeFacade(context);
     this.#history = new HistoryFacade(context);
     this.#models = new ModelsFacade(context);
-    this.#preflight = new PreflightFacade(context, () => this.#models.readConfig());
+    this.#polish = new PolishFacade(context, () => this.#models.readConfig());
     this.#workspace = new WorkspaceFacade(context);
     this.#evaluations = new EvaluationsFacade(context);
     this.#runtime.start();
@@ -334,7 +334,7 @@ export class StudioHostClientFacade implements ClientTransport {
   }
 
   async #dispatchQuery(request: ClientQueryRequest): Promise<ClientQueryResponse> {
-    const domain = [this.#history, this.#models, this.#preflight, this.#workspace, this.#evaluations].find(handler => handler.handlesQuery(request.queryName));
+    const domain = [this.#history, this.#models, this.#polish, this.#workspace, this.#evaluations].find(handler => handler.handlesQuery(request.queryName));
     return (domain ?? this.#runtime).query(request) as Promise<ClientQueryResponse>;
   }
 
@@ -366,7 +366,7 @@ export class StudioHostClientFacade implements ClientTransport {
     if (this.#options.timeTravel?.isRestoring() && request.commandName !== "timeTravel.settings.set" && request.commandName !== "timeTravel.cleanup" && request.commandName !== "core.abort") {
       throw unavailableError("Time Travel restore is in progress; wait for it to finish");
     }
-    const domain = [this.#history, this.#models, this.#preflight, this.#workspace, this.#evaluations].find(handler => handler.handlesCommand(request.commandName));
+    const domain = [this.#history, this.#models, this.#polish, this.#workspace, this.#evaluations].find(handler => handler.handlesCommand(request.commandName));
     return (domain ?? this.#runtime).command(request) as Promise<ClientCommandAccepted>;
   }
 

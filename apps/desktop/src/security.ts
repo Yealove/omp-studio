@@ -41,7 +41,7 @@ export const RENDERER_CSP =
   // because naming any source in `frame-src` replaces the `default-src`
   // fallback. Packaged graphics use their own read-only origin so the opaque
   // iframe can import modules without allowing file: access or same-origin.
-  "frame-src 'self' omp-graphics://viewer http://127.0.0.1:3847; " +
+  "frame-src 'self' omp-graphics://viewer omp-html: http://127.0.0.1:3847; " +
   "frame-ancestors 'none'";
 
 /** Development-only policy required by Vite's React Refresh preamble. */
@@ -185,6 +185,12 @@ export function installNavigationGuards(
   allowedOrigin: string,
   openExternal?: (url: string) => void,
 ): void {
+  contents.on("will-frame-navigate", details => {
+    const candidate = details && typeof details === "object" && "url" in details ? details.url : undefined;
+    const url = typeof candidate === "string" ? candidate : "";
+    if (url === "about:blank" || url.startsWith("omp-html:") || url.startsWith("omp-graphics://viewer") || url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("http://127.0.0.1:3847/") || isTrustedRendererUrl(url, allowedOrigin)) return;
+    (details as { preventDefault(): void }).preventDefault();
+  });
   contents.on("will-navigate", (event, url) => {
     const target = String(url);
     if (isTrustedRendererUrl(target, allowedOrigin)) return;

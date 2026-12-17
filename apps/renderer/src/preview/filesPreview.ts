@@ -7,11 +7,25 @@ import workbookUrl from "./fileAssets/usage.xlsx?url";
 import legacyWorkbookUrl from "./fileAssets/usage.xls?url";
 
 const CSV = "Model,Requests,Tokens\nClaude,128,52400\nGPT,96,41800\nGemini,64,28700\n";
+const buildHtml = (zh: boolean) => `<!doctype html>
+<html lang="${zh ? "zh-CN" : "en"}">
+<head>
+  <meta charset="utf-8">
+  <title>${zh ? "交互式页面演示" : "Interactive page demo"}</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f6f8fc; color: #172033; }
+  </style>
+</head>
+<body>
+  <h1>${zh ? "交互式页面演示" : "Interactive page demo"}</h1>
+</body>
+</html>
+`;
 const buildReadme = (zh: boolean) => zh
   ? "# OMP Studio\n\n直接在工作台阅读和编辑项目文件。\n\n## 文件窗口\n\n- 文件树单击打开\n- 拖动标题栏停靠\n- Ctrl / Cmd + S 保存文本\n\n[查看数据](./usage.csv)\n\n```ts\nconst workspace = 'OMP Studio';\nconsole.log(workspace);\n```\n"
   : "# OMP Studio\n\nRead and edit project files right inside the workbench.\n\n## File windows\n\n- Click a file in the tree to open\n- Drag the title bar to dock\n- Ctrl / Cmd + S to save text\n\n[View data](./usage.csv)\n\n```ts\nconst workspace = 'OMP Studio';\nconsole.log(workspace);\n```\n";
 const PREVIEW_PATHS = new Map<string, WorkspacePathKind>([
-  ["README.md", "file"], ["usage.csv", "file"], ["docs/usage.csv", "file"],
+  ["README.md", "file"], ["usage.csv", "file"], ["docs/usage.csv", "file"], ["demo.html", "file"],
 ]);
 function addPreviewPaths(nodes: readonly PreviewFileNode[], prefix = "") {
   for (const node of nodes) {
@@ -32,10 +46,12 @@ export function previewPathKind(path: string): WorkspacePathKind {
 }
 export function previewFile(path: string, workspaceId: string, zh = isZh()): WorkspaceFileInfo {
   path = path.replaceAll("\\", "/").split("/").reduce<string[]>((parts, part) => { if (part === "..") parts.pop(); else if (part && part !== ".") parts.push(part); return parts; }, []).join("/");
-  return { workspaceId: workspaceId as WorkspaceFileInfo["workspaceId"], path, id: `preview:${path}`, name: path.split(/[\\/]/).pop() ?? path, size: buildReadme(zh).length, version: "demo-1", mime: "text/plain", writable: true };
+  const html = /\.html?$/i.test(path);
+  const text = html ? buildHtml(zh) : buildReadme(zh);
+  return { workspaceId: workspaceId as WorkspaceFileInfo["workspaceId"], path, id: `preview:${path}`, name: path.split(/[\\/]/).pop() ?? path, size: text.length, version: "demo-1", mime: html ? "text/html" : "text/plain", writable: true };
 }
 export function previewFileText(file: WorkspaceFileInfo, zh = isZh()): WorkspaceFileText {
-  const text = /\.[ct]sv$/i.test(file.name) ? CSV : /\.md$/i.test(file.name) ? buildReadme(zh) : /\.json$/i.test(file.name) ? '{\n  "name": "omp-studio",\n  "private": true\n}\n' : "// OMP Studio\nexport function hello(name: string) {\n  return `Hello, ${name}`;\n}\n";
+  const text = /\.[ct]sv$/i.test(file.name) ? CSV : /\.html?$/i.test(file.name) ? buildHtml(zh) : /\.md$/i.test(file.name) ? buildReadme(zh) : /\.json$/i.test(file.name) ? '{\n  "name": "omp-studio",\n  "private": true\n}\n' : "// OMP Studio\nexport function hello(name: string) {\n  return `Hello, ${name}`;\n}\n";
   return { file, text, encoding: "utf8", bom: false, lineEnding: "lf" };
 }
 /** Demo working-tree patches so the Git gutter and Diff view have something to show; other files read as clean. */

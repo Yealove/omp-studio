@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { ClientTransport, WorkspaceFileInfo, WorkspaceId } from "@omp-studio/client-contract";
 import { FileResources } from "../src/file-resources.js";
+import { HtmlPreviewResources } from "../src/html-preview.js";
 import { registerFileViewerIpc } from "../src/file-viewer-ipc.js";
 import { FILE_VIEWER_CHANNELS as channels } from "../src/file-viewer-shared.js";
 import type { OfficeComponent } from "../src/office-component.js";
@@ -17,10 +18,12 @@ class Sender extends EventEmitter {
 const file: WorkspaceFileInfo = { workspaceId: "workspace" as WorkspaceId, id: "file", path: "report.pdf", name: "report.pdf", mime: "application/pdf", size: 10, version: "v1", writable: true };
 function setup(read: () => Promise<WorkspaceFileInfo> = async () => file) {
   const handlers = new Map<string, (event: { sender: Sender }, ...args: any[]) => unknown>(), sender = new Sender();
-  const resources = new FileResources(() => ({ query: async (request: { queryName: string }) => ({ ok: true, queryName: request.queryName, result: await read() }) }) as Pick<ClientTransport, "query">);
+  const transport = { query: async (request: { queryName: string }) => ({ ok: true, queryName: request.queryName, result: await read() }) } as unknown as Pick<ClientTransport, "query">;
+  const resources = new FileResources(() => transport);
+  const htmlPreview = new HtmlPreviewResources(() => transport, () => "omp-html://test/report.html");
   const controller = registerFileViewerIpc({
     ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, removeHandler: channel => { handlers.delete(channel); } },
-    trusted: () => true, resources,
+    trusted: () => true, resources, htmlPreview,
     office: { subscribe: () => () => {}, dispose() {} } as unknown as OfficeComponent,
     pickExport: async () => undefined, show() {},
   });

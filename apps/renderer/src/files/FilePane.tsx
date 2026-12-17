@@ -26,6 +26,8 @@ import { ImageHeaderTools, ImagePane, useImageView } from "./ImagePane";
 import type { EditorCommands, EditorController, EditorCursor } from "./FileTextEditor";
 import { OfficePane } from "./OfficePane";
 import { MARKDOWN_SPLIT_MIN_WIDTH, markdownModes, revealMarkdownFragment, useMarkdownScroll } from "./markdownView";
+import { HtmlPreview } from "./HtmlPreview";
+import { useHtmlPreview } from "./useHtmlPreview";
 
 const TextEditor = lazy(() => import("./FileTextEditor"));
 const PdfPane = lazy(() => import("./PdfPane"));
@@ -39,7 +41,7 @@ export default function FilePane({ id, descriptor, session, visible, onSettings,
   const surfaceVisible = useSyncExternalStore(useCallback(notify => { surface.addEventListener("visibilitychange", notify); return () => surface.removeEventListener("visibilitychange", notify); }, [surface]), useCallback(() => surface.visibilityState !== "hidden", [surface]));
   const active = visible && surfaceVisible, needsResource = !editable || (kind === "spreadsheet" && !state.loaded && Boolean(state.error));
   const [resource, setResource] = useState<FileResource | null>(null), [error, setError] = useState(""), [reload, setReload] = useState(0);
-  const [mode, setMode] = useState<FileViewMode>(descriptor.mode ?? (kind === "markdown" || kind === "spreadsheet" ? "preview" : "source"));
+  const [mode, setMode] = useState<FileViewMode>(descriptor.mode ?? (kind === "markdown" || kind === "spreadsheet" || kind === "html" && !descriptor.line ? "preview" : "source"));
   const { prefs, setFont, toggleWrap } = useEditorDisplayPrefs(preview);
   const [cursor, setCursor] = useState<EditorCursor | null>(null), [info, setInfo] = useState("");
   const [imageView, setImageView] = useImageView(`${descriptor.path}\u0000${state.file.version}`);
@@ -92,19 +94,32 @@ export default function FilePane({ id, descriptor, session, visible, onSettings,
   const source = resource?.url;
   const gitMarks = useMemo(() => patch ? parsePatchMarks(patch) : EMPTY_MARKS, [patch]);
   const git = gitMarks.additions || gitMarks.deletions ? { additions: gitMarks.additions, deletions: gitMarks.deletions } : null;
-  const narrow = width < NARROW_WIDTH, canSplit = kind === "markdown" && width >= MARKDOWN_SPLIT_MIN_WIDTH;
-  const fallback: FileViewMode = kind === "markdown" || kind === "spreadsheet" ? "preview" : "source";
+  const narrow = width < NARROW_WIDTH, canSplit = (kind === "markdown" || kind === "html") && width >= MARKDOWN_SPLIT_MIN_WIDTH;
+  const fallback: FileViewMode = kind === "markdown" || kind === "spreadsheet" || kind === "html" ? "preview" : "source";
   const view: FileViewMode = !editable ? "preview" : mode === "diff" ? (git ? "diff" : fallback) : mode === "split" ? (canSplit ? "split" : "preview") : kind === "text" ? "source" : mode;
   const showsEditor = editable && state.loaded && (view === "source" || view === "split");
+  const htmlActive = kind === "html" && active && state.loaded && (view === "preview" || view === "split");
+  const htmlPreview = useHtmlPreview({
+    preview: preview && kind === "html",
+    active: htmlActive,
+    zh,
+    text: state.text,
+    path: state.file.path || descriptor.path,
+    targetId: descriptor.targetId,
+    workspaceId: descriptor.workspaceId,
+    ...(descriptor.source ? { source: descriptor.source } : {}),
+  });
+  const htmlViewing = kind === "html" && (view === "preview" || view === "split") && state.loaded;
   const changeMode = (next: FileViewMode) => { setMode(next); onViewState({ mode: next }); };
-  useEffect(() => { if (kind === "markdown" && descriptor.fragment) setMode("preview"); }, [kind, descriptor.fragment, descriptor.jump]);
+  useEffect(() => { if ((kind === "markdown" || kind === "html") && descriptor.fragment) setMode("preview"); }, [kind, descriptor.fragment, descriptor.jump]);
+  useEffect(() => { if (kind === "html" && descriptor.line) setMode("source"); }, [kind, descriptor.line, descriptor.jump]);
   useEffect(() => {
     const navigation = `${descriptor.fragment}:${descriptor.jump ?? ""}`;
     if (!descriptor.fragment || !active || !state.loaded || view !== "preview" && view !== "split" || fragmentNavigation.current === navigation || !markdownRef.current) return;
     if (revealMarkdownFragment(markdownRef.current, descriptor.fragment)) fragmentNavigation.current = navigation;
   }, [descriptor.fragment, descriptor.jump, state.loaded, view, active, markdownRef]);
   const modes: FileModeOption[] | null = !editable ? null : [
-    ...(kind === "markdown" ? markdownModes(zh, canSplit)
+    ...(kind === "markdown" || kind === "html" ? markdownModes(zh, canSplit)
       : kind === "spreadsheet" ? [{ id: "preview", label: zh ? "表格" : "Table", icon: "table" }, { id: "source", label: zh ? "源码" : "Source", icon: "code" }] as FileModeOption[]
       : [{ id: "source", label: zh ? "编辑" : "Edit", icon: "code" }] as FileModeOption[]),
     ...(git ? [{ id: "diff", label: "Diff", icon: "diff" }] as FileModeOption[] : []),
@@ -146,11 +161,31 @@ export default function FilePane({ id, descriptor, session, visible, onSettings,
     ...(actions ? { onAddSelection: (selection: { from: number; to: number }) => addContext([selection.from, selection.to]) } : {}),
   };
 
+  const htmlExtras: FileMenuEntry[] = kind === "html" && htmlViewing ? [
+    { kind: "item", id: "html-run", label: zh ? "重新运行当前页面" : "Run current page", icon: "play", run: htmlPreview.run },
+    { kind: "item", id: "html-auto", label: htmlPreview.autoRefresh ? (zh ? "关闭自动刷新" : "Disable auto refresh") : (zh ? "开启自动刷新" : "Enable auto refresh"), icon: "refresh", run: () => htmlPreview.setAutoRefresh(!htmlPreview.autoRefresh) },
+    { kind: "sep", id: "html-zoom-sep" },
+    { kind: "item", id: "html-zoom-out", label: zh ? `缩小预览（${htmlPreview.zoom}%）` : `Zoom out (${htmlPreview.zoom}%)`, run: htmlPreview.zoomOut },
+    { kind: "item", id: "html-zoom-in", label: zh ? `放大预览（${htmlPreview.zoom}%）` : `Zoom in (${htmlPreview.zoom}%)`, run: htmlPreview.zoomIn },
+    { kind: "item", id: "html-zoom-reset", label: zh ? "重置预览缩放" : "Reset preview zoom", disabled: htmlPreview.zoom === 100, run: htmlPreview.resetZoom },
+    { kind: "sep", id: "html-viewport-sep" },
+    { kind: "item", id: "html-vp-responsive", label: `${htmlPreview.viewport === "responsive" ? "✓ " : ""}${zh ? "自适应视口" : "Responsive viewport"}`, run: () => htmlPreview.setViewport("responsive") },
+    { kind: "item", id: "html-vp-phone", label: `${htmlPreview.viewport === "phone" ? "✓ " : ""}${zh ? "手机视口" : "Phone viewport"}`, run: () => htmlPreview.setViewport("phone") },
+    { kind: "item", id: "html-vp-tablet", label: `${htmlPreview.viewport === "tablet" ? "✓ " : ""}${zh ? "平板视口" : "Tablet viewport"}`, run: () => htmlPreview.setViewport("tablet") },
+    ...(!preview && htmlPreview.hasScripts && htmlPreview.workspaceTrusted ? [
+      { kind: "sep", id: "html-script-sep" },
+      { kind: "item", id: "html-untrust", label: zh ? "撤销此工作区的脚本信任" : "Revoke script trust for this workspace", run: htmlPreview.untrustWorkspace },
+    ] as FileMenuEntry[] : []),
+    ...(narrow ? [] : [{ kind: "sep", id: "html-disk-sep" }, { kind: "item", id: "refresh-html-disk", label: zh ? "从磁盘重新加载" : "Reload from disk", icon: "refresh", run: refresh }] as FileMenuEntry[]),
+  ] : [];
   const tools: FileTool[] = narrow ? [] : [
     ...(showsEditor ? [{ id: "search", icon: "search", tip: zh ? `查找 / 替换（${MOD_KEY} F）` : `Find / Replace (${MOD_KEY} F)`, run: () => controller.current?.search() }, { id: "wrap", icon: "wrap", tip: zh ? "自动换行（Alt Z）" : "Word wrap (Alt Z)", active: prefs.wrap, run: toggleWrap }] as FileTool[] : []),
-    { id: "refresh", icon: "refresh", tip: zh ? "从磁盘刷新" : "Reload from disk", run: refresh },
+    ...(htmlViewing
+      ? [{ id: "run-html", icon: "play", tip: zh ? "重新运行当前 HTML" : "Run current HTML", run: htmlPreview.run }] as FileTool[]
+      : [{ id: "refresh", icon: "refresh", tip: zh ? "从磁盘刷新" : "Reload from disk", run: refresh }] as FileTool[]),
   ];
   const menu: FileMenuEntry[] = [
+    ...htmlExtras,
     ...(narrow ? [
       ...(showsEditor ? [{ kind: "item", id: "search", label: zh ? "查找 / 替换" : "Find / Replace", icon: "search", kbd: `${MOD_KEY} F`, run: () => controller.current?.search() }, { kind: "item", id: "wrap", label: prefs.wrap ? (zh ? "关闭自动换行" : "Disable word wrap") : (zh ? "自动换行" : "Word wrap"), icon: "wrap", kbd: "Alt Z", run: toggleWrap }] as FileMenuEntry[] : []),
       { kind: "item", id: "refresh", label: zh ? "从磁盘刷新" : "Reload from disk", icon: "refresh", run: refresh }, { kind: "sep", id: "s0" },
@@ -188,6 +223,7 @@ export default function FilePane({ id, descriptor, session, visible, onSettings,
   if (!visible && (view === "preview" || view === "diff")) body = null;
   else if (view === "diff") body = <div className="file-diff"><div className="file-subbar"><span className="file-subbar-title"><Icon name="diff" extra="sm" />{zh ? "工作区改动" : "Working-tree changes"}</span><span className="file-delta"><b className="add">+{gitMarks.additions}</b><b className="del">−{gitMarks.deletions}</b></span><span className="file-subbar-spacer" /><DiffDisplayMode split={splitDiff} onSplit={setSplitDiff} /></div><div className={`file-diff-body diff-scroll${splitDiff ? " diff-split" : ""}`}><GitPatch patch={hunksOnly(patch)} split={splitDiff} /></div></div>;
   else if (editable && (view === "source" || kind === "text")) body = editor();
+  else if (kind === "html") body = <div className={`file-split html-preview-host${view === "split" ? "" : " is-html-preview-only"}`}>{view === "split" ? <div key="html-editor" className="file-split-editor">{editor()}</div> : null}<HtmlPreview key="html-preview" controller={htmlPreview} preview={preview} zh={zh} onLocate={line => { setMode("source"); onViewState({ mode: "source", ...(line !== undefined ? { line } : {}) }); }} /></div>;
   else if (editable && kind === "markdown" && view === "split") body = <div className="file-split">{editor(followEditor)}<div ref={markdownRef} className="file-markdown" onScroll={previewScroll}>{visible ? markdown : null}</div></div>;
   else if (kind === "markdown") body = <div ref={markdownRef} className="file-markdown">{markdown}</div>;
   else if (kind === "office") body = <OfficePane resource={resource} preview={preview} onSettings={onSettings} initialPage={descriptor.page} onPage={page => onViewState({ page })} />;
@@ -210,7 +246,7 @@ export default function FilePane({ id, descriptor, session, visible, onSettings,
       {state.diskText !== undefined ? <div className="file-disk-comparison"><header><span><Icon name="lock" extra="sm" />{zh ? "磁盘版本（只读）" : "Disk version (read-only)"}</span><span className="file-banner-actions"><button className="btn small outline" onClick={() => { void session.load(true); }}>{zh ? "采用磁盘版本" : "Use disk version"}</button><button className="icon-btn" aria-label={zh ? "关闭比较" : "Close comparison"} data-tip={zh ? "关闭比较" : "Close comparison"} onClick={() => session.hideComparison()}><Icon name="x" extra="sm" /></button></span></header><TextEditor session={session} descriptor={descriptor} value={state.diskText} onViewState={() => {}} readOnly wrap={prefs.wrap} fontSize={prefs.fontSize} /></div> : null}
     </Suspense>{notice ? <div className="file-toast" role="status"><Icon name="check" extra="sm" />{notice}</div> : null}</div>
     <FileStatusBar cursor={showsEditor ? cursor : null} onGoto={() => controller.current?.gotoLine()} git={editable ? git : null} language={badge.label}
-      format={editable && state.loaded ? state.format : undefined} size={size} extra={info && !editable ? <span className="file-status-item">{info}</span> : null}
+      format={editable && state.loaded ? state.format : undefined} size={size} extra={htmlViewing ? <>{!preview && htmlPreview.diagnostics.length ? <span className="file-status-item is-error">{zh ? `${htmlPreview.diagnostics.length} 个错误` : `${htmlPreview.diagnostics.length} errors`}</span> : null}<span className="file-status-item">{zh ? "沙箱环境" : "Sandboxed"}</span></> : info && !editable ? <span className="file-status-item">{info}</span> : null}
       fontSize={showsEditor ? prefs.fontSize : undefined} defaultFontSize={DEFAULT_EDITOR_PREFS.fontSize} onResetFont={() => setFont(null)}
       saved={editable && state.loaded ? state.saving ? "saving" : state.dirty ? "dirty" : "saved" : undefined} />
   </section>;

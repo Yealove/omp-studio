@@ -1,5 +1,6 @@
 import type { ControlState } from "./control.js";
 import type { RemoteServiceEvent } from "../remote/shared.js";
+import type { HtmlPreviewHandle, HtmlPreviewOpenInput } from "../file-viewer-shared.js";
 
 /** Desktop-backed remote execution targets forwarded to browser clients. */
 export interface WebRemoteBridge {
@@ -27,6 +28,8 @@ export interface WebStatus {
 }
 
 export interface WebAccessApi {
+  openHtmlPreview?(input: HtmlPreviewOpenInput): Promise<HtmlPreviewHandle>;
+  releaseHtmlPreview?(id: string): Promise<void>;
   status(): Promise<WebStatus>;
   takeControl(): Promise<ControlState>;
   pair(): Promise<{ url: string; expiresAt: number; qr: string }>;

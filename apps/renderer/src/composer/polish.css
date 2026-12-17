@@ -1,0 +1,89 @@
+.polish-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+}
+
+.polish-body {
+  display: grid;
+  gap: var(--sp-12);
+  overflow-y: auto;
+}
+
+.polish-reason {
+  padding: var(--sp-8) var(--sp-12);
+  border-radius: var(--r-8);
+  background: var(--bg-subtle);
+}
+
+.polish-setting-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-8) 0;
+}
+
+.polish-prompt-field {
+  display: grid;
+  gap: var(--sp-4);
+  margin: var(--sp-8) 0;
+}
+
+.polish-prompt-field textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: var(--sp-8);
+  border: 1px solid var(--border);
+  border-radius: var(--r-8);
+  background: var(--bg-input, var(--bg-subtle));
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.polish-prompt-actions {
+  display: flex;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-8);
+}
+
+.polish-block h4 {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+}
+
+.polish-text {
+  margin: 0;
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--border);
+  border-radius: var(--r-8);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.polish-block.is-suggested .polish-text {
+  border-color: var(--accent);
+  background: var(--bg-subtle);
+}
+
+.polish-foot {
+  flex-wrap: wrap;
+}
+
+.send-btn.polish-btn {
+  background: var(--surface-2);
+  color: var(--text-2);
+  transition: background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-tactile) var(--ease-out);
+}
+
+.send-btn.polish-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.send-btn.polish-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}

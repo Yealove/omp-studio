@@ -28,6 +28,9 @@ import { MediaUploadManager } from "../media-upload.js";
 import { desktopConversationViews } from "../desktop-performance.js";
 import { serveStatistics } from "./statistics.js";
 import { readPairedDevices } from "./host-mode.js";
+import { encodePreviewUrlPath, HtmlPreviewResources } from "../html-preview.js";
+import type { ClientTransport } from "@omp-studio/client-contract";
+import type { HtmlPreviewOpenInput } from "../file-viewer-shared.js";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -150,6 +153,12 @@ export async function startWebServer(options: WebServerOptions) {
   const address = server.address() as { port: number };
   const origin = `${secure ? "https" : "http"}://${ip}:${address.port}`;
   let saving = Promise.resolve();
+  // The adapter has no target routing; HTML preview resources use this Host connection.
+  // Bind lazily: minimal Hosts (such as shared-web bootstrap fixtures) may omit query.
+  const htmlPreview = new HtmlPreviewResources(
+    () => ({ query: options.host.query.bind(options.host) as unknown as Pick<ClientTransport, "query">["query"] }),
+    run => `${origin}/api/web/html-preview/${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`,
+  );
   const adapter = new LoopbackWebAdapter({
     ...(options.openView ? { openView: options.openView } : {}),
     host: options.host,
@@ -187,6 +196,7 @@ export async function startWebServer(options: WebServerOptions) {
     },
     onRevoked: (id) => {
       options.control.release(id);
+      htmlPreview.releaseOwner(id);
       const owner = uploadOwners.get(id);
       if (owner !== undefined) uploads.disposeWindow(owner);
     },
@@ -222,6 +232,7 @@ export async function startWebServer(options: WebServerOptions) {
     },
     revokePasswordSessions: () => adapter.revokePasswordSessions(),
     async close() {
+      htmlPreview.dispose();
       uploads.dispose();
       await adapter.close();
       for (const socket of sockets.clients) socket.terminate();
@@ -247,9 +258,29 @@ export async function startWebServer(options: WebServerOptions) {
       await serveStatistics(req, res, adapter, options.control);
       return;
     }
+    if (path.startsWith("/api/web/html-preview/") && (req.method === "GET" || req.method === "HEAD")) {
+      const rest = path.slice("/api/web/html-preview/".length);
+      const slash = rest.indexOf("/");
+      const id = slash < 0 ? rest : rest.slice(0, slash);
+      const encodedPath = slash < 0 ? "" : rest.slice(slash + 1);
+      const result = await htmlPreview.response(id, encodedPath, req.method, `${origin}/api/web/html-preview/${id}`);
+      res.writeHead(result.status, result.headers);
+      res.end(result.body);
+      return;
+    }
     if (path.startsWith("/api/web/") || path.startsWith("/api/artifacts/")) {
       const device = adapter.authorize(req, req.method !== "GET");
       if (!device) return sendJson(res, 401, { error: "unauthenticated" });
+      if (path === "/api/web/html-preview" && req.method === "POST") {
+        const body = (await readJson(req, 12 * 1024 * 1024)) as unknown as HtmlPreviewOpenInput;
+        return sendJson(res, 200, await htmlPreview.open(body, device.id));
+      }
+      if (path === "/api/web/html-preview-release" && req.method === "POST") {
+        const body = await readJson(req);
+        const id = typeof body?.id === "string" ? body.id : "";
+        htmlPreview.release(id, device.id);
+        return sendJson(res, 200, { ok: true });
+      }
       if (path === "/api/web/control") {
         if (req.method === "POST") options.control.take(device.id, device.name);
         return sendJson(res, 200, {

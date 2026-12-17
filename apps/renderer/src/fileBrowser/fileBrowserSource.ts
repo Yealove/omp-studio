@@ -89,7 +89,7 @@ export function createHostFileBrowserSource(options: {
         const resource = await api.open({ targetId: options.targetId, workspaceId: "", path: entry.path, source: "system" });
         return { image: resource.url, release: () => { void api.release(resource.id); } };
       }
-      if (!["text", "markdown"].includes(fileKind(entry.path))) return {};
+      if (!["text", "markdown", "html"].includes(fileKind(entry.path))) return {};
       const file = await client.query("fs.file.inspect", { path: entry.path });
       if (!file.size) return { text: "" };
       const chunk = await client.query("fs.file.readChunk", { path: file.path, version: file.version, offset: 0, length: Math.min(file.size, 16 * 1024) });

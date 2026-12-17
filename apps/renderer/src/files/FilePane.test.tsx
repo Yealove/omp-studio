@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudioClient, WorkspaceFileInfo } from "@omp-studio/client-contract";
 import { I18nProvider } from "../i18n";
@@ -104,6 +104,14 @@ it("pauses background polling when the native document is minimized without dest
   view.rerender(source.pane(false));
   expect(source.release).toHaveBeenCalledWith("lease");
   expect(viewer.stop).toHaveBeenCalledTimes(1);
+  view.unmount(); source.session.dispose();
+});
+
+it("opens HTML files in preview mode and switches to source editing", async () => {
+  const source = setup("demo.html", true), view = render(source.pane(true));
+  expect(await screen.findByRole("heading", { name: "直接在文件窗口中运行网页" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: "源码" }));
+  expect(await screen.findByTestId("text-view")).toBeTruthy();
   view.unmount(); source.session.dispose();
 });
 

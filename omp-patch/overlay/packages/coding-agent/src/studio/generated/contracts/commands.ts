@@ -15,7 +15,7 @@ import type { PredictionOperation } from "./prediction";
 
 import type { UpgradeOperation } from "./runtime-upgrade";
 
-import type { ModelTextGenerateOperation } from "./composer-preflight";
+import type { ModelTextGenerateOperation } from "./composer-polish";
 
 import type { AgentOperation, JobOperation } from "./agents-jobs";
 

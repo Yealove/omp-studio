@@ -1,11 +1,12 @@
 import { isSystemFilePath } from "@omp-studio/client-contract";
 import { isZh } from "../i18n";
 
-export type FileKind = "text" | "markdown" | "pdf" | "image" | "audio" | "video" | "spreadsheet" | "office";
+export type FileKind = "text" | "markdown" | "html" | "pdf" | "image" | "audio" | "video" | "spreadsheet" | "office";
 export const extension = (name: string) => name.split(".").pop()?.toLowerCase() ?? "";
 export function fileKind(name: string): FileKind {
   const ext = extension(name);
   if (["md", "markdown", "mdx"].includes(ext)) return "markdown";
+  if (["html", "htm"].includes(ext)) return "html";
   if (ext === "pdf") return "pdf";
   if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].includes(ext)) return "image";
   if (["mp4", "m4v", "webm", "mov", "mkv", "avi", "ogv"].includes(ext)) return "video";
@@ -14,7 +15,7 @@ export function fileKind(name: string): FileKind {
   if (["doc", "docx", "docm", "odt", "rtf", "ppt", "pptx", "pptm", "odp"].includes(ext)) return "office";
   return "text";
 }
-export const textEditable = (name: string) => ["text", "markdown"].includes(fileKind(name)) || ["csv", "tsv"].includes(extension(name));
+export const textEditable = (name: string) => ["text", "markdown", "html"].includes(fileKind(name)) || ["csv", "tsv"].includes(extension(name));
 const LANGUAGES: Record<string, [label: string, badge: string, tone: string]> = {
   ts: ["TypeScript", "TS", "blue"], tsx: ["TypeScript JSX", "TSX", "blue"], mts: ["TypeScript", "TS", "blue"], cts: ["TypeScript", "TS", "blue"],
   js: ["JavaScript", "JS", "amber"], jsx: ["JavaScript JSX", "JSX", "amber"], mjs: ["JavaScript", "JS", "amber"], cjs: ["JavaScript", "JS", "amber"],
@@ -28,7 +29,7 @@ const LANGUAGES: Record<string, [label: string, badge: string, tone: string]> = 
   doc: ["Word", "DOC", "blue"], docx: ["Word", "DOCX", "blue"], docm: ["Word", "DOCM", "blue"], odt: ["Document", "ODT", "blue"], rtf: ["RTF", "RTF", "blue"], ppt: ["PowerPoint", "PPT", "amber"], pptx: ["PowerPoint", "PPTX", "amber"], pptm: ["PowerPoint", "PPTM", "amber"], odp: ["Presentation", "ODP", "amber"],
   txt: ["Plain text", "TXT", "gray"], log: ["Log", "LOG", "gray"], lock: ["Lock", "LOCK", "gray"], env: ["Env", "ENV", "gray"],
 };
-const KIND_BADGE: Record<FileKind, [string, string, string]> = { text: ["Plain text", "TXT", "gray"], markdown: ["Markdown", "MD", "blue"], pdf: ["PDF", "PDF", "red"], image: ["Image", "IMG", "green"], audio: ["Audio", "AUD", "accent"], video: ["Video", "VID", "accent"], spreadsheet: ["Spreadsheet", "XLS", "green"], office: ["Document", "DOC", "blue"] };
+const KIND_BADGE: Record<FileKind, [string, string, string]> = { text: ["Plain text", "TXT", "gray"], markdown: ["Markdown", "MD", "blue"], html: ["HTML", "HTML", "red"], pdf: ["PDF", "PDF", "red"], image: ["Image", "IMG", "green"], audio: ["Audio", "AUD", "accent"], video: ["Video", "VID", "accent"], spreadsheet: ["Spreadsheet", "XLS", "green"], office: ["Document", "DOC", "blue"] };
 const BADGE_LABEL_ZH: Record<string, string> = {
   Document: "文档",
   Presentation: "演示文稿",

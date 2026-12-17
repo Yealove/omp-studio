@@ -5,6 +5,27 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-17
+
+### Added
+
+- 新增 Composer 手动「AI 润色」：在「设置 → 互动」开启并选择润色模型后，输入框发送按钮旁会出现润色按钮；生成后先弹出原文与润色稿对照，由你确认「采用润色」才会替换输入框文本，不会自动发送。设置页支持自定义系统提示词并恢复默认；仅支持纯文本草稿，配置保存在本机 `studio-composer-polish.json`。
+- Added manual AI draft polish in the Composer: enable it and pick a polish model under Settings → Interaction; a polish button appears beside Send, and the dialog compares the original and polished draft. Applying replaces the input text only and never sends. Settings support a custom system prompt with reset; plain-text drafts only. Configuration lives in local `studio-composer-polish.json`.
+- 文件窗口新增 HTML 交互预览：`.html` / `.htm` 默认以预览打开，支持源码 / 分栏 / 预览切换、缩放、手机与平板视口、自动刷新，以及运行脚本错误和受限本地资源的诊断面板。首次遇到脚本时先显示静态页面，确认「运行一次」或「信任此工作区」后才在隔离沙箱中运行 JavaScript；脚本无法访问 Studio、外部网络或工作区外文件。预览直接使用未保存文本，桌面通过 `omp-html:` 通道、Web UI 通过 `/api/web/html-preview` 提供同一套资源。
+- Added interactive HTML preview in file windows: `.html` / `.htm` open in preview by default with source / split / preview modes, zoom, phone and tablet viewports, auto refresh, and a diagnostics panel for script errors and blocked local resources. Pages with scripts first render statically; “Run once” or “Trust this workspace” enables JavaScript inside an isolated sandbox with no access to Studio, the external network, or files outside the workspace. Preview uses unsaved draft text through desktop `omp-html:` or Web UI `/api/web/html-preview`.
+
+### Changed
+
+- 移除上一版的自动「发送前检查」（`composer.preflight.*`、发送前确认弹窗与设置项），改为由你主动触发、只改草稿不发送的「AI 润色」；发送流程恢复为直接发送当前草稿。
+- Replaced the previous automatic pre-send check (`composer.preflight.*`, its confirmation card and settings) with user-triggered AI polish that edits the draft without sending; sending now dispatches the current draft directly.
+- 内置 Runtime 升级为 `19.5.0-studio.20`（patchset `studio.20`），上游固定 `a5f826f` 不变；`model.text.generate` 能力沿用上一版，单次文本生成固定 `temperature: 0` 并拒绝因 token 上限被截断的回复。
+- Bundled Runtime is now `19.5.0-studio.20` (patchset `studio.20`), upstream remains pinned at `a5f826f`; the `model.text.generate` capability carries over with `temperature: 0` and rejects replies truncated by the token limit.
+
+### Fixed
+
+- 从行号链接或 `:行` 打开 HTML 文件时直接定位到源码视图；全机文件浏览器也将 HTML 文件作为可读文本来源。
+- Opening an HTML file from a line link or `:行` jumps directly to source view; the system file browser also treats HTML files as readable text sources.
+
 ## [0.3.4] - 2026-12-15
 
 ### Added

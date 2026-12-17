@@ -363,7 +363,7 @@ function SettingsPageContent({
       case "interaction": return <>
         <LocalSettings ctl={ctl} section="interaction" />
         <InteractionTab ctl={ctl} prediction={undefined} />
-        <ComposerPreflightSettings client={client} visible={visible} />
+        <ComposerPolishSettings client={client} visible={visible} />
         <LegacyRuntimeRows runtime={runtime} names={GUI_GROUPS.interaction} title={zh ? "消息与回答" : "Messages and responses"} />
         {preview || nativeContext?.capabilities?.capabilities.some(item => item.id === "prediction.status" && item.grade !== "unavailable")
           ? <PredictionSettingsPane client={client} context={nativeContext} visible={visible} />
@@ -393,7 +393,7 @@ function SettingsPageContent({
     switch (id) {
       case "general": return <><LocalSettings ctl={ctl} section="general" /><TimeTravelSettings client={client} visible={visible} />{settings}</>;
       case "appearance": return <><LocalSettings ctl={ctl} section="appearance" /><BackgroundSettingsPane ctl={ctl} visible={visible} onDemoAction={flashDemo} />{settings}</>;
-      case "interaction": return <><LocalSettings ctl={ctl} section="interaction" /><InteractionTab ctl={ctl} prediction={undefined} /><ComposerPreflightSettings client={client} visible={visible} /><PredictionSettingsPane client={client} context={nativeContext} visible={visible} />{settings}</>;
+      case "interaction": return <><LocalSettings ctl={ctl} section="interaction" /><InteractionTab ctl={ctl} prediction={undefined} /><ComposerPolishSettings client={client} visible={visible} /><PredictionSettingsPane client={client} context={nativeContext} visible={visible} />{settings}</>;
       case "voice": return <>{custom}{settings}</>;
       case "context": return <>{settings}{custom}<p className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型专属压缩阈值" : "Manage per-model compaction thresholds"}</button></p></>;
       case "files": return <><TerminalSettings ctl={ctl} /><FileViewerSettings />{settings}{custom}</>;
@@ -455,7 +455,7 @@ const FeatureSettingsPane = lazyPanel(() => import("./settings/FeatureSettingsPa
 
 const DictationSettingsPane = lazyPanel(() => import("./settings/DictationSettingsPane").then(module => ({ default: module.DictationSettingsPane })));
 
-const ComposerPreflightSettings = lazyPanel(() => import("./settings/ComposerPreflightSettings").then(module => ({ default: module.ComposerPreflightSettings })));
+const ComposerPolishSettings = lazyPanel(() => import("./settings/ComposerPolishSettings").then(module => ({ default: module.ComposerPolishSettings })));
 
 const PredictionSettingsPane = lazyPanel(() => import("./settings/PredictionSettingsPane").then(module => ({ default: module.PredictionSettingsPane })));
 

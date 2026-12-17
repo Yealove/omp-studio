@@ -17,7 +17,8 @@ describe("file links", () => {
     expect(fileKind("report.DOCM")).toBe("office"); expect(fileKind("deck.PPTM")).toBe("office");
     expect(fileKind("report.XLSM")).toBe("spreadsheet"); expect(fileKind("report.XLSB")).toBe("spreadsheet"); expect(fileKind("report.ODS")).toBe("spreadsheet");
     expect(textEditable("report.XLSM")).toBe(false); expect(textEditable("report.XLSB")).toBe(false); expect(textEditable("report.ODS")).toBe(false);
-    expect(fileKind("image.svg")).toBe("image"); expect(fileKind("index.html")).toBe("text");
+    expect(fileKind("image.svg")).toBe("image"); expect(fileKind("index.html")).toBe("html"); expect(fileKind("legacy.HTM")).toBe("html");
+    expect(textEditable("index.html")).toBe(true);
     expect(relativeFileReference("docs/guide.md", "images/chart.png")).toBe("docs/images/chart.png");
     expect(relativeFileReference("docs/guide.md", "../AGENTS.md")).toBe("AGENTS.md");
     expect(relativeFileReference("docs/sub/guide.md", "./../AGENTS.md")).toBe("docs/AGENTS.md");

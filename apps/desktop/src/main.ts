@@ -1,5 +1,6 @@
 import { resolveSystemShellTarget } from "./system-files.js";
 import { FileResources } from "./file-resources.js";
+import { encodePreviewUrlPath, HtmlPreviewResources } from "./html-preview.js";
 import { OfficeComponent } from "./office-component.js";
 import { registerFileViewerIpc } from "./file-viewer-ipc.js";
 import { installRemoteRuntime } from "./remote/install.js";
@@ -177,6 +178,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: "omp-file", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: "omp-artifact", privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: "omp-graphics", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: "omp-html", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
 /** Developer-only override for the renderer entry (Vite dev server). */
@@ -190,6 +192,7 @@ const PROJECT_REPOSITORY_URL = "https://github.com/Yealove/omp-studio";
  * /Applications and this instance must stop.
  */
 let fileResources: FileResources | undefined;
+let htmlPreviewResources: HtmlPreviewResources | undefined;
 let fileViewerIpc: ReturnType<typeof registerFileViewerIpc> | undefined;
 
 async function offerMoveToApplications(): Promise<boolean> {
@@ -763,6 +766,19 @@ export async function main(): Promise<void> {
     }
     fileResources = new FileResources(id => id ? remoteConnections.get(id).transport : context.transport);
     if (!(await protocol.isProtocolHandled("omp-file"))) protocol.handle("omp-file", request => fileResources ? fileResources.response(request, target.kind === "url" ? new URL(target.url).origin : "null") : new Response(null, { status: 503 }));
+    htmlPreviewResources = new HtmlPreviewResources(
+      id => id ? remoteConnections.get(id).transport : context.transport,
+      run => `omp-html://${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`,
+    );
+    if (!(await protocol.isProtocolHandled("omp-html"))) {
+      protocol.handle("omp-html", async request => {
+        if (!htmlPreviewResources) return new Response(null, { status: 503 });
+        const url = new URL(request.url);
+        const result = await htmlPreviewResources.response(url.hostname, url.pathname.replace(/^\/+/, ""), request.method, `omp-html://${url.hostname}`);
+        const body = result.body ? new Uint8Array(result.body) : null;
+        return new Response(body, { status: result.status, headers: result.headers });
+      });
+    }
     if (!(await protocol.isProtocolHandled("omp-artifact"))) {
       const origin = target.kind === "url" ? new URL(target.url).origin : "null";
       protocol.handle("omp-artifact", request => artifactResponse(request, activeArtifactLibrary(), origin));
@@ -1194,7 +1210,7 @@ export async function main(): Promise<void> {
       recordings: terminalRecordings,
     });
     fileViewerIpc = registerFileViewerIpc({
-      ipc: ipcMain, trusted: isTrustedSender, resources: fileResources!,
+      ipc: ipcMain, trusted: isTrustedSender, resources: fileResources!, htmlPreview: htmlPreviewResources!,
       office: new OfficeComponent(join(app.getPath("userData"), "components", "office-preview"), trustedKeys),
       pickExport: async name => { const result = await dialog.showSaveDialog({ defaultPath: name }); return result.canceled ? undefined : result.filePath; },
       show: sender => {

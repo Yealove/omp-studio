@@ -116,6 +116,8 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
   return Object.freeze({
     files: Object.freeze<FileViewerDesktopApi>({
       open: input => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.open, input) as ReturnType<FileViewerDesktopApi["open"]>,
+      openHtml: input => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.htmlOpen, input) as ReturnType<FileViewerDesktopApi["openHtml"]>,
+      releaseHtml: id => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.htmlRelease, id) as Promise<void>,
       release: id => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.release, id) as Promise<void>,
       export: input => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.export, input) as Promise<boolean>,
       officeState: check => ipcRenderer.invoke(FILE_VIEWER_CHANNELS.officeState, check) as ReturnType<FileViewerDesktopApi["officeState"]>,

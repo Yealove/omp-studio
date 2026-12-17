@@ -564,7 +564,7 @@ test("rendererCspFor keeps packaged CSP strict and permits Vite refresh only in 
   // `'self'` keeps the same-origin graphic-preview frame: any source listed in
   // `frame-src` replaces the `default-src` fallback, so omitting it would blank
   // the X3D preview as well as the dashboard.
-  assert.equal(frameSrc, "frame-src 'self' omp-graphics://viewer http://127.0.0.1:3847");
+  assert.equal(frameSrc, "frame-src 'self' omp-graphics://viewer omp-html: http://127.0.0.1:3847");
   assert.equal(packaged.includes("127.0.0.1:*"), false, "no wildcard loopback port");
   const dev = rendererCspFor({ kind: "url", url: "http://127.0.0.1:5173" });
   assert.match(dev, /script-src 'self' 'unsafe-inline'/u);
@@ -641,6 +641,18 @@ describe("navigation and new-window policy", () => {
     }
     assert.equal(allowed, true, "trusted in-origin navigation stays allowed");
 
+    const willFrameNavigate = events.get("will-frame-navigate");
+    assert.ok(willFrameNavigate);
+    let framePrevented = false;
+    for (const listener of [...(willFrameNavigate ?? [])]) {
+      listener({ url: "https://evil.example/", preventDefault: () => { framePrevented = true; } });
+    }
+    assert.equal(framePrevented, true, "preview frames must not navigate to external sites");
+    framePrevented = false;
+    for (const listener of [...(willFrameNavigate ?? [])]) {
+      listener({ url: "omp-html://run/index.html", preventDefault: () => { framePrevented = true; } });
+    }
+    assert.equal(framePrevented, false, "isolated HTML preview frames stay allowed");
     assert.deepEqual(openHandler?.({ url: "https://docs.example/page" }), { action: "deny" });
     assert.deepEqual(openHandler?.({ url: "file:///C:/app/index.html" }), { action: "deny" });
     assert.deepEqual(openHandler?.({ url: "javascript:alert(1)" }), { action: "deny" });

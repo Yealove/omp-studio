@@ -2,6 +2,8 @@ import type { SystemFileInfo } from "@omp-studio/client-contract";
 
 export interface FileResourceTarget { targetId: string | null; workspaceId: string; path: string; source?: "system" }
 export interface FileResource { id: string; url: string; file: SystemFileInfo }
+export interface HtmlPreviewOpenInput { targetId: string | null; workspaceId: string; path: string; source?: "system"; html: string; scriptsEnabled: boolean }
+export interface HtmlPreviewHandle { id: string; url: string }
 export interface OfficeComponentState {
   id: "office-preview";
   status: "not-installed" | "ready" | "checking" | "downloading" | "installing" | "unsupported" | "error";
@@ -13,6 +15,8 @@ export interface OfficeComponentState {
 }
 export interface FileViewerDesktopApi {
   open(input: FileResourceTarget): Promise<FileResource>;
+  openHtml(input: HtmlPreviewOpenInput): Promise<HtmlPreviewHandle>;
+  releaseHtml(id: string): Promise<void>;
   release(id: string): Promise<void>;
   export(input: FileResourceTarget): Promise<boolean>;
   officeState(check?: boolean): Promise<OfficeComponentState>;
@@ -27,6 +31,7 @@ export interface FileViewerDesktopApi {
 }
 export const FILE_VIEWER_CHANNELS = {
   open: "omp-studio:files-open", release: "omp-studio:files-release", export: "omp-studio:files-export",
+  htmlOpen: "omp-studio:files-html-open", htmlRelease: "omp-studio:files-html-release",
   officeState: "omp-studio:office-state", officeInstall: "omp-studio:office-install", officeCancel: "omp-studio:office-cancel",
   officeUninstall: "omp-studio:office-uninstall", officePreview: "omp-studio:office-preview", officeChanged: "omp-studio:office-changed",
   dirty: "omp-studio:files-dirty", closeRequested: "omp-studio:files-close-requested", finishClose: "omp-studio:files-finish-close",

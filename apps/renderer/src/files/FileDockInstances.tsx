@@ -143,7 +143,7 @@ export function FileDockInstances({ workspaceId, targetId, client, onSettings, a
         existingSession?.syncIdentity(file);
         const patch: Partial<FilePanelDescriptor> = {
           ...(existingDescriptor.fileId !== file.id ? { fileId: file.id } : {}),
-          ...(intent.line ? { line: intent.line, column: intent.column ?? 1, jump: Date.now() } : {}),
+          ...(intent.line ? { line: intent.line, column: intent.column ?? 1, mode: "source" as const, jump: Date.now() } : {}),
           ...(intent.fragment ? { fragment: intent.fragment, mode: "preview", jump: Date.now() } : {}),
         };
         if (Object.keys(patch).length > 0) other.store.dispatch({ type: "file-state", panel, patch });
@@ -162,7 +162,7 @@ export function FileDockInstances({ workspaceId, targetId, client, onSettings, a
       }
     }
     const panel: FilePanelId = `file-view:${crypto.randomUUID()}`;
-    const descriptor: FilePanelDescriptor = { ...(intent.source ? { source: intent.source } : {}), targetId: target, workspaceId: workspace, path: file.path, fileId: file.id, title: file.name, scope, ...(intent.line ? { line: intent.line } : {}), ...(intent.column ? { column: intent.column } : {}), ...(intent.fragment ? { fragment: intent.fragment, mode: "preview" } : {}) };
+    const descriptor: FilePanelDescriptor = { ...(intent.source ? { source: intent.source } : {}), targetId: target, workspaceId: workspace, path: file.path, fileId: file.id, title: file.name, scope, ...(intent.line ? { line: intent.line, mode: "source" as const } : {}), ...(intent.column ? { column: intent.column } : {}), ...(intent.fragment ? { fragment: intent.fragment, mode: "preview" as const } : {}) };
     const session = getFileDocument(target, file, () => latest.current.resolveClient(target), preview);
     catalog.documents.set(catalogBufferKey(descriptor), session);
     const rect = intent.rect ?? current.view?.store.nextWindowRect({ width: 900, height: 680 });

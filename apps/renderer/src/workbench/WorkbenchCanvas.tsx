@@ -6,7 +6,8 @@ import { importComposerAttachment } from "../composer/importAttachment";
 import { ComposerRecipient } from "../composer/ComposerRecipient";
 import { PREVIEW_COMPOSER_AGENTS } from "../preview/composerMentionsPreview";
 import { useInputConfirmation } from "../composer/useInputConfirmation";
-import { PreflightDialog, type PreflightPending } from "../composer/PreflightDialog";
+import { PolishDialog, type PolishPending } from "../composer/PolishDialog";
+import { previewPolishResult, previewPolishSettings } from "../preview/polishPreview";
 import { previewHintCompression } from "../preview/runtimeQueuePreview";
 import { pickProject as chooseHostProject } from "../web/chooseProject";
 import { useHostControl } from "../web/controlState";
@@ -71,7 +72,7 @@ import { conversationViewLeases } from "../conversation/conversationViews";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConversationWidth } from "../settings/ConversationWidthContext";
 import { useReadingColumn } from "../layout/useReadingColumn";
-import type { ClientInteraction, CommandRequestId, CommandName, CommandState, CommandInput, InteractionResponseValue, OperatorInvokeOutcome, PromptTextInput, SessionHistoryEntry, SessionId, ThreadId, StudioPlanSaveAndQuitResult, Unsubscribe, WorkspaceId, WorkspaceListReadModel, PromptImageInput, ContinueTurnOutcome, ComposerPreflightMessage, ComposerPreflightResult, ComposerPreflightSettings } from "@omp-studio/client-contract";
+import type { ClientInteraction, CommandRequestId, CommandName, CommandState, CommandInput, InteractionResponseValue, OperatorInvokeOutcome, PromptTextInput, SessionHistoryEntry, SessionId, ThreadId, StudioPlanSaveAndQuitResult, Unsubscribe, WorkspaceId, WorkspaceListReadModel, PromptImageInput, ContinueTurnOutcome, ComposerPolishMessage, ComposerPolishResult, ComposerPolishSettings } from "@omp-studio/client-contract";
 import { CHAT_WORKSPACE_ID, isSystemFilePath } from "@omp-studio/client-contract";
 import { selectComposerReceipt, selectComposerTerminal } from "@omp-studio/client";
 import { promptInputFromSnapshot } from "../composer/richTextAdapter";
@@ -469,9 +470,9 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   const agentDockLayout = useAgentDockLayout();
   const { bottomResizing, panelResizerRef, onPanelResizePointerDown, onPanelResizeKeyDown, onBottomResizePointerDown, onBottomResizeKeyDown } = useWorkbenchResizers({ sideOpen, panelWidth, onResizePanel, bottomOpen, onBottomOpenChange, bottomHeight, onResizeBottom });
   const [composerError, setComposerError] = useOwnerState<string | undefined>(scope, undefined);
-  const [preflightConfig, setPreflightConfig] = useOwnerState<ComposerPreflightSettings | undefined>(scope, undefined);
-  const [preflightPending, setPreflightPending] = useOwnerState<PreflightPending | undefined>(scope, undefined);
-  const [preflightBusy, setPreflightBusy] = useOwnerState(scope, false);
+  const [polishConfig, setPolishConfig] = useOwnerState<ComposerPolishSettings | undefined>(scope, undefined);
+  const [polishPending, setPolishPending] = useOwnerState<PolishPending | undefined>(scope, undefined);
+  const [polishBusy, setPolishBusy] = useOwnerState(scope, false);
   const [statusToast, setStatusToast] = useOwnerState<string | null>(scope, null);
   const toastedStatusIds = useOwnerRef(scope, new Set<string>());
   /** 已扫过技能名的 user 行 itemId（按会话重置，跟着可见窗口裁剪）。 */
@@ -2311,8 +2312,8 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   };
   const skipAsk = preview ? previewDeckActive && previewDeckKind === "ask" : pendingInteraction?.kind === "form" || pendingInteraction?.kind === "ask";
   const skipLabel = zh ? "跳过并发送" : "Skip & send";
-  const preflightRecentMessages = (): ComposerPreflightMessage[] => {
-    const messages: ComposerPreflightMessage[] = [];
+  const polishRecentMessages = (): ComposerPolishMessage[] => {
+    const messages: ComposerPolishMessage[] = [];
     for (const item of convoRef.current.state.items.slice(-12)) {
       if (item.kind !== "message" || (item.role !== "user" && item.role !== "assistant")) continue;
       const text = item.content
@@ -2325,7 +2326,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     return messages.slice(-8);
   };
   const sendPrompt = async () => {
-    if (preflightBusy || preflightPending) return;
+    if (polishBusy || polishPending) return;
     // A pending create has no queue owner yet. Keep the second draft in the
     // editor until the first dispatch completes, including same-frame Enter.
     if (needsAgentWorkspace || (promptDispatchGate.busy && !composerRunning)) return;
@@ -2428,43 +2429,50 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     const ready = composerPromptEnabled({ textReady: !snapshotIsEmpty(payload), sending, running: composerRunning, pendingInteraction: pendingInteraction !== null, promptChannelReady, sessionCreating, newConversation: !preview && isNewConversation });
     if (!ready && slash === undefined) return;
     setComposerError(undefined);
-    let preflightSuggestion: Extract<ComposerPreflightResult, { status: "needs_context" }> | undefined;
-    if (!preview && slash === undefined && preflightConfig?.enabled === true && preflightConfig.model !== undefined &&
-        preflightConfig.runtimeSupported && payload.images.length === 0 &&
-        payload.doc.nodes.every(node => node.type === "text") && payload.text.trim()) {
-      setPreflightBusy(true);
-      try {
-        const handle = await sessionWait(() => client.command("composer.preflight.check", {
-          text: payload.text,
-          messages: preflightRecentMessages(),
-        }));
-        const result = await sessionWait(() => waitReceipt<ComposerPreflightResult>(client, handle.requestId));
-        if (result.status === "needs_context") preflightSuggestion = result;
-      } catch (error) {
-        if (error instanceof Error && error.message === "Conversation owner released") return;
-        setStatusToast(zh ? "发送前检查未完成，已按原文发送" : "Preflight check did not finish; sending the original message");
-      } finally {
-        setPreflightBusy(false);
-      }
-      if (!sessionCurrent()) return;
-      const latest = composerInputRef.current?.getSnapshot() ?? draftLive.current;
-      if (latest.text !== payload.text || latest.images.length > 0 || !latest.doc.nodes.every(node => node.type === "text")) return;
-      if (preflightSuggestion) {
-        setPreflightPending({ original: payload.text, result: preflightSuggestion });
-        return;
-      }
-    }
     await sessionWait(() => dispatchPrompt(payload, { waitForReady: waitForNewSession !== undefined, clearComposer: true }));
   };
-  const settlePreflight = (action: "cancel" | "original" | "suggested") => {
-    const pending = preflightPending;
+  const runPolish = async () => {
+    if (polishBusy || polishPending) return;
+    const payload = composerInputRef.current?.getSnapshot() ?? draftLive.current;
+    if (snapshotIsEmpty(payload)) return;
+    if (payload.images.length > 0 || !payload.doc.nodes.every(node => node.type === "text")) {
+      setStatusToast(zh ? "AI 润色仅支持纯文本草稿" : "AI polish supports plain-text drafts only");
+      return;
+    }
+    if (preview) {
+      setPolishPending({ original: payload.text, result: previewPolishResult(zh) });
+      return;
+    }
+    if (!polishConfig?.enabled || !polishConfig.model || !polishConfig.runtimeSupported) return;
+    setPolishBusy(true);
+    try {
+      const handle = await sessionWait(() => client.command("composer.polish.run", {
+        text: payload.text,
+        messages: polishRecentMessages(),
+      }));
+      const result = await sessionWait(() => waitReceipt<ComposerPolishResult>(client, handle.requestId));
+      if (!sessionCurrent()) return;
+      if (result.status === "polished") {
+        setPolishPending({ original: payload.text, result });
+      } else {
+        setStatusToast(zh ? "草稿已足够清晰，无需修改" : "Draft is already clear; no changes suggested");
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === "Conversation owner released") return;
+      setStatusToast(zh ? "润色失败，草稿未修改" : "Polish failed; draft was not changed");
+    } finally {
+      setPolishBusy(false);
+    }
+  };
+  const settlePolish = (action: "cancel" | "apply") => {
+    const pending = polishPending;
     if (!pending) return;
-    setPreflightPending(undefined);
+    setPolishPending(undefined);
     if (action === "cancel") return;
-    const next = action === "suggested" && pending.result.suggestedText
-      ? snapshotFromText(pending.result.suggestedText)
-      : snapshotFromText(pending.original);
-    void sessionAction(() => dispatchPrompt(next, { clearComposer: true }));
+    const editor = composerInputRef.current;
+    if (!editor) return;
+    editor.setSnapshot(snapshotFromText(pending.result.text), { preserveFocus: true });
+    editor.focus();
   };
   const steerPastApproval = async (payload: ComposerSnapshot) => {
     if (sending) return;
@@ -2962,25 +2970,29 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   };
   const inputPreferences = useWorkspaceInputPreferences(client, snapshot?.runtimeSettings, workbenchVisible, preview, `${workspaceId ?? ""}:${selectedSessionId ?? ""}`);
   useEffect(() => {
-    if (preview || !workbenchVisible) {
-      setPreflightConfig(undefined);
+    if (!workbenchVisible) {
+      setPolishConfig(undefined);
+      return;
+    }
+    if (preview) {
+      setPolishConfig(previewPolishSettings(zh));
       return;
     }
     let active = true;
     const read = () => {
-      void client.query("composer.preflight.get", {}).then(result => {
-        if (active) setPreflightConfig(result);
+      void client.query("composer.polish.get", {}).then(result => {
+        if (active) setPolishConfig(result);
       }).catch(() => {
-        if (active) setPreflightConfig(undefined);
+        if (active) setPolishConfig(undefined);
       });
     };
     read();
-    window.addEventListener("omp-preflight-changed", read);
+    window.addEventListener("omp-polish-changed", read);
     return () => {
       active = false;
-      window.removeEventListener("omp-preflight-changed", read);
+      window.removeEventListener("omp-polish-changed", read);
     };
-  }, [client, preview, workbenchVisible, selectedSessionId, workspaceId]);
+  }, [client, preview, workbenchVisible, selectedSessionId, workspaceId, zh]);
   const inputConfirmation = useInputConfirmation(viewIdentity);
   const changeSessionKind = (kind: SessionKind) => {
     if (kind === sessionKind) return;
@@ -3645,9 +3657,9 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                   : (zh ? "在这里输入消息即可跳过当前提问" : "Type here to skip the question and send a message instead")}</span>
               </div>}
               <LuxOrbit state={composerLightState} />
-              {preflightBusy ? <div className="composer-mode-hint" data-mode="preflight" role="status">
-                <span className="composer-mode-badge"><Icon name="sparkles" extra="sm" />{zh ? "预检" : "Check"}</span>
-                <span className="composer-mode-text">{zh ? "正在检查本次消息的上下文…" : "Checking message context…"}</span>
+              {polishBusy ? <div className="composer-mode-hint" data-mode="polish" role="status">
+                <span className="composer-mode-badge"><Icon name="sparkles" extra="sm" />{zh ? "润色" : "Polish"}</span>
+                <span className="composer-mode-text">{zh ? "正在润色输入框文本…" : "Polishing draft text…"}</span>
               </div> : null}
               <div className="composer-ctx" aria-label={zh ? "已引用的上下文" : "Referenced context"} role="group" />
               <label className="sr-only" htmlFor="composerInput">{zh ? "消息输入框。发送给 Runtime 的文本。" : "Message input box. Text to send to the Runtime."}</label>
@@ -3874,6 +3886,26 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                     available={can("history.prompts.list") && can("history.prompts.read") && runtimeConnected && !worktreeGated}
                     canDelete={can("history.prompts.delete")} composerRef={composerInputRef} />
                   <DictationControl client={client} sessionId={composerOwner} draftId="composer" label={zh ? "工作台 / Composer" : "Workbench / Composer"} available={(executionTarget.id ? !worktreeGated : can("dictation.inspect") && runtimeConnected && !worktreeGated) && (!pureChat || Boolean(composerOwner))} visible={workbenchVisible} composerRef={composerInputRef} ensureSession={prepareDictationSession} onSubmit={() => { if (queueEdit !== undefined) commitQueuedEdit(); else void sessionAction(() => sendPrompt()); }} onSettings={() => { setSettingsIntent("voice", "dictation"); onRoute("settings"); }} onModels={() => { setModelConfigIntent({ tab: "roles", role: "dictation" }); onRoute("model-config"); }} />
+                  {polishConfig?.enabled === true && polishConfig.model !== undefined && polishConfig.runtimeSupported
+                    ? (() => {
+                      const plainText = draft.images.length === 0 && draft.doc.nodes.every(node => node.type === "text");
+                      const polishTip = !plainText
+                        ? (zh ? "AI 润色仅支持纯文本草稿" : "AI polish supports plain-text drafts only")
+                        : !textReady
+                          ? (zh ? "先输入要润色的文本" : "Type draft text to polish")
+                          : (zh ? "AI 润色输入框文本" : "Polish draft with AI");
+                      return <button
+                        type="button"
+                        className="send-btn polish-btn"
+                        disabled={!textReady || !plainText || polishBusy || hostWritable === false}
+                        onClick={() => void runPolish()}
+                        data-tip={polishTip}
+                        aria-label={zh ? "AI 润色" : "Polish draft"}
+                      >
+                        <Icon name="sparkles" extra="sm" />
+                      </button>;
+                    })()
+                    : null}
                   {/* 运行中且没有草稿时，发送位变停止；上一轮停在没有最终汇报的尾巴上时
                       变播放键（空输入也能点，点了继续）；有草稿时保持"加入排队栏"，
                       否则会吃掉流式期间唯一的点击排队入口。编辑排队时始终是写回。 */}
@@ -4128,12 +4160,11 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         initialTargetId={branchTarget} initialMode={branchMode} onExecute={treeActions.confirmRewind}
         onRewound={() => { if (preview && marks) setStatusToast(t("r195.branch.rewound")); }}
         {...(!preview && onBranchedSession ? { onOpenSession: (id: string) => { setBranchMapOpen(false); void sessionWait(() => onBranchedSession(id)); } } : {})} /> : null}
-      {preflightPending ? <PreflightDialog
-        pending={preflightPending}
-        busy={preflightBusy}
-        onSendOriginal={() => settlePreflight("original")}
-        onSendSuggested={() => settlePreflight("suggested")}
-        onCancel={() => settlePreflight("cancel")}
+      {polishPending ? <PolishDialog
+        pending={polishPending}
+        busy={polishBusy}
+        onApply={() => settlePolish("apply")}
+        onCancel={() => settlePolish("cancel")}
       /> : null}
       {inputConfirmation.dialog}
       {inputConfirmation.repeatHint ? <ToastHost message={inputConfirmation.repeatHint} icon="info" onDismiss={inputConfirmation.dismissRepeatHint} /> : null}
