@@ -25,7 +25,8 @@
 .usage-composition { margin: 0 16px; padding: 12px 0; border-top: 1px solid var(--border); }
 .usage-quotas { display: grid; gap: 8px; margin: 0 16px; padding: 11px 0 12px; border-top: 1px solid var(--border); }
 .usage-quota-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
-.usage-quota-head .icon-btn { width: 22px; height: 22px; margin-left: auto; }
+.usage-quota-head .usage-section-label { margin-right: auto; }
+.usage-quota-head .icon-btn { width: 22px; height: 22px; }
 .usage-quota-head .icon-btn[aria-busy="true"] { opacity: .65; cursor: progress; }
 .usage-quota-spin { animation: omp-spin var(--loop-spin) linear infinite; }
 .usage-quota-time { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-10); }

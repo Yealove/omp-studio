@@ -135,9 +135,6 @@ export type PreviewTelemetry = {
   turnIn: string;
   turnOut: string;
   cacheSaved: string;
-  tps: string;
-  ttft: string;
-  decodeTps: string;
   cacheHitRate: string;
   usedExact: string;
   totalExact: string;
@@ -457,9 +454,6 @@ export function getPreviewTelemetry(zh = isZh()): PreviewTelemetry {
     turnIn: "42.1k",
     turnOut: "6.8k",
     cacheSaved: "78%",
-    tps: "6.8",
-    ttft: "3.5s",
-    decodeTps: "226.3",
     cacheHitRate: "78%",
     usedExact: "220,400",
     totalExact: "1,000,000",

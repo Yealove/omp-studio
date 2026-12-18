@@ -98,8 +98,6 @@ function liveTokenUsage(telemetry: SessionTelemetrySnapshot, zh: boolean): Token
   // The summary rows keep the per-turn first-token and decode readings even
   // when the full generation-speed curve is unavailable.
   const tps = telemetry.generationTps ?? turn?.tps;
-  const ttft = turn?.ttftMs;
-  const decodeTps = turn?.decodeTps;
   const details: UsageRow[] = [
     { label: zh ? "推理 Token" : "Reasoning tokens", value: fmtTokens(tokens.reasoning) },
     { label: zh ? "缓存读取" : "Cache read", value: fmtTokens(tokens.cacheRead) },
@@ -138,9 +136,7 @@ function liveTokenUsage(telemetry: SessionTelemetrySnapshot, zh: boolean): Token
       sessionStart !== undefined && Number.isFinite(completedAt) && !generationSpeed?.historyTruncated
         ? { label: zh ? "会话总耗时" : "Session duration", value: formatDuration(completedAt - sessionStart) }
         : { label: zh ? "上轮完成于" : "Last completed", value: Number.isFinite(completedAt) ? new Date(completedAt).toLocaleTimeString(zh ? "zh-CN" : "en-GB") : "—" },
-      { label: zh ? "首 Token 等待" : "Time to first token", value: ttft !== undefined ? formatDuration(ttft) : "—" },
       { label: zh ? "生成速度" : "Generation speed", value: tps !== undefined ? `${tps.toFixed(1)} tok/s` : "—" },
-      { label: zh ? "纯生成速度" : "Decode speed", value: decodeTps !== undefined ? `${decodeTps.toFixed(1)} tok/s` : "—" },
     ],
     details,
   };
