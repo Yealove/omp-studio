@@ -18,7 +18,6 @@ import { StudioForkGrantsService } from "../src/studio/services/fork-grants-serv
 import { SessionControlService } from "../src/studio/services/session-control-service";
 import type { StudioForkGrantBinding, StudioForkGrantPackage } from "../src/studio/generated/contracts/protocol";
 import type { RichTextPart } from "@oh-my-pi/pi-wire";
-import { StudioTreeService } from "../src/studio/services/tree-service";
 import { SessionSecrets } from "../src/secrets/session-secrets";
 import { cfgSecretsEnabled } from "../src/secrets/settings";
 import { StudioSecretsService } from "../src/studio/services/secrets-service";
@@ -90,8 +89,8 @@ async function fixture(persist = true) {
 	};
 }
 
-for (const kind of ["fork", "branch"] as const)
-	test(`streaming ${kind} preserves source identity, stream and queued input`, async () => {
+for (const mode of ["head", "before-user"] as const)
+	test(`streaming ${mode} fork preserves source identity, stream and queued input`, async () => {
 		const f = await fixture();
 		const abort = spyOn(f.session, "abort");
 		try {
@@ -102,12 +101,9 @@ for (const kind of ["fork", "branch"] as const)
 			const target = f.manager
 				.getEntries()
 				.find(entry => entry.type === "message" && entry.message.role === "user")!;
-			const result =
-				kind === "fork"
-					? await new StudioForkService(f.session).fork()
-					: ((await new StudioTreeService(f.session).branch("branch", { targetId: target.id })) as {
-							newSessionId: string;
-						});
+			const result = await new StudioForkService(f.session).fork(
+				mode === "head" ? { mode: "head" } : { mode: "before-user", targetId: target.id },
+			);
 			expect(abort).not.toHaveBeenCalled();
 			expect(f.session.sessionId).toBe(sourceId);
 			expect(f.session.isStreaming).toBe(true);
@@ -405,7 +401,7 @@ test("clone preserves the inherited prefix and starts spend above its copied bas
 	}
 });
 
-test("rewind then a real live prompt publishes sibling navigation without reopening history", async () => {
+test("a live prompt after user rewind replaces the discarded turn without sibling navigation", async () => {
 	const f = await fixture();
 	const events: ConversationRuntimeEvent[] = [];
 	const projector = new ConversationLiveProjector({
@@ -428,7 +424,14 @@ test("rewind then a real live prompt publishes sibling navigation without reopen
 		const completed = events.find(
 			event => event.kind === "conversation.message.completed" && event.item.role === "user",
 		);
-		expect(completed).toMatchObject({ item: { branchNav: { index: 2, total: 2 } } });
+		expect(completed).toMatchObject({ item: { role: "user" } });
+		expect(
+			completed?.kind === "conversation.message.completed" &&
+				completed.item.kind === "message" &&
+				completed.item.branchNav,
+		).toBeUndefined();
+		expect(f.manager.getEntry(target.id)).toBeUndefined();
+		expect(f.manager.getTreePosition()).toBeUndefined();
 	} finally {
 		projector.dispose();
 		await f.close();

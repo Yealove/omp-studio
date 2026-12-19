@@ -63,9 +63,9 @@ This project is a modified fork of [the-snowpear/omp-studio](https://github.com/
 
 | Baseline | Current |
 |---|---|
-| Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16` (commit `17ea586`) |
+| Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19` (commit `c0167fb`) |
 | Runtime upstream | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0` (commit `a5f826f`) |
-| Shipped Runtime | `19.5.0-studio.20`: Studio overlay + seam patches, built and signed in this repository |
+| Shipped Runtime | `19.5.0-studio.40`: Studio overlay + seam patches, built and signed in this repository |
 
 
 How sync works: upstream changes that merge cleanly are taken through ordinary merges. Studio-owned files live only in `omp-patch/overlay/`, and edits to existing upstream files live only in `omp-patch/patches/*.patch`, maintained with `omp:overlay:apply` and `omp:patches:regen`; `studio-*` tests travel with the overlay.

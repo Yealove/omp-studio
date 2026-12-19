@@ -40,7 +40,6 @@ import type {
   AgentDefinitionsReadModel,
   AgentDefinitionUpsertInput,
   CommandRequestId,
-  IdempotencyKey,
   InteractionId,
   InteractionResponseValue,
   ModelConfigReadModel,
@@ -68,6 +67,7 @@ import type {
   RuntimeUnavailableCode,
   ResidentsReadModel,
   SessionHistoryStatus,
+  SessionId,
   ThreadId,
   WorkspaceId,
   WorkspaceListReadModel,
@@ -86,9 +86,6 @@ import type {
   GitCommitDiffReadModel,
   GitExecuteInput,
   GitOperationResult,
-  GitHubPullRequestListReadModel,
-  GitHubPullRequestDetailReadModel,
-  GitHubChecksReadModel,
   GitHubExecuteInput,
   GitHubOperationResult,
   StudioPlanSaveAndQuitResult,
@@ -99,22 +96,21 @@ import type {
 import type {
   ApprovalMode,
   CommandLedgerEntry,
-  CapabilityManifest,
   ConversationTranscriptPage,
   AgentTranscriptPage,
-  OperatorCommandManifest,
   OperatorStateSnapshot,
   RuntimeBackend,
   RuntimeClassification,
-  RuntimeEpoch,
   RuntimeRejectionCode,
-  RuntimeId,
   SessionTelemetrySnapshot,
   StudioAgentSnapshot,
 } from "@omp-studio/studio-protocol";
 import {
   StudioHostError,
-  type HostBackend,
+  type CatalogChangeEvent,
+  type CatalogDirectoryDetailsResult,
+  type CatalogDirectoryIndexResult,
+  type CatalogMutationHint,
   type RuntimePublication,
   type StudioBtwForward,
   type StudioTanForward,
@@ -270,7 +266,9 @@ export interface HostRuntimeAccess {
    * Optional test/composition seam. When omitted, the facade calls
    * `currentSession()?.readTranscript` / `session.readTranscript`.
    */
+  readonly readBlock?: (input: QueryInput<"session.transcript.readBlock">, signal: AbortSignal) => Promise<QueryResult<"session.transcript.readBlock">>;
   readonly readTranscript?: (input: {
+    readonly contentCursor?: import("@omp-studio/studio-protocol").TranscriptContentCursor;
     readonly cursor?: OpaqueCursor;
     readonly limit?: number;
   }) => Promise<ConversationTranscriptPage>;
@@ -288,6 +286,7 @@ export interface HostRuntimeAccess {
    * facade calls `currentSession()?.readAgentConversation`.
    */
   readonly readAgentConversation?: (input: {
+    readonly contentCursor?: import("@omp-studio/studio-protocol").TranscriptContentCursor;
     readonly agentId: string;
     readonly cursor?: OpaqueCursor;
     readonly limit?: number;
@@ -401,6 +400,29 @@ export interface HostSessionCatalogProvider {
    * undefined when no catalog session derives the given thread id.
    */
   resolveThread?(threadId: string): Promise<Pick<HostCatalogEntry, "sessionId" | "sessionKind"> | undefined>;
+  /** Lightweight metadata + lineage directory index with bounded immutable snapshots. */
+  directoryIndex?(input: {
+    readonly workspaceId: WorkspaceId;
+    readonly status?: "active" | "archived";
+    readonly snapshotId?: string;
+    readonly cursor?: string;
+    readonly limit?: number;
+    readonly includeSessionIds?: readonly SessionId[];
+    readonly excludeSessionIds?: ReadonlySet<string>;
+  }): Promise<CatalogDirectoryIndexResult>;
+  /** On-demand local branch/path details for expanded sessions. */
+  directoryDetails?(input: {
+    readonly workspaceId: WorkspaceId;
+    readonly sessionIds: readonly SessionId[];
+    readonly branchCursor?: string;
+    readonly maxEncodedBytes?: number;
+  }): Promise<CatalogDirectoryDetailsResult>;
+  /** Subscribe to coalesced semantic catalog updates (`history.changed`). */
+  onChanged?(listener: (change: CatalogChangeEvent) => void): () => void;
+  /** Notify the shared catalog index of an explicit Host-side session mutation. */
+  notifyMutated?(hint?: CatalogMutationHint): void;
+  /** Dispose background watchers and cache worker when the owning Host shuts down. */
+  dispose?(): Promise<void> | void;
 }
 
 export type HostManagedSkillSources = (
@@ -411,7 +433,9 @@ export type HostManagedSkillSources = (
 export interface HostSessionArchiveProvider {
   prefetch?(sessionId: string): Promise<ConversationTranscriptReadPage | undefined>;
   readCompaction?(sessionId: string): Promise<import("@omp-studio/studio-protocol").SessionCompactionRead>;
+  readBlock?(input: QueryInput<"session.transcript.readBlock">, signal: AbortSignal): Promise<QueryResult<"session.transcript.readBlock">>;
   readPage(input: {
+    readonly contentCursor?: import("@omp-studio/studio-protocol").TranscriptContentCursor;
     readonly sessionId: string;
     readonly agentId?: string;
     readonly cursor?: OpaqueCursor;
@@ -653,6 +677,8 @@ export interface HostSystemFileService {
 
 /** Host-owned system Git adapter. Repository paths and process details never cross this port. */
 export interface HostGitService {
+  head?(input: QueryInput<"git.repository.head">): Promise<QueryResult<"git.repository.head">>;
+  changesSummary?(input: QueryInput<"git.repository.changesSummary">): Promise<QueryResult<"git.repository.changesSummary">>;
   summary?(input: QueryInput<"git.repository.summary">): Promise<QueryResult<"git.repository.summary">>;
   /**
    * Optional: bounded scan of every repository under one project directory.
@@ -716,6 +742,9 @@ export interface HostGitHubService {
  * aggregates from stats.db. Paths never appear on the public read model.
  */
 export interface HostUsageService {
+  /** Background refresh, never invoked by a snapshot read. */
+  sync?(): Promise<void>;
+  dispose?(): Promise<void>;
   get(): TokenUsageReadModel | Promise<TokenUsageReadModel>;
   openDashboard(): ConfigWriteResult | Promise<ConfigWriteResult>;
   /**
@@ -846,11 +875,6 @@ export function isClientError(value: unknown): value is ClientError {
   const { code, message } = value;
   if (typeof code !== "string" || typeof message !== "string") return false;
   return code in CLIENT_ERROR_CODES;
-}
-
-/** Idempotency-key sentinel helper; non-empty or invalid. */
-export function isValidKey(value: IdempotencyKey): boolean {
-  return typeof value === "string" && value.length > 0;
 }
 
 /**

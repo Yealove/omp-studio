@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer as httpServer, request, type IncomingHttpHeaders, type RequestOptions } from "node:http";
-import { PassThrough, type Duplex } from "node:stream";
+import { once } from "node:events";
+import { PassThrough, Transform, type Duplex } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { configureRemoteProxy } from "../src/remote/host.js";
 import { RemotePeer } from "../src/remote/wire.js";
 import { NetworkStreams } from "../src/remote/network-stream.js";
 import { RemoteNetworkProxy, connectTcp } from "../src/remote/network-proxy.js";
@@ -135,25 +137,6 @@ test("an HTTP rejection is returned without another network route or request rep
   } finally { await proxy.close(); origin.closeAllConnections(); await new Promise<void>(resolve => origin.close(() => resolve())); }
 });
 
-test("resident workers authenticate across vault rotation; only health is public", async () => {
-  const { proxy, received, close } = await fixture();
-  try {
-    const headers = { Authorization: `Bearer ${proxy.brokerToken}` };
-    const snapshot = `${proxy.brokerUrl}/v1/snapshot`;
-    assert.equal((await fetch(snapshot, { headers })).status, 503);
-    proxy.vaultToken = "first";
-    assert.equal((await fetch(snapshot)).status, 401);
-    assert.equal((await fetch(snapshot, { headers: { Authorization: "Bearer wrong" } })).status, 401);
-    assert.equal((await fetch(`${proxy.brokerUrl}/v1/healthz`, { method: "POST" })).status, 401);
-    assert.equal(received.length, 0);
-    assert.equal((await fetch(`${proxy.brokerUrl}/v1/healthz`)).status, 200);
-    assert.equal((await fetch(snapshot, { headers })).status, 200);
-    proxy.vaultToken = "second";
-    assert.equal((await fetch(snapshot, { headers: { Authorization: "Bearer first" } })).status, 401);
-    assert.equal((await fetch(snapshot, { headers })).status, 200);
-    assert.deepEqual(received.map(row => row.authorization), ["Bearer first", "Bearer first", "Bearer second"]);
-  } finally { await close(); }
-});
 test("pinned Bun fetch uses proxy URL credentials without converting them to target credentials", { skip: !process.env.BUN_EXE }, async () => {
   const bun = process.env.BUN_EXE!;
   assert.equal((await execFileAsync(bun, ["--version"], { windowsHide: true })).stdout.trim(), "1.4.4");
@@ -169,4 +152,95 @@ test("pinned Bun fetch uses proxy URL credentials without converting them to tar
     assert.equal(f.received[1]?.authorization, "Bearer bun-model-token");
     assert.ok(f.received.every(headers => headers["proxy-authorization"] === undefined));
   } finally { await f.close(); }
+});
+
+test("only the model proxy password can route gateway names; CONNECT and stale names never enter public fallback", async () => {
+  const f = await fixture("local-only");
+  try {
+    const env = { PI_PROXY_MAGPIE:"other", pi_proxy_provider:"other", no_proxy:"*", NO_PROXY:"*" } as NodeJS.ProcessEnv;
+    configureRemoteProxy(env,f.proxy);
+    assert.equal(env.PI_PROXY_MAGPIE,undefined);
+    assert.equal(env.pi_proxy_provider,undefined);
+    assert.equal(env.no_proxy,undefined);
+    assert.notEqual(env.PI_PROXY,env.HTTP_PROXY);
+    assert.equal(env.HTTP_PROXY,env.HTTPS_PROXY);
+    const host = "gone.gateway.omp.invalid";
+    for (const url of [f.proxy.proxyUrl,f.proxy.modelProxyUrl]) {
+      const {endpoint,authorization} = proxyEndpoint(url);
+      const req = request(endpoint,{method:"CONNECT",path:host + ":80",headers:{"Proxy-Authorization":authorization}});
+      req.end();
+      const [reply,socket] = await once(req,"connect");
+      assert.equal(reply.statusCode,403);
+      socket.destroy();
+    }
+    await assert.rejects(f.proxy.open({host,port:80}));
+    assert.deepEqual(f.calls(),{calls:0,remoteAttempts:0,localAttempts:0});
+  } finally { await f.close(); }
+});
+
+test("unknown services and cancelled late dials cannot fall through to a public socket", async () => {
+  const a = new PassThrough(), b = new PassThrough();
+  const client = new RemotePeer(a,b), server = new RemotePeer(b,a);
+  let dials = 0;
+  const socket = new PassThrough();
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const work = new NetworkStreams(server,async () => { dials++; await ready; return socket; });
+  const target = new NetworkStreams(client);
+  try {
+    await assert.rejects(client.request("network.open",{id:"bogus",service:"typo",host:"public.test",port:443}));
+    assert.equal(dials,0);
+    const cancel = new AbortController();
+    const opened = target.open({host:"public.test",port:443},cancel.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dials,1);
+    cancel.abort();
+    await assert.rejects(opened);
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socket.destroyed,true);
+    assert.equal(work.streams.size + target.streams.size,0);
+  } finally { finish(); client.close(); server.close(); }
+});
+
+test("24 concurrent image streams across a slow negotiated peer leave heartbeat and broker responsive", { timeout:30000 }, async () => {
+  const uplink = new Transform({ transform(bytes,_encoding,done) { setImmediate(() => done(null,bytes)); } });
+  const downlink = new PassThrough();
+  const host = new RemotePeer(uplink,downlink), target = new RemotePeer(downlink,uplink);
+  host.handle(async () => true);
+  await target.request("hello");
+  target.handle(async () => "pong");
+  let bytes = 0;
+  const sender = new NetworkStreams(target);
+  const receiver = new NetworkStreams(host,async (destination,stream) => {
+    if (destination.service === "broker") return new PassThrough();
+    stream.on("data",chunk => {
+      bytes += chunk.length;
+      stream.pause();
+      setTimeout(() => stream.resume(),2);
+    });
+    stream.on("end",() => stream.end("done"));
+  });
+  const image = Buffer.alloc(2*1024*1024,0x41);
+  const model = {service:"model-gateway",routeId:"opaque",revision:1} as const;
+  try {
+    const streams = await Promise.all(Array.from({length:24},() => sender.open(model)));
+    await assert.rejects(sender.open(model));
+    const responses = streams.map(async stream => {
+      const response = once(stream,"data");
+      stream.end(image);
+      assert.equal((await response)[0].toString(),"done");
+      stream.resume();
+    });
+    const heartbeat = host.request("ping",null,5000);
+    const broker = await sender.open({service:"broker",host:"broker",port:80});
+    const response = once(broker,"data");
+    broker.end("health");
+    assert.equal((await response)[0].toString(),"health");
+    assert.equal(await heartbeat,"pong");
+    assert(bytes < 24 * image.length);
+    await Promise.all(responses);
+    assert.equal(bytes,24 * image.length);
+    assert.equal(await host.request("ping"),"pong");
+  } finally { receiver.close(); sender.close(); target.close(); host.close(); }
 });

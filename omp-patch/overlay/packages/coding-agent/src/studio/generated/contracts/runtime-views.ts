@@ -34,8 +34,6 @@ import type { LiveAudioState } from "./live-audio";
 
 import type { ShellVizPreferences, ShellVizPresentation } from "./shell-view";
 
-import type { RuntimeFeatureResultMap } from "./runtime-features";
-
 import type { InteractionForm } from "./forms";
 
 import type { AgentPeersResult } from "./agents-jobs";
@@ -134,6 +132,34 @@ export const WORKBENCH_VIEW_KINDS = [
 	"session.warming.get",
 	"models.presets.list",
 	"search.credentials.list",
+	"worktrees.session.create.status",
+	"skillshare.status",
+	"skillshare.home",
+	"skillshare.search",
+	"skillshare.package",
+	"skillshare.installed",
+	"skillshare.tokens",
+	"skillshare.action",
+	"templates.list",
+	"templates.get",
+	"mcp.runtime.status",
+	"media.models",
+	"media.list",
+	"services.list",
+	"services.logs",
+	"services.leftovers.list",
+	"runtime.models.list",
+	"session.budget.get",
+	"session.tier.get",
+	"session.skills.list",
+	"session.queue.get",
+	"session.sampling.get",
+	"session.accounts.oauth.list",
+	"skills.managed.list",
+	"advisors.config.get",
+	"benchmarks.accounts.read",
+	"live.audio.status",
+	"preferences.features.get",
 ] as const;
 
 export type WorkbenchViewKind = (typeof WORKBENCH_VIEW_KINDS)[number];
@@ -153,8 +179,20 @@ export function isWorkbenchViewKind(kind: string): kind is WorkbenchViewKind {
 	return (WORKBENCH_VIEW_KINDS as readonly string[]).includes(kind);
 }
 
+/** One ordered Base64 fragment. Offsets count encoded characters. */
+export interface ComposerImageStage {
+	kind: "composer.image.stage";
+	sessionId: string;
+	uploadId: string;
+	offset: number;
+	data: string;
+	final: boolean;
+	abort?: boolean;
+}
+
 /** Transient reads, reversible close checks and media negotiation: no payload is persisted in the command ledger. */
 export type RuntimeViewOperation =
+	| ComposerImageStage
 	| {
 			kind: "runtime.views.workbenchRead";
 			sessionId: string;
@@ -276,6 +314,7 @@ export type RuntimeViewOperation =
 			sessionId: string;
 			sourceSessionId?: string;
 			agentId?: string;
+			itemId?: string;
 			toolCallId: string;
 			preferences?: ShellVizPreferences;
 	  }
@@ -284,6 +323,7 @@ export type RuntimeViewOperation =
 			sessionId: string;
 			sourceSessionId?: string;
 			agentId?: string;
+			itemId?: string;
 			toolCallId: string;
 	  }
 	| {
@@ -323,6 +363,9 @@ export interface RuntimeViewResultMap
 		path: string;
 		pending?: boolean;
 	};
+	"composer.image.stage": {
+		staged: boolean;
+	};
 	"composer.mentions.read": ComposerMentionResult;
 	"runtime.close.confirm": {
 		allowed: boolean;
@@ -330,10 +373,24 @@ export interface RuntimeViewResultMap
 	"interaction.form.read": {
 		form: InteractionForm;
 	};
-	"agent.spawn.options.read": RuntimeFeatureResultMap["agent.spawn.options"];
+	"agent.spawn.options.read": {
+		stepsAdvertised: boolean;
+		autoParallel: "off" | "suggest" | "on";
+		effortSelection: boolean;
+		modelSelection: boolean;
+		maxEffort: string;
+		models: Array<{
+			selector: string;
+			name: string;
+			thinkingLevels: readonly string[];
+		}>;
+	};
 	"agent.messages.list": StudioAgentMessages;
 	"agent.peers.list": AgentPeersResult;
-	"session.lease.read": RuntimeFeatureResultMap["session.lease.inspect"];
+	"session.lease.read": {
+		held: string[];
+		unknown: string[];
+	};
 	"extensions.links.list": {
 		schemes: string[];
 	};
@@ -356,6 +413,8 @@ export interface RuntimeViewResultMap
 	"diagnostics.request.read": LiveRequestDiagnostics;
 	"shell.view.read": {
 		available: boolean;
+		itemId?: string;
+		unavailable?: "ambiguous" | "missing" | "disabled" | "unsupported";
 		presentation?: ShellVizPresentation;
 		reason?: string;
 	};
@@ -386,6 +445,7 @@ export const RUNTIME_VIEW_KINDS = [
 	...PROMPT_HISTORY_QUERY_KINDS,
 	...MODEL_SERVICES_QUERY_KINDS,
 	"composer.attachment.import",
+	"composer.image.stage",
 	"composer.mentions.read",
 	"runtime.close.confirm",
 	"interaction.form.read",

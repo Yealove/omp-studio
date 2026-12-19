@@ -500,6 +500,10 @@ export class StudioStateProjector {
 			snapshot.plan = {
 				status: plan.status,
 				...(plan.planFilePath ? { planReference: plan.planFilePath } : {}),
+				...(plan.status === "review" || plan.reviewHidden ? { reviewHidden: !!plan.reviewHidden } : {}),
+				...(plan.body && plan.body.length > PLAN_BODY_MAX_CHARS
+					? { bodyTruncated: true as const, bodyRef: this.#modeService.reviewDocument?.ref }
+					: {}),
 				...(plan.title ? { title: plan.title } : {}),
 				...(plan.body ? { body: truncatePlanBody(plan.body) } : {}),
 			};
@@ -733,7 +737,6 @@ export class StudioStateProjector {
 			this.#speedSession = session;
 			this.#speedSessionId = sessionId;
 			this.#speedTokenizer = undefined;
-			const manager = this.#runtime.sessionManager;
 			this.#generationSpeed = new StudioGenerationSpeedCollector(
 				buildGenerationSpeedTelemetry(sessionId, session.messages, branch),
 				text => {
@@ -743,7 +746,8 @@ export class StudioStateProjector {
 					}
 					return this.#speedTokenizer.tokenizer.countTokens(text);
 				},
-				trace => manager.appendCustomEntry?.(GENERATION_SPEED_ENTRY, { sessionId, trace }),
+				// Worker revival replaces the manager behind the same session slot and id.
+				trace => session.sessionManager?.appendCustomEntry?.(GENERATION_SPEED_ENTRY, { sessionId, trace }),
 			);
 		} else if (branch !== this.#speedBranch) {
 			// Normal appends grow the same read-only view; navigation/rebuild replaces it.

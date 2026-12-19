@@ -9,12 +9,11 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join, relative, resolve } from "node:path";
+import { auditDesktopEntries } from "./audit-desktop.mjs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPeArchitecture, assertRuntimeManifestTarget, resolveTargetArch } from "./windows-architecture.mjs";
 
-const require = createRequire(import.meta.url);
 
 import { REPOSITORY_ROOT, SERIES_JSON_PATH, VENDOR_CODING_AGENT_PACKAGE_JSON, deriveRuntimeVersion } from "./runtime-artifact.mjs";
 import { RUNTIME_PRIVATE_KEY_FILE, RUNTIME_PUBLIC_KEY_FILE } from "./runtime-signing-keys.mjs";
@@ -173,6 +172,24 @@ export function assertWindowsPtyHelper(unpackedDir, arch = "x64") {
   }
 }
 
+/** Windows 11 Snap Layouts native N-API addon must stay unpacked outside asar with matching PE arch. */
+export function assertWindowsSnapLayoutAddon(unpackedDir, arch) {
+  const candidates = [
+    join(unpackedDir, "resources", "app.asar.unpacked", "dist", "native", "win32-snap-layout.node"),
+    join(unpackedDir, "resources", "app", "dist", "native", "win32-snap-layout.node"),
+  ];
+  const found = candidates.find(file => existsSync(file) && statSync(file).isFile());
+  if (!found) {
+    throw new Error("Windows Snap Layouts addon dist/native/win32-snap-layout.node is missing outside asar.");
+  }
+  const processes = join(dirname(found), "win32-process.node");
+  if (!existsSync(processes)) throw new Error("Windows win32-process.node is missing outside asar.");
+  if (arch) {
+    assertPeArchitecture(found, arch);
+    assertPeArchitecture(processes, arch);
+  }
+}
+
 /**
  * @param {string} outputDir
  * @returns {{ installerExe: string, unpackedDir: string, notes: string[] }}
@@ -207,36 +224,8 @@ export function auditInstallerOutput(outputDir = defaultInstallerOutputDirectory
   }
   notes.push("renderer extraResources + CSP");
 
-  const asarPath = join(unpackedDir, "resources", "app.asar");
-  const unpackedApp = join(unpackedDir, "resources", "app");
-  const preloadUnpacked = join(unpackedDir, "resources", "app.asar.unpacked", "dist", "preload.cjs");
-  let preloadOk = existsSync(preloadUnpacked) || existsSync(join(unpackedApp, "dist", "preload.cjs"));
-  if (!preloadOk && existsSync(asarPath)) {
-    preloadOk = require("@electron/asar").extractFile(asarPath, "dist/preload.cjs").length > 0;
-  }
-  if (!preloadOk) {
-    throw new Error("Sandboxed preload dist/preload.cjs is not in the packaged app.");
-  }
-  notes.push("preload.cjs present");
-
-  let mainOk = false;
-  const appPkgPath = join(unpackedApp, "package.json");
-  if (existsSync(appPkgPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(appPkgPath, "utf8"));
-      mainOk = pkg.main === "./dist/src/main.js";
-    } catch {
-      mainOk = false;
-    }
-  } else if (existsSync(asarPath)) {
-    const content = require("@electron/asar").extractFile(asarPath, "package.json");
-    const pkg = JSON.parse(content.toString("utf8"));
-    mainOk = pkg.main === "./dist/src/main.js";
-  }
-  if (!mainOk) {
-    throw new Error("Packaged app package.json main entrypoint must be './dist/src/main.js'.");
-  }
-  notes.push("package.json main is ./dist/src/main.js");
+  auditDesktopEntries(join(unpackedDir, "resources"), { allowLoose: true });
+  notes.push("main, preload, Web and remote Hosts, archive Workers and PTY service");
 
   const versionsRoot = join(unpackedDir, "runtime", "versions");
   if (!existsSync(versionsRoot)) {
@@ -300,6 +289,8 @@ export function auditInstallerOutput(outputDir = defaultInstallerOutputDirectory
 
   assertWindowsPtyHelper(unpackedDir, targetArch);
   if (targetArch !== "arm64") notes.push("Windows 10 WinPTY helper present outside asar");
+  assertWindowsSnapLayoutAddon(unpackedDir, targetArch);
+  notes.push("Windows Snap Layouts N-API addon present outside asar");
 
   const product = JSON.parse(readFileSync(join(REPOSITORY_ROOT, "package.json"), "utf8"));
   const installerExe = findInstallerExecutable(outputDir, product.version, targetArch);

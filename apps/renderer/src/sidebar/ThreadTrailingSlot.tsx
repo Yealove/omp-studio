@@ -16,6 +16,7 @@ export type ThreadTrailingSlotProps = { readonly state: ThreadTrailingState };
 /** The single right-hand metadata/status slot for every sidebar thread row. */
 export function ThreadTrailingSlot({ state }: ThreadTrailingSlotProps) {
   const { t } = useI18n();
+  if (state.kind === "archiving") return <span className="spinner" role="status" aria-label={t("sidebar.archiving")} />;
   if (state.kind === "running" || state.kind === "none") return null;
   if (state.kind === "time") return <span className="t-meta">{state.label}</span>;
   if (state.kind === "draft-icon") {

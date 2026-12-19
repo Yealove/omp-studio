@@ -1,4 +1,4 @@
-import type { RuntimeFeatureResultMap } from "@omp-studio/studio-protocol";
+import type { RuntimeViewResultMap } from "@omp-studio/studio-protocol";
 import { PREVIEW_TASK_SPAWN_OPTIONS } from "./preview/taskSpawnPreview";
 import { SlidingTabs } from "./SlidingTabs";
 import { AppSelect } from "./AppSelect";
@@ -35,7 +35,7 @@ import { hubFaceClass, useHubChatCloseMotion } from "./agents/hub/useHubChatMoti
 import { AgentCard, EmptyBlock, KbdHint, TreeGroup } from "./agents/hub/AgentCards";
 import { HubAgentOverview } from "./agents/hub/HubAgentOverview";
 import { HubDossierHead, HubSigil, HubStatusPill } from "./agents/hub/HubDossier";
-import { HubJobRow } from "./agents/hub/HubJobRow";
+import { HubJobRow, jobTreePositions, type HubJobTreePos } from "./agents/hub/HubJobRow";
 import { TaskAssignmentEditor, createTaskStep, type TaskAssignmentMode, type TaskStepDraft } from "./agents/TaskAssignmentEditor";
 import { TaskStepsView } from "./agents/TaskStepsView";
 import { previewTaskStepsForAgent } from "./preview/taskStepsPreview";
@@ -122,7 +122,7 @@ export function AgentHubPage({
   const [spawnModel, setSpawnModel] = useState("");
   const [spawnMode, setSpawnMode] = useState<TaskAssignmentMode>("single");
   const [spawnSteps, setSpawnSteps] = useState<TaskStepDraft[]>(() => [createTaskStep()]);
-  const [spawnOptions, setSpawnOptions] = useState<RuntimeFeatureResultMap["agent.spawn.options"]>();
+  const [spawnOptions, setSpawnOptions] = useState<RuntimeViewResultMap["agent.spawn.options.read"]>();
   const [spawnOptionsError, setSpawnOptionsError] = useState("");
   const spawnLock = useRef(false);
   const spawnEpoch = useRef(0);
@@ -289,7 +289,7 @@ export function AgentHubPage({
     setSpawnOptions(undefined); setSpawnOptionsError(""); setSpawnModel(""); setSpawnEffort("");
     if (modal?.kind !== "spawn" || !spawnDefinition) return;
     if (preview) { setSpawnOptions(PREVIEW_TASK_SPAWN_OPTIONS); return; }
-    if (!client || !snapshot?.sessionId || missingCap(capabilities, "agent.spawn.options")) return;
+    if (!client || !snapshot?.sessionId || missingCap(capabilities, "agent.spawn.options.read")) return;
     void client.query("agent.spawn.options.read", { sessionId: snapshot.sessionId, definition: spawnDefinition }).then(result => { if (alive) setSpawnOptions(result); }).catch(error => { if (alive) setSpawnOptionsError(error instanceof Error ? error.message : String(error)); });
     return () => { alive = false; };
   }, [modal?.kind, spawnDefinition, client, snapshot?.sessionId, capabilities, preview]);
@@ -1154,7 +1154,7 @@ export function AgentHubPage({
       />
     );
   };
-  const renderJobRow = (row: JobTreeRow<HubJob>, agent?: HubAgent) => <HubJobRow key={row.job.id} selectedJobId={selectedJobId} setSelectedJobId={setSelectedJobId} zh={zh} preview={preview} viewingLive={viewingLive} commandBusy={commandBusy} connOnline={connOnline} client={client} capabilities={capabilities} cancelJob={cancelJob} parentSessionId={parentSessionId} snapshot={snapshot} resyncRequired={resyncRequired} row={row} agent={agent} />;
+  const renderJobRow = (row: JobTreeRow<HubJob>, agent?: HubAgent, tree?: HubJobTreePos, index?: number) => <HubJobRow key={row.job.id} tree={tree} index={index} selectedJobId={selectedJobId} setSelectedJobId={setSelectedJobId} zh={zh} preview={preview} viewingLive={viewingLive} commandBusy={commandBusy} connOnline={connOnline} client={client} capabilities={capabilities} cancelJob={cancelJob} parentSessionId={parentSessionId} snapshot={snapshot} resyncRequired={resyncRequired} row={row} agent={agent} />;
 
   const renderJobs = (agent?: HubAgent) => {
     // Subagent jobs nest under the task job that runs the subagent; an agent's
@@ -1162,19 +1162,44 @@ export function AgentHubPage({
     const rows = agent
       ? agentJobTree(mapped.jobs, mapped.jobAgents, agent.id)
       : buildJobTree(mapped.jobs, mapped.jobAgents);
+    const tree = jobTreePositions(rows);
+    const tally = (status: HubJob["status"]) => rows.filter((row) => row.job.status === status).length;
+    const tallies = [
+      { status: "running", tone: "running", label: zh ? "运行中" : "Running", count: tally("running") + tally("queued") },
+      { status: "completed", tone: "done", label: zh ? "已完成" : "Done", count: tally("completed") },
+      { status: "failed", tone: "failed", label: zh ? "失败" : "Failed", count: tally("failed") },
+      { status: "cancelled", tone: "muted", label: zh ? "已取消" : "Cancelled", count: tally("cancelled") },
+    ] as const;
     return (
       <>
-        <div className="hub-cap-note" style={{ marginBottom: "var(--sp-8)" }}>
-          <Icon name="lock" extra="sm" />
-          {missingCap(capabilities, "job.cancel")
-            ? contract.cancel
-            : zh
-              ? "取消走 runtime 确认门；运行中的 job 才可取消（owner-scoped）"
-              : "Cancellation goes through the runtime confirmation gate; only running jobs can be cancelled (owner-scoped)"}
+        <div className="hjob-toolbar">
+          {rows.length ? (
+            <div className="hjob-tallies" role="list" aria-label={zh ? "任务状态统计" : "Job status counts"}>
+              <span className="hjob-tally is-total" role="listitem">
+                <b>{rows.length}</b>
+                <span>{zh ? "个任务" : rows.length === 1 ? "job" : "jobs"}</span>
+              </span>
+              {tallies.map((item) => (
+                <span key={item.status} className="hjob-tally" role="listitem" data-tone={item.tone} data-zero={item.count === 0 || undefined}>
+                  <i className="hjob-tally-dot" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  <b>{item.count}</b>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div className="hub-cap-note hjob-note">
+            <Icon name="lock" extra="sm" />
+            {missingCap(capabilities, "job.cancel")
+              ? contract.cancel
+              : zh
+                ? "取消走 runtime 确认门；运行中的 job 才可取消（owner-scoped）"
+                : "Cancellation goes through the runtime confirmation gate; only running jobs can be cancelled (owner-scoped)"}
+          </div>
         </div>
         {rows.length ? (
           <div className="hub-job-tree">
-            {rows.map((row) => renderJobRow(row, agent))}
+            {rows.map((row, index) => renderJobRow(row, agent, tree[index], index))}
           </div>
         ) : (
           <EmptyBlock

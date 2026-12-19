@@ -60,11 +60,13 @@ export interface OperatorCommandManifest {
 
 /** Negotiated enhancements, not baseline requirements: older runtimes remain usable. */
 export const OPTIONAL_SESSION_CAPABILITIES = [
+  "session.transcript.readBlock",
   "session.rewind",
   "session.fork.nonDestructive",
 ] as const;
 
 export const FULL_PARITY_REQUIRED_CAPABILITIES = [
+  "turn.submit",
   "core.prompt",
   "core.steer",
   "core.followUp",

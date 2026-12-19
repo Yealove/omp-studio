@@ -7,20 +7,20 @@ import { registerFileOpener } from "../files/fileLinks";
 import { registerFileBrowser } from "../fileBrowser/fileBrowserLinks";
 import { invalidateFilePathKinds, registerPathResolver } from "../files/pathResolution";
 
-import { SpillViewer } from "./SpillLink";
-import { MarkdownInline, MarkdownText } from "./markdown";
+import { InternalResourceRouter } from "../content/resourceRoutes";
+import { ContentInline, ContentView } from "../content";
 
 vi.mock("../conversationWorkspace/Context", () => ({ useConversationView: () => ({ document: { id: "markdown-tests", ref: { targetId: "markdown-host", workspaceId: "markdown-workspace" } } }) }));
 const owner = "markdown-tests", stops: (() => void)[] = [];
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("link", { name })));
-const markdown = (text: string, language: "zh" | "en" = "zh", preview = false) => <PreviewSurface preview={preview}><I18nProvider forcedLanguage={language}><MarkdownText text={text} /></I18nProvider></PreviewSurface>;
+const markdown = (text: string, language: "zh" | "en" = "zh", preview = false) => <PreviewSurface preview={preview}><I18nProvider forcedLanguage={language}><ContentView text={text} /></I18nProvider></PreviewSurface>;
 afterEach(() => { cleanup(); for (const stop of stops.splice(0)) stop(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("MarkdownInline", () => {
   it("drops javascript and other unsafe hrefs that Ask cards would otherwise render", () => {
     const { container } = render(
-      <MarkdownInline text={'click [here](javascript:alert(1)) and [docs](https://example.com/a)'} />,
+      <ContentInline text={'click [here](javascript:alert(1)) and [docs](https://example.com/a)'} />,
     );
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
     expect(container.querySelectorAll("a")).toHaveLength(1);
@@ -30,7 +30,7 @@ describe("MarkdownInline", () => {
 
   it("opens current and legacy spill URIs written as inline code", () => {
     const open = vi.fn();
-    render(<SpillViewer.Provider value={open}><MarkdownInline text={"`local://7.log` and `artifact://8`"} /></SpillViewer.Provider>);
+    render(<InternalResourceRouter.Provider value={{ preview: false, read: open }}><ContentInline text={"`local://7.log` and `artifact://8`"} /></InternalResourceRouter.Provider>);
     for (const uri of ["local://7.log", "artifact://8"]) {
       fireEvent.click(screen.getByRole("button", { name: uri }));
       expect(open).toHaveBeenLastCalledWith(uri);
@@ -40,9 +40,9 @@ describe("MarkdownInline", () => {
   it("routes proc, git, session and multi-level mr URIs inside Studio without external URL opening", () => {
     const open = vi.fn(), openUrl = vi.fn();
     (globalThis as unknown as { ompStudioChrome?: { openUrl: typeof openUrl } }).ompStudioChrome = { openUrl };
-    render(<SpillViewer.Provider value={open}><I18nProvider forcedLanguage="en"><MarkdownText text={
+    render(<InternalResourceRouter.Provider value={{ preview: false, read: open }}><I18nProvider forcedLanguage="en"><ContentView text={
       "[output](proc://build/streams/0) · [branch](git://branch/main) · [session](session://01JDEMO0000000000000000000) · [merge request](mr://gitlab.example.com/group/subgroup/project/41/diff/all)"
-    } /></I18nProvider></SpillViewer.Provider>);
+    } /></I18nProvider></InternalResourceRouter.Provider>);
     fireEvent.click(screen.getByRole("button", { name: "output" }));
     fireEvent.click(screen.getByRole("button", { name: "branch" }));
     fireEvent.click(screen.getByRole("button", { name: "session" }));
@@ -58,26 +58,47 @@ describe("MarkdownInline", () => {
     delete (globalThis as unknown as { ompStudioChrome?: unknown }).ompStudioChrome;
   });
 
-  it("renders http images only", () => {
-    const { container } = render(
-      <MarkdownInline text={'![ok](https://example.com/a.png) ![bad](file:///C:/secret.png)'} />,
-    );
-    const images = container.querySelectorAll("img");
-    expect(images).toHaveLength(1);
-    expect(images[0]?.getAttribute("src")).toBe("https://example.com/a.png");
+  it("keeps remote Markdown and HTML images inert until activation", () => {
+    const open = vi.fn();
+    vi.stubGlobal("ompStudioChrome", { files: { open } });
+    const { container } = render(<ContentInline text={'![ok](https://example.com/a.png) ![bare](//example.org/b.png)\n\n<img src="//example.net/test" alt="HTML">'} />);
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+    expect(screen.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual([
+      "https://example.com/a.png", "https://example.org/b.png", "https://example.net/test",
+    ]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("uses issued image URLs directly without re-opening a workspace file", () => {
+    const open = vi.fn();
+    vi.stubGlobal("ompStudioChrome", { files: { open } });
+    const urls = ["omp-file://viewer/signed", "omp-artifact://id/image", "blob:local", "data:image/png;base64,YQ=="];
+    const { container } = render(markdown(urls.map(url => `![a](${url})`).join(" ")));
+    expect(Array.from(container.querySelectorAll("img"), img => img.getAttribute("src"))).toEqual(urls);
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
 describe("AI Markdown file references", () => {
+  it("never mounts a file probe for ordinary identifiers", async () => {
+    vi.useFakeTimers();
+    const resolve = vi.fn(async () => []);
+    stops.push(registerPathResolver(owner, resolve));
+    const view = render(markdown(["src", "count", "modelName", "client.query", "npm run check", "1.25", "RSA/ECB/PKCS1Padding"].map(word => "`" + word + "`").join(" ")));
+    await advance(1200);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".file-path-reference")).toBeNull();
+  });
+
   it("waits for the Host and links actual bare files and directories while keeping API text plain", async () => {
     vi.useFakeTimers();
     const paths = ["App.vue", "Main.kt", "Cargo.lock", "tsconfig.jsonc", ".env.local"];
-    const resolve = vi.fn(async (batch: readonly string[]) => batch.map(path => ({ path, kind: path === "src" ? "directory" as const : paths.includes(path) ? "file" as const : "missing" as const })));
+    const resolve = vi.fn(async (batch: readonly string[]) => batch.map(path => ({ path, kind: path === "src/" ? "directory" as const : paths.includes(path) ? "file" as const : "missing" as const })));
     stops.push(registerPathResolver(owner, resolve));
-    const view = render(markdown([...paths, "src", "client.query", "RSA/ECB/PKCS1Padding", "not-a-file.json"].map(path => `\`${path}\``).join(" · ")));
+    const view = render(markdown([...paths, "src/", "client.query", "RSA/ECB/PKCS1Padding", "not-a-file.json"].map(path => `\`${path}\``).join(" · ")));
     expect(screen.queryAllByRole("link")).toHaveLength(0);
     await advance(40);
-    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual([...paths, "src"]);
+    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual([...paths, "src/"]);
     expect(view.container.textContent).toContain("RSA/ECB/PKCS1Padding");
   });
 
@@ -160,7 +181,7 @@ describe("AI Markdown file references", () => {
     expect(view.container.querySelector("pre .file-reference")).toBeNull();
     await advance(1200);
     expect(resolve).not.toHaveBeenCalled();
-    view.rerender(<MarkdownText text="```\ncat docs/README.md" streaming />);
+    view.rerender(<ContentView text="```\ncat docs/README.md" streaming />);
     expect(view.container.querySelector("pre .file-reference")).toBeNull();
     view.rerender(markdown("```\ncat docs/README.md\n```"));
     expect(view.container.querySelector("pre .file-reference")).toBeNull();
@@ -226,10 +247,10 @@ describe("AI Markdown file references", () => {
   it("uses fixtures for preview file and directory links and keeps ordinary code plain", async () => {
     const resolve = vi.fn(async () => []), open = vi.fn(), folder = vi.fn();
     stops.push(registerPathResolver(owner, resolve), registerFileOpener(owner, open), registerFileBrowser(owner, folder));
-    render(markdown("`docs/README.md` · `docs` · `client.query` · `not-a-file.json` · [missing folder](unknown/)", "en", true));
-    await click("docs/README.md"); await click("docs");
+    render(markdown("`docs/README.md` · `docs/` · `client.query` · `not-a-file.json` · [missing folder](unknown/)", "en", true));
+    await click("docs/README.md"); await click("docs/");
     expect(open).toHaveBeenCalledWith({ path: "docs/README.md", workspaceId: "markdown-workspace", targetId: "markdown-host" });
-    expect(folder).toHaveBeenCalledWith({ path: "docs", workspaceId: "markdown-workspace", targetId: "markdown-host" });
+    expect(folder).toHaveBeenCalledWith({ path: "docs/", workspaceId: "markdown-workspace", targetId: "markdown-host" });
     expect(screen.queryByRole("link", { name: "client.query" })).toBeNull();
     expect(screen.queryByRole("link", { name: "not-a-file.json" })).toBeNull();
     expect(screen.queryByRole("link", { name: "missing folder" })).toBeNull();

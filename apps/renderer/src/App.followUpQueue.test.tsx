@@ -4,7 +4,8 @@ import { StudioClientImpl } from "@omp-studio/client";
 import { contractFixtures } from "@omp-studio/testkit";
 import type { ClientBootstrap, ClientEvent, ClientTransport, ConversationMessageItem, QueryInput } from "@omp-studio/client-contract";
 import { App } from "./App";
-import { __resetAppSettingsForTests } from "./settings/appSettings";
+import { __resetComposerDraftBooksForTests } from "./composer/draftStore";
+import { __resetAppSettingsForTests, updateAppSettings } from "./settings/appSettings";
 import { STARTUP_NOTICE_ID, STARTUP_NOTICE_STORAGE_KEY } from "./settings/startupNotice";
 import { PREVIEW_MODE_STORAGE_KEY } from "./preview/mode";
 
@@ -15,6 +16,7 @@ afterEach(async () => {
   cleanup();
   window.dispatchEvent(new Event("pagehide"));
   for (const client of clients.splice(0)) await client.close();
+  __resetComposerDraftBooksForTests();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   __resetAppSettingsForTests(null);
@@ -22,11 +24,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean }) {
+function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean; readonly stageImages?: boolean }) {
   const fixture = structuredClone(contractFixtures.bootstrap);
   const workspaceId = fixture.residents!.residents[0]!.workspaceId;
-  // Capability manifest without legacy `session.queue.list`, matching modern Runtimes (`core.followUp` + `session.queue.get`).
-  const capabilities = fixture.capabilityManifest.capabilities.filter((cap) => cap.id !== "session.queue.list");
+  const capabilities = [...fixture.capabilityManifest.capabilities];
+  if (options?.stageImages) capabilities.push({ id: "composer.image.stage", grade: "stable", version: 1, evidence: "test" });
   if (!capabilities.some((cap) => cap.id === "core.followUp")) {
     capabilities.push({ id: "core.followUp", grade: "stable", version: 1, evidence: "test" });
   }
@@ -51,6 +53,7 @@ function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean }) 
   const listeners = new Set<(event: ClientEvent) => void>();
   let current: ClientBootstrap = {
     ...fixture,
+    conversationSubmit: true,
     capabilityManifest: manifest,
     cursor: "0" as never,
     selected: { ...fixture.selected, workspaceId },
@@ -78,6 +81,7 @@ function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean }) 
       return () => listeners.delete(listener);
     },
     query: async (request) => {
+      if (request.queryName === "conversation.image.stage") calls.push({ name: request.queryName, input: request.input });
       if (request.queryName === "capabilities.get") {
         return { ok: true, queryName: request.queryName, result: current.capabilityManifest } as never;
       }
@@ -115,6 +119,8 @@ function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean }) 
         current = { ...current, snapshot, stateVersion: snapshot.stateVersion };
         emit({ kind: "snapshot", snapshot });
         result = { queued: true, pendingMessages: queuedEntries.length };
+      } else if (request.commandName === "conversation.submit") {
+        result = { ...request.input, phase: "queued" };
       } else if (request.commandName === "core.prompt" && options?.degradedPrompt === true) {
         const text = (request.input as { text: string }).text;
         queuedEntries.push({ id: `q-${queuedEntries.length + 1}`, kind: "followUp", text, imageCount: 0 });
@@ -187,7 +193,8 @@ function createFollowUpHarness(options?: { readonly degradedPrompt?: boolean }) 
   };
 }
 
-async function mountApp(client: StudioClientImpl) {
+async function mountApp(client: StudioClientImpl, preview = false) {
+  if (preview) window.history.replaceState(null, "", "/?preview=1");
   localStorage.setItem(STARTUP_NOTICE_STORAGE_KEY, STARTUP_NOTICE_ID);
   localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, "0");
   __resetAppSettingsForTests(JSON.stringify({ language: "en", restoreLastSession: false, startupPage: "workbench" }));
@@ -197,11 +204,35 @@ async function mountApp(client: StudioClientImpl) {
   HTMLElement.prototype.scrollTo = vi.fn();
   render(<App client={client} />);
   await waitFor(() => expect(document.querySelector("#workbench")).not.toBeNull());
-  await screen.findByText("Initial task");
+  if (!preview) await screen.findByText("Initial task");
 }
 
 describe("queued follow-up timeline isolation", () => {
-  it("queues Enter during streaming via core.followUp without rendering an optimistic user bubble until dequeued", async () => {
+  it("preserves three pathless screenshots through staged uploads", async () => {
+    const harness = createFollowUpHarness({ degradedPrompt: true, stageImages: true });
+    await mountApp(harness.client, false);
+    const editor = document.querySelector<HTMLElement>('.chip-composer-editor[contenteditable="true"]')!;
+    editor.focus();
+    editor.textContent = "你看看";
+    fireEvent.input(editor);
+    const files = [1, 2, 3].map(n => new File([new Uint8Array(300 * 1024).fill(n)], "image.png", { type: "image/png" }));
+    fireEvent.paste(editor, { clipboardData: { files, getData: () => "" } });
+    await waitFor(() => expect(editor.querySelectorAll(".cm-chip-image")).toHaveLength(3));
+    await act(async () => { fireEvent.keyDown(editor, { key: "Enter" }); });
+    await waitFor(() => expect(harness.calls.filter(call => call.name === "conversation.submit")).toHaveLength(1));
+    const chunks = harness.calls.filter(call => call.name === "conversation.image.stage")
+      .map(call => call.input as QueryInput<"conversation.image.stage">);
+    expect(chunks).toHaveLength(3);
+    const { prompt } = harness.calls.find(call => call.name === "conversation.submit")!.input as { prompt: unknown };
+    expect(prompt).toMatchObject({
+      text: expect.stringContaining("你看看"),
+      images: chunks.map(({ uploadId }) => ({ type: "stagedImage", mimeType: "image/png", uploadId })),
+    });
+    expect(JSON.stringify(prompt).length).toBeLessThan(1024);
+    expect(chunks.map(({ data }) => atob(data).charCodeAt(0))).toEqual([1, 2, 3]);
+  });
+
+  it("queues Ctrl+Enter during streaming via core.followUp without rendering an optimistic user bubble until dequeued", async () => {
     const harness = createFollowUpHarness();
     await mountApp(harness.client);
 
@@ -209,7 +240,7 @@ describe("queued follow-up timeline isolation", () => {
     editor.textContent = "Queued mid-stream follow-up";
     fireEvent.input(editor);
     await act(async () => {
-      fireEvent.keyDown(editor, { key: "Enter" });
+      fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
     });
 
     await waitFor(() => expect(harness.calls.some((call) => call.name === "core.followUp")).toBe(true));
@@ -224,7 +255,7 @@ describe("queued follow-up timeline isolation", () => {
     expect(timeline.querySelectorAll(".ev-user")).toHaveLength(2);
   });
 
-  it("drops the optimistic pending row when core.prompt degrades to a queued follow-up (started: false)", async () => {
+  it("keeps an optimistic pending row until the Host dispatches the message", async () => {
     const harness = createFollowUpHarness({ degradedPrompt: true });
     await mountApp(harness.client);
 
@@ -235,10 +266,10 @@ describe("queued follow-up timeline isolation", () => {
       fireEvent.keyDown(editor, { key: "Enter" });
     });
 
-    await waitFor(() => expect(harness.calls.some((call) => call.name === "core.prompt")).toBe(true));
+    await waitFor(() => expect(harness.calls.some((call) => call.name === "conversation.submit")).toBe(true));
     await waitFor(() => {
       const timeline = document.querySelector<HTMLElement>("#convoScroll")!;
-      expect(timeline.querySelectorAll(".ev-user")).toHaveLength(1);
+      expect(timeline.querySelectorAll(".ev-user")).toHaveLength(2);
     });
   });
 });

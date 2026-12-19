@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import type { StudioClient } from "@omp-studio/client-contract";
+import type { OmpStudioStartupApi } from "../../desktop/src/startup-progress-shared";
 import type { OmpStudioDesktopApi, MobileAccessApi } from "@omp-studio/transport-desktop";
 
 declare global {
@@ -32,6 +33,7 @@ declare global {
    * entry then degrades to L0 instead of guessing a machine class.
    */
   var ompStudioPerf: import("../../desktop/src/perf-profile-shared").OmpStudioPerfApi | undefined;
+  var ompStudioStartup: OmpStudioStartupApi | undefined;
 
   /**
    * Window-chrome helpers (not the Host transport). Theme sync talks to the
@@ -63,6 +65,7 @@ declare global {
   var ompStudioChrome:
     | (Partial<import("../../desktop/src/dictation-audio-shared").DictationAudioApi> & {
         files?: import("../../desktop/src/file-viewer-shared").FileViewerDesktopApi;
+        readonly supportsFloatTopmost?: boolean;
         prepareFloatWindow?(input: import("../../desktop/src/floating-windows-shared").FloatWindowPrepare): Promise<import("../../desktop/src/floating-windows-shared").FloatWindowTicket>;
         controlFloatWindow?(input: import("../../desktop/src/floating-windows-shared").FloatWindowControl): Promise<void>;
         onFloatWindow?(listener: (event: import("../../desktop/src/floating-windows-shared").FloatWindowEvent) => void): () => void;
@@ -75,7 +78,6 @@ declare global {
         onPrediction?(listener:(event:import("@omp-studio/studio-protocol").PredictionEvent)=>void):()=>void;
         managedBrowser?: import("@omp-studio/studio-protocol").ManagedBrowserApi;
         attachBrowserObservation?(input: { observationId: string; sessionId: string; tabId: string; generation?: string }): Promise<{ ok: boolean; message?: string }>;
-        readComputerCapture?(input: { captureId: string; sessionId: string; targetId: string }): Promise<{ ok: true; data: ArrayBuffer; width: number; height: number } | { ok: false; message: string }>;
         readComputerFrame?(input: { scopeSessionId: string; frameId: string; origin: "local" }): Promise<{ ok: true; data: ArrayBuffer; width: number; height: number; mimeType: "image/png"; artifactId?: string } | { ok: false; message: string }>;
         saveComputerFrame?(input: { scopeSessionId: string; frameId: string; origin: "local" }): Promise<{ ok: true; artifactId: string } | { ok: false; message: string }>;
         controlBrowserObservation?(input: { observationId: string; input: import("@omp-studio/studio-protocol").BrowserObservationInput }): Promise<{ ok: boolean; message?: string }>;
@@ -104,6 +106,12 @@ declare global {
         setLanguage?(locale: "zh" | "en"): Promise<void>;
         /** Fixed by the preload; read it through `src/platform.ts`. Absent on older installs. */
         readonly platform?: "win32" | "darwin" | "linux";
+        /** True when the renderer draws the window minimize / maximize / close buttons (Windows). */
+        readonly usesCustomWindowControls?: boolean;
+        windowControl?(action: import("../../desktop/src/window-controls-shared").WindowControlAction): Promise<void>;
+        getWindowControlsState?(): Promise<import("../../desktop/src/window-controls-shared").WindowControlsState>;
+        setWindowMaximizeRect?(rect: import("../../desktop/src/window-controls-shared").WindowMaximizeButtonRect | null): Promise<void>;
+        onWindowControlsState?(listener: (state: import("../../desktop/src/window-controls-shared").WindowControlsState) => void): () => void;
         /** macOS menu bar commands (allowlisted ids from Main). */
         onMenuCommand?(listener: (command: "app.settings" | "file.newChat" | "file.openProject" | "view.commandPalette" | "view.toggleSidebar" | "view.toggleBottomPanel" | "view.toggleSkills" | "help.shortcuts" | "help.tutorial") => void): () => void;
         /** macOS microphone permission (TCC); Windows always reports granted. */

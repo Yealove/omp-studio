@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/cli.ts b/packages/coding-agent/src/cli.ts
-index 7bbbd80c1b..6ab3be3277 100755
+index 7bbbd80c1b..933e107f48 100755
 --- a/packages/coding-agent/src/cli.ts
 +++ b/packages/coding-agent/src/cli.ts
 @@ -58,6 +58,8 @@ import {
@@ -61,15 +61,7 @@ index 7bbbd80c1b..6ab3be3277 100755
  	if (arg === TINY_WORKER_ARG) {
  		await runTinyWorker();
  		return true;
-@@ -277,6 +299,7 @@ async function runWorkerEntrypoint(arg: string | undefined): Promise<boolean> {
- 	if (arg === COMPUTER_WORKER_ARG) {
- 		const parentPort = getWorkerParentPort();
- 		if (parentPort) installWorkerInbox(parentPort);
-+		require("./studio/runtime-ports");
- 		const { startComputerWorker } = await import("./tools/computer/worker-entry");
- 		startComputerWorker();
- 		return true;
-@@ -290,6 +313,7 @@ async function runWorkerEntrypoint(arg: string | undefined): Promise<boolean> {
+@@ -290,6 +312,7 @@ async function runWorkerEntrypoint(arg: string | undefined): Promise<boolean> {
  	if (arg === SUBAGENT_WORKER_ARG) {
  		const parentPort = getWorkerParentPort();
  		if (parentPort) installWorkerInbox(parentPort);
@@ -77,7 +69,7 @@ index 7bbbd80c1b..6ab3be3277 100755
  		await import("./thread/subagent-worker-entry");
  		return true;
  	}
-@@ -375,6 +399,11 @@ async function runWorkerEntrypoint(arg: string | undefined): Promise<boolean> {
+@@ -375,6 +398,11 @@ async function runWorkerEntrypoint(arg: string | undefined): Promise<boolean> {
  		await runAutoUpdateWorker();
  		return true;
  	}
@@ -89,7 +81,7 @@ index 7bbbd80c1b..6ab3be3277 100755
  	return false;
  }
  
-@@ -620,7 +649,10 @@ export async function runCli(argv: string[]): Promise<void> {
+@@ -620,7 +648,10 @@ export async function runCli(argv: string[]): Promise<void> {
  		if (!Bun.isMainThread) listenForPerfWindows(workerSelector);
  		// Invoke dispatch first so its inbox is installed before asynchronous
  		// process-name setup yields; neither dependency belongs in prepaint.
@@ -101,7 +93,7 @@ index 7bbbd80c1b..6ab3be3277 100755
  		if (!dispatched) {
  			process.stderr.write(`Error: unknown worker selector: ${workerSelector}\n`);
  			process.exitCode = 1;
-@@ -672,6 +704,14 @@ export async function runCli(argv: string[]): Promise<void> {
+@@ -672,6 +703,14 @@ export async function runCli(argv: string[]): Promise<void> {
  	// A failed install is reported once the launch has a warning sink (`main.ts`,
  	// `ensureSqliteLockShim`); this module stays free of pi-utils' env snapshot.
  	if (isProcessEntry && !helpOrVersion) installSqliteLockShim();
@@ -258,7 +250,7 @@ index af3a5e17cd..bf91ba0dfa 100644
  		config: Flags.string({
  			description: "Load an extra config.yml-style overlay for this run (repeatable)",
 diff --git a/packages/coding-agent/src/config/models-config-schema-bundle.ts b/packages/coding-agent/src/config/models-config-schema-bundle.ts
-index b54c444874..343a49730c 100644
+index b54c444874..a7693aac03 100644
 --- a/packages/coding-agent/src/config/models-config-schema-bundle.ts
 +++ b/packages/coding-agent/src/config/models-config-schema-bundle.ts
 @@ -143,6 +143,7 @@ export const getModelsConfigSchemaBundle = once(() => {
@@ -269,6 +261,14 @@ index b54c444874..343a49730c 100644
  	} as const;
  
  	const OpenAICompatFieldsSchema = type(OpenAICompatFields);
+@@ -336,6 +337,7 @@ export const getModelsConfigSchemaBundle = once(() => {
+ 	});
+ 
+ 	const ModelOverrideSchema = type({
++		"baseUrl?": "string",
+ 		"name?": "string",
+ 		"api?": ModelApiSchema,
+ 		"kind?": ModelKindSchema,
 diff --git a/packages/coding-agent/src/config/registry.ts b/packages/coding-agent/src/config/registry.ts
 index 91ec91aae0..e4dd45db60 100644
 --- a/packages/coding-agent/src/config/registry.ts

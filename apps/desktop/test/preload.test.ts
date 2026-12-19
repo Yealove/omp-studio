@@ -127,7 +127,7 @@ describe("createDesktopIpcBridge: fixed named surface, no generic invoke", () =>
   test("exposes fixed named methods including isolated contexts, with no invoke escape hatch", () => {
     const bridge = new FakeBridge();
     const api = createDesktopIpcBridge(bridge);
-    assert.deepEqual(Object.keys(api).sort(), ["bootstrap", "close", "command", "openContext", "query", "subscribe"]);
+    assert.deepEqual(Object.keys(api).sort(), ["bootstrap", "cancelQuery", "close", "command", "onConnectionChange", "openContext", "query", "subscribe"]);
     assert.ok(Object.isFrozen(api));
     assert.equal((api as unknown as Record<string, unknown>).invoke, undefined);
     assert.equal((api as unknown as Record<string, unknown>).bridge, undefined);
@@ -498,6 +498,12 @@ describe("createOmpStudioChromeApi: fixed named surface, frozen object", () => {
     const expectedMethods = [
       "files",
       "platform",
+      "usesCustomWindowControls",
+      "supportsFloatTopmost",
+      "windowControl",
+      "getWindowControlsState",
+      "setWindowMaximizeRect",
+      "onWindowControlsState",
       "onMenuCommand",
       "requestMicrophoneAccess",
       "openMicrophoneSettings",
@@ -512,7 +518,7 @@ describe("createOmpStudioChromeApi: fixed named surface, frozen object", () => {
       "prepareFloatWindow", "controlFloatWindow", "onFloatWindow",
       "memoryCredentialStatus", "setMemoryCredential", "removeMemoryCredential",
       "attachPrediction", "predictionInput", "detachPrediction", "importPredictionHistory", "onPrediction",
-      "readComputerCapture", "readComputerFrame", "saveComputerFrame",
+      "readComputerFrame", "saveComputerFrame",
       "listServiceDefinitions", "saveServiceDefinition", "removeServiceDefinition",
       "checkAppUpdate",
       "checkUpdates",

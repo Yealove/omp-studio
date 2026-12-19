@@ -12,7 +12,6 @@ import { SELECTIVE_COMMIT_QUERY_KINDS, type SelectiveCommitOperation, type Selec
 import { PROMPT_HISTORY_QUERY_KINDS, type PromptHistoryQueryOperation, type PromptHistoryQueryResultMap } from "./prompt-history.js";
 import type { LiveAudioState } from "./live-audio.js";
 import type { ShellVizPreferences, ShellVizPresentation } from "./shell-view.js";
-import type { RuntimeFeatureResultMap } from "./runtime-features.js";
 import type { InteractionForm } from "./forms.js";
 import type { AgentPeersResult } from "./agents-jobs.js";
 import { MODEL_SERVICES_QUERY_KINDS, type ModelServicesOperation, type ModelServicesQueryInputMap, type ModelServicesQueryResultMap } from "./model-services.js";
@@ -85,6 +84,16 @@ export interface SessionRewindPreview extends SessionRewindTargetOptions {
 export const WORKBENCH_VIEW_KINDS = [
   "runtime.settings.get", "settings.registry.read", "accounts.status", "accounts.status.details",
   "session.speed.get", "session.warming.get", "models.presets.list", "search.credentials.list",
+  "worktrees.session.create.status",
+  "skillshare.status", "skillshare.home", "skillshare.search", "skillshare.package",
+  "skillshare.installed", "skillshare.tokens", "skillshare.action",
+  "templates.list", "templates.get", "mcp.runtime.status",
+  "media.models", "media.list",
+  "services.list", "services.logs", "services.leftovers.list",
+  "runtime.models.list",
+  "session.budget.get", "session.tier.get", "session.skills.list", "session.queue.get",
+  "session.sampling.get", "session.accounts.oauth.list", "skills.managed.list",
+  "advisors.config.get", "benchmarks.accounts.read", "live.audio.status", "preferences.features.get",
 ] as const;
 export type WorkbenchViewKind = typeof WORKBENCH_VIEW_KINDS[number];
 export type WorkbenchView = Extract<WorkbenchOperation | CoreOperation, { kind: WorkbenchViewKind }>;
@@ -95,8 +104,20 @@ export function isWorkbenchViewKind(kind: string): kind is WorkbenchViewKind {
   return (WORKBENCH_VIEW_KINDS as readonly string[]).includes(kind);
 }
 
+/** One ordered Base64 fragment. Offsets count encoded characters. */
+export interface ComposerImageStage {
+  kind: "composer.image.stage";
+  sessionId: string;
+  uploadId: string;
+  offset: number;
+  data: string;
+  final: boolean;
+  abort?: boolean;
+}
+
 /** Transient reads, reversible close checks and media negotiation: no payload is persisted in the command ledger. */
 export type RuntimeViewOperation =
+  | ComposerImageStage
   | { kind: "runtime.views.workbenchRead"; sessionId: string; read: WorkbenchView }
  | Extract<ChromeRelayHostOperation, { kind: "browser.relayHost.status" }>
  | ArchiveQueryOperation
@@ -121,8 +142,8 @@ export type RuntimeViewOperation =
   | { kind: "tan.get"; sessionId: string; tanId: string }
   | { kind: "loop.draftHold"; sessionId: string; holding: boolean }
   | ({ kind: "diagnostics.request.read" } & LiveRequestDiagnosticsInput)
-  | { kind: "shell.view.read"; sessionId: string; sourceSessionId?: string; agentId?: string; toolCallId: string; preferences?: ShellVizPreferences }
-  | { kind: "shell.view.release"; sessionId: string; sourceSessionId?: string; agentId?: string; toolCallId: string }
+  | { kind: "shell.view.read"; sessionId: string; sourceSessionId?: string; agentId?: string; itemId?: string; toolCallId: string; preferences?: ShellVizPreferences }
+  | { kind: "shell.view.release"; sessionId: string; sourceSessionId?: string; agentId?: string; itemId?: string; toolCallId: string }
   | { kind: "live.webrtc.connect"; sessionId: string; audioId: string; sdpOffer: string; voice?: string }
   | { kind: "live.webrtc.status"; sessionId: string; audioId?: string }
   | { kind: "live.webrtc.mute"; sessionId: string; audioId: string; muted: boolean }
@@ -131,13 +152,14 @@ export interface RuntimeViewResultMap extends ArchiveQueryResultMap, ModelServic
   "runtime.views.workbenchRead": WorkbenchViewResults[WorkbenchViewKind];
   "browser.relayHost.status": ChromeRelayHostStatus;
   "composer.attachment.import": { uri: string; path: string; pending?: boolean };
+  "composer.image.stage": { staged: boolean };
   "composer.mentions.read": ComposerMentionResult;
   "runtime.close.confirm": { allowed: boolean };
   "interaction.form.read": { form: InteractionForm };
-  "agent.spawn.options.read": RuntimeFeatureResultMap["agent.spawn.options"];
+  "agent.spawn.options.read": { stepsAdvertised: boolean; autoParallel: "off" | "suggest" | "on"; effortSelection: boolean; modelSelection: boolean; maxEffort: string; models: Array<{ selector: string; name: string; thinkingLevels: readonly string[] }> };
   "agent.messages.list": StudioAgentMessages;
   "agent.peers.list": AgentPeersResult;
-  "session.lease.read": RuntimeFeatureResultMap["session.lease.inspect"];
+  "session.lease.read": { held: string[]; unknown: string[] };
   "extensions.links.list": { schemes: string[] };
   "browser.webmcp.list": StudioWebMcpCatalog;
   "session.cache.get": { cache: PromptCacheStatus | null };
@@ -148,14 +170,14 @@ export interface RuntimeViewResultMap extends ArchiveQueryResultMap, ModelServic
   "tan.get": { tan: TanSessionView };
   "loop.draftHold": { holding: boolean };
   "diagnostics.request.read": LiveRequestDiagnostics;
-  "shell.view.read": { available: boolean; presentation?: ShellVizPresentation; reason?: string };
+  "shell.view.read": { available: boolean; itemId?: string; unavailable?: "ambiguous" | "missing" | "disabled" | "unsupported"; presentation?: ShellVizPresentation; reason?: string };
   "shell.view.release": { released: true };
   "live.webrtc.connect": { audioId: string; sdpAnswer: string; state: LiveAudioState };
   "live.webrtc.status": LiveAudioState;
   "live.webrtc.mute": LiveAudioState;
   "live.webrtc.release": LiveAudioState;
 }
-export const RUNTIME_VIEW_KINDS = ["runtime.views.workbenchRead", "session.tree.graph", "session.tree.compare", "tan.list", "tan.get", "loop.draftHold", "diagnostics.request.read", "browser.relayHost.status",...ARCHIVE_QUERY_KINDS,...SELECTIVE_COMMIT_QUERY_KINDS, ...PROMPT_HISTORY_QUERY_KINDS, ...MODEL_SERVICES_QUERY_KINDS, "composer.attachment.import", "composer.mentions.read", "runtime.close.confirm", "interaction.form.read", "agent.spawn.options.read", "agent.messages.list", "agent.peers.list", "session.lease.read", "extensions.links.list", "browser.webmcp.list", "session.cache.get", "session.rewind.preview", "shell.view.read", "shell.view.release", "live.webrtc.connect", "live.webrtc.status", "live.webrtc.mute", "live.webrtc.release"] as const;
+export const RUNTIME_VIEW_KINDS = ["runtime.views.workbenchRead", "session.tree.graph", "session.tree.compare", "tan.list", "tan.get", "loop.draftHold", "diagnostics.request.read", "browser.relayHost.status",...ARCHIVE_QUERY_KINDS,...SELECTIVE_COMMIT_QUERY_KINDS, ...PROMPT_HISTORY_QUERY_KINDS, ...MODEL_SERVICES_QUERY_KINDS, "composer.attachment.import", "composer.image.stage", "composer.mentions.read", "runtime.close.confirm", "interaction.form.read", "agent.spawn.options.read", "agent.messages.list", "agent.peers.list", "session.lease.read", "extensions.links.list", "browser.webmcp.list", "session.cache.get", "session.rewind.preview", "shell.view.read", "shell.view.release", "live.webrtc.connect", "live.webrtc.status", "live.webrtc.mute", "live.webrtc.release"] as const;
 export function isRuntimeViewKind(kind: string): kind is RuntimeViewOperation["kind"] {
   return (RUNTIME_VIEW_KINDS as readonly string[]).includes(kind);
 }

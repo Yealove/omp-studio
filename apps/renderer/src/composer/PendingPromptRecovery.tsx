@@ -10,6 +10,8 @@ import type { ComposerSnapshot } from "./types";
 interface RecoveryProps {
   book: ComposerDraftBook;
   owner: string;
+  active?: ReadonlySet<string>;
+  onDismiss?: (id: string) => void;
   commands: Readonly<Record<string, CommandState>>;
   sending: boolean;
   hasDraft: boolean;
@@ -20,7 +22,7 @@ interface RecoveryProps {
   onRestore: (value: ComposerSnapshot) => boolean;
 }
 
-export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft, previewText, demoMark, deliveredUserMessages, onRestore }: RecoveryProps) {
+export function PendingPromptRecovery({ book, owner, commands, active, sending, hasDraft, previewText, demoMark, deliveredUserMessages, onRestore, onDismiss }: RecoveryProps) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const presence = useSyncExternalStore(book.subscribePresence, book.getPresenceSnapshot);
@@ -29,9 +31,6 @@ export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft
   useEffect(() => {
     for (const key of keys) if (commands[key]?.status === "completed") book.deleteDraft(key);
   }, [book, keys, commands]);
-  // The command receipt is not the only completion evidence: a resync or an
-  // app restart drops receipts, but a successful prompt is already a user item
-  // in the conversation. Treat that as delivered instead of warning forever.
   useEffect(() => {
     for (const key of keys) {
       const record = book.getRecord(key);
@@ -42,6 +41,7 @@ export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft
     }
   }, [book, deliveredUserMessages, keys]);
   const pending = keys.filter(id => {
+    if (active?.has(id)) return false;
     const status = commands[id]?.status;
     return status === undefined || status === "outcome_unknown" || status === "rejected" || status === "failed";
   });
@@ -70,7 +70,7 @@ export function PendingPromptRecovery({ book, owner, commands, sending, hasDraft
           return book.getRecord(id) ? draft : undefined;
         }}
         onRestore={onRestore}
-        dismiss={() => demo ? setDemoDismissed(true) : book.deleteDraft(id)}
+        dismiss={() => demo ? setDemoDismissed(true) : onDismiss ? onDismiss(id) : book.deleteDraft(id)}
       />)}
     </div>
   </TraySection>;

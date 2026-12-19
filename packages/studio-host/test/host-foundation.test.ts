@@ -228,29 +228,22 @@ async function listenForHello(
   };
 }
 
-test("prediction preserves Runtime failure and rejection codes", async () => {
-  const token = "bridge-token-prediction-errors";
-  const failures = [
-    { status: "failed", code: "INVALID_ARGUMENT" },
-    { status: "rejected", code: "CAPABILITY_UNAVAILABLE" },
-  ] as const;
-  let index = 0;
-  const bridge = await listenForHello(hello => helloResponse(hello, token), {
-    onRequest(request, socket, hello) {
-      const failure = failures[index++]!;
-      socket.write(encodeFrame(`receipt:${request.requestId}`, hello.runtimeEpoch, {
-        type: "studio.receipt", requestId: request.requestId, runtimeEpoch: hello.runtimeEpoch,
-        stateVersion: 0, status: failure.status, error: { code: failure.code, message: "Prediction rejected", retryable: false },
-      }));
-    },
-  });
-  const client = new StudioBridgeClient({ endpoint: bridge.endpoint, token });
+test("oversized requests report readable sizes and old Runtimes never receive image chunks", async () => {
+  const token = "bridge-token-images";
+  const bridge = await listenForHello(hello => helloResponse(hello, token));
+  const client = new StudioBridgeClient({ endpoint: bridge.endpoint, token, requestTimeoutMs: 1000 });
   try {
-    await client.connect();
+    const { runtimeEpoch } = await client.connect();
     await client.requestSnapshot();
-    for (const failure of failures) {
-      await assert.rejects(client.predict({ sessionId: "session", version: 1, before: "", prefix: "hello" }), { code: failure.code });
-    }
+    await assert.rejects(client.invoke({
+      type: "studio.request", requestId: "oversized" as RequestId, runtimeEpoch,
+      operation: { kind: "core.prompt", text: "x".repeat(1024 * 1024) },
+    }), { code: "INVALID_ARGUMENT", message: /1\.01 MiB.*1 MiB/ });
+    await assert.rejects(client.readRuntimeView({
+      kind: "composer.image.stage", sessionId: "session", uploadId: "image", offset: 0, data: "AQID", final: true,
+    }), { code: "CAPABILITY_UNAVAILABLE" });
+    await client.requestSnapshot();
+    assert.equal(client.state, "ready");
   } finally {
     client.close();
     await bridge.close();
@@ -2412,7 +2405,7 @@ for (const supported of [true, false]) {
       assert.equal(publications, 0);
       assert.equal(publicEvents, 0);
       assert.deepEqual(ledger.snapshot(), []);
-      const receipt = await controller.invoke(request({ kind: "computer.stop", sessionId: "session-1" }, "old-stop"));
+      const receipt = await controller.invoke(request({ kind: "computer.control.stop", sessionId: "session-1" }, "stop"));
       assert.equal(receipt.status, "completed");
       assert.equal(commands, 1);
       assert.equal(ledger.snapshot().length, 1);

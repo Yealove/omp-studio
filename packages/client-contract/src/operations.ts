@@ -1,5 +1,5 @@
 import type { AgentMcpAccess, AgentCacheRetention } from "./read-models.js";
-import type { WorkbenchView, WorkbenchViewResults, RuntimeViewOperation, RuntimeViewResultMap, FormSubmitValue, InteractionForm, ModelServicesCommandInputMap, ModelServicesCommandResultMap } from "@omp-studio/studio-protocol";
+import type { WorkbenchView, WorkbenchViewResults, RuntimeViewOperation, RuntimeViewResultMap, FormSubmitValue, ModelServicesCommandInputMap, ModelServicesCommandResultMap } from "@omp-studio/studio-protocol";
 import type { TimeTravelSettings, TimeTravelTimeline, TimeTravelRestorePreview, TimeTravelRestoreInput, TimeTravelRestoreResult } from "./time-travel.js";
 type ClientRuntimeView = Exclude<RuntimeViewOperation, { kind: "runtime.views.workbenchRead" }> | WorkbenchView;
 type RuntimeViewQueryMap = {
@@ -11,7 +11,6 @@ import type { ForgeAuthReadModel, ForgeTarget, ForgeRepositories, ForgeListInput
 import type { ContextViewOperation, ContextViewResultMap, ComputerWorkspaceQuery, ComputerWorkspaceResultMap } from "@omp-studio/studio-protocol";
 import type { ModelAdaptationInput, ModelAdaptationResult, ModelCatalogRefreshResult } from "./model-adaptation.js";
 import type { SecretsOperation, WorkbenchOperation, WorkbenchResultMap, WorkbenchQueryKind } from "@omp-studio/studio-protocol";
-import type { PredictionQuery, PredictionResult } from "@omp-studio/studio-protocol";
 import type {
   ComposerPolishResult,
   ComposerPolishRunInput,
@@ -40,11 +39,13 @@ import type {
   CanvasRunBinding,
   ChatSystemPromptConfig,
   MediaRequest,
-  BtwSnapshot,
   TanSessionView,
   JobId,
   CapabilityManifest,
   ConversationTranscriptPage,
+  TranscriptContentCursor,
+  SessionTranscriptReadBlockInput,
+  SessionTranscriptReadBlockResult,
   ConversationOpenResult,
   ConversationTarget,
   OpaqueCursor,
@@ -115,6 +116,10 @@ import type {
   RuntimeConnection,
   RuntimeInstallState,
   ResidentsReadModel,
+  SessionDirectoryDetailsInput,
+  SessionDirectoryDetailsResult,
+  SessionDirectoryIndexInput,
+  SessionDirectoryIndexResult,
   SessionHistoryMatch,
   SessionHistoryReadModel,
   SessionHistoryStatus,
@@ -153,7 +158,6 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
  "evaluations.list": EvaluationListInput;
  "evaluations.read": { id: string };
  "evaluations.rows": { id: string; offset?: number; limit?: number };
-  "prediction.query": PredictionQuery;
   "artifacts.text.read": { readonly artifactId: string };
   "artifacts.list": import("@omp-studio/studio-protocol").ArtifactListInput;
   "artifacts.storage.get": EmptyInput;
@@ -170,6 +174,8 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
     readonly status?: SessionHistoryStatus;
     readonly workspaceId?: WorkspaceId;
   };
+  "history.directoryIndex": SessionDirectoryIndexInput;
+  "history.directoryDetails": SessionDirectoryDetailsInput;
   "residents.list": EmptyInput;
   "session.state": EmptyInput;
   "home.get": EmptyInput;
@@ -199,11 +205,14 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
   "stats.dashboard": { readonly probeOnly?: boolean };
   /** Latest page plus bounded live recovery state for a main or child conversation. */
   "conversation.open": { readonly target: ConversationTarget; readonly limit?: number };
-  "session.transcript.read": { readonly cursor?: OpaqueCursor; readonly limit?: number };
+  "session.transcript.read": { readonly contentCursor?: TranscriptContentCursor; readonly cursor?: OpaqueCursor; readonly limit?: number };
   "agent.transcript.read": { readonly agentId: AgentId; readonly cursor?: OpaqueCursor; readonly limit?: number };
-  "agent.conversation.read": { readonly agentId: AgentId; readonly cursor?: OpaqueCursor; readonly limit?: number };
+  "agent.conversation.read": { readonly agentId: AgentId; readonly contentCursor?: TranscriptContentCursor; readonly cursor?: OpaqueCursor; readonly limit?: number };
+  /** One public field, resolved by the current Runtime or archive authority. */
+  "session.transcript.readBlock": SessionTranscriptReadBlockInput;
   /** Runtime-independent persisted transcript page for an explicit session. */
   "session.transcript.readPage": {
+    readonly contentCursor?: TranscriptContentCursor;
     readonly sessionId: SessionId;
     /** When set, read that persisted child next to the parent session file. */
     readonly agentId?: AgentId;
@@ -223,6 +232,10 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
   "git.toolchain.get": EmptyInput;
   "git.projects.list": { readonly workspaceId: WorkspaceId; readonly refresh?: boolean };
   "git.repository.get": GitRepositoryScope;
+  "conversation.outbox.get": EmptyInput;
+  "conversation.image.stage": { readonly uploadId: string; readonly offset: number; readonly data: string; readonly final: boolean; readonly abort?: boolean };
+  "git.repository.head": { readonly workspaceId: WorkspaceId };
+  "git.repository.changesSummary": { readonly workspaceId: WorkspaceId };
   "git.repository.summary": GitRepositoryScope;
   "git.diff.get": GitRepositoryScope & { readonly path: string; readonly target: GitDiffTarget };
   "git.branches.list": GitRepositoryScope;
@@ -261,7 +274,6 @@ export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryK
  "evaluations.list": { records: EvaluationRecord[]; total: number };
  "evaluations.read": EvaluationRecord & { clientInteraction?: ClientInteraction };
  "evaluations.rows": EvaluationResultPage;
-  "prediction.query": PredictionResult;
   "artifacts.text.read": import("@omp-studio/studio-protocol").ArtifactTextResult;
   "artifacts.list": import("@omp-studio/studio-protocol").ArtifactPage;
   "artifacts.storage.get": import("@omp-studio/studio-protocol").ArtifactStorageState;
@@ -273,6 +285,8 @@ export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryK
   "diagnostics.get": DiagnosticReadModel;
   "history.locate": readonly SessionHistoryMatch[];
   "history.list": SessionHistoryReadModel;
+  "history.directoryIndex": SessionDirectoryIndexResult;
+  "history.directoryDetails": SessionDirectoryDetailsResult;
   "residents.list": ResidentsReadModel;
   /** Reused from the protocol as a public shape. */
   "session.state": OperatorStateSnapshot;
@@ -312,6 +326,7 @@ export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryK
   "agent.conversation.read": ConversationTranscriptPage;
   /** Persisted transcript page. Available independently of Runtime residency. */
   "session.transcript.readPage": ConversationTranscriptReadPage;
+  "session.transcript.readBlock": SessionTranscriptReadBlockResult;
   "session.transcript.prefetch": { readonly status: "ready"; readonly page: ConversationTranscriptReadPage } | { readonly status: "skipped" };
   /** Persisted child-agent roster for an explicit parent session. */
   "session.agents.list": { readonly sessionId: SessionId; readonly agents: readonly StudioAgentSnapshot[] };
@@ -321,6 +336,10 @@ export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryK
   "git.toolchain.get": GitToolchainReadModel;
   "git.projects.list": GitProjectListReadModel;
   "git.repository.get": GitRepositoryReadModel;
+  "conversation.outbox.get": readonly OutboxEntry[];
+  "conversation.image.stage": { readonly staged: boolean };
+  "git.repository.head": Pick<GitRepositoryReadModel, "workspaceId" | "isRepository" | "branch" | "detached" | "unavailableReason">;
+  "git.repository.changesSummary": { readonly workspaceId: WorkspaceId; readonly insertions: number; readonly deletions: number };
   "git.repository.summary": Pick<GitRepositoryReadModel, "workspaceId" | "isRepository" | "repositoryId" | "workspacePrefix" | "branch" | "headOid" | "detached" | "ahead" | "behind" | "unavailableReason"> & { readonly changedFiles: number; readonly sampledAt: string };
   "git.diff.get": GitDiffReadModel;
   "git.branches.list": GitBranchListReadModel;
@@ -505,12 +524,14 @@ export interface AgentDefinitionConfigureInput {
  * are accepted and rasterized to PNG by the Runtime before the model call.
  */
 export type PromptImageInput = SessionEditorImage;
+type SubmittedImage = PromptImageInput | import("@omp-studio/studio-protocol").StagedPromptImage;
 
 export type PromptTextInput = {
   readonly text: string;
   readonly richText?: readonly import("@omp-studio/studio-protocol").RichTextPart[];
   readonly images?: ReadonlyArray<PromptImageInput>;
 };
+type SubmittedPrompt = Omit<PromptTextInput, "images"> & { readonly images?: readonly SubmittedImage[] };
 
 /** Public semantic command inputs exposed by the Runtime control surface. */
 export type EvaluationCommandInputMap = { [K in EvaluationOperation["kind"]]: Omit<Extract<EvaluationOperation, {kind:K}>, "kind"> };
@@ -520,9 +541,10 @@ type WorkbenchInputMap = {
     Omit<Extract<WorkbenchOperation, { kind: K }>, "kind" | "inputTransfers" | "targetCwd" | "sourceCwd" | "executionCwd">;
 };
 export interface RuntimeCommandInputMap extends EvaluationCommandInputMap, UpgradeInputMap, WorkbenchInputMap, ModelServicesCommandInputMap {
-  "core.prompt": PromptTextInput;
-  "core.steer": PromptTextInput;
-  "core.followUp": PromptTextInput;
+  "turn.submit": SubmittedPrompt & TurnPreferences & { readonly clientSubmissionId?: string; readonly sessionId: string; readonly literal?: true };
+  "core.prompt": SubmittedPrompt & { readonly clientSubmissionId?: string };
+  "core.steer": SubmittedPrompt & { readonly clientSubmissionId?: string };
+  "core.followUp": SubmittedPrompt;
   "core.abort": EmptyInput;
   "queue.enqueue": { readonly text: string };
   "runtime.pause": EmptyInput;
@@ -592,7 +614,6 @@ export interface RuntimeCommandInputMap extends EvaluationCommandInputMap, Upgra
   "session.handoff": { readonly customInstructions?: string };
   "session.tree.get": EmptyInput;
   "session.tree.navigate": { readonly targetId: string; readonly summarize?: boolean; readonly customInstructions?: string; readonly reanswer?: unknown; readonly exactLeaf?: boolean; readonly restoreRoot?: boolean };
-  "session.tree.branch": { readonly targetId: string };
   "operator.invoke": { readonly commandId: string; readonly arguments?: unknown };
   /** Side-channel question that does not enter the main transcript. */
   "btw.ask": { readonly question: string; readonly images?: PromptImageInput[]; readonly command?: { name: string; arguments: string } };
@@ -627,7 +648,7 @@ export interface RuntimeCommandInputMap extends EvaluationCommandInputMap, Upgra
     readonly text: string;
     readonly mode: "prompt" | "steer" | "followUp";
     readonly richText?: readonly import("@omp-studio/studio-protocol").RichTextPart[];
-    readonly images?: ReadonlyArray<PromptImageInput>;
+    readonly images?: ReadonlyArray<SubmittedImage>;
   };
   /** Run a supported command against the chosen child session. */
   "agent.command.invoke": { readonly agentId: string; readonly expectedGeneration: number; readonly command: string; readonly args?: string };
@@ -653,7 +674,78 @@ export type InteractionResponseValue =
   | Readonly<Record<string, unknown>>
   | FormSubmitValue;
 
+export interface TurnPreferences {
+  readonly mode?: "plan" | "goal" | "vibe";
+  readonly model?: string;
+  readonly thinking?: string;
+  readonly manual?: boolean;
+}
+export type DraftWorktreeIntent =
+  | { mode: "current" }
+  | { mode: "create"; base: import("@omp-studio/studio-protocol").WorktreeBase; keepChanges: boolean; branch?: string };
+export interface WorktreeLaunchState {
+  phase: import("@omp-studio/studio-protocol").WorktreeCreateStatus["phase"] | "registering" | "opening-session" | "ready" | "cancelling" | "warning";
+  startedAt: number;
+  phases: readonly WorktreeLaunchState["phase"][];
+  base?: import("@omp-studio/studio-protocol").WorktreeBase;
+  sourceBranch?: string;
+  project?: string;
+  branch?: string;
+  directory?: string;
+  keepChanges?: boolean;
+  completed?: number;
+  total?: number;
+  hook?: import("@omp-studio/studio-protocol").WorktreeCreateStatus["hook"];
+  error?: string;
+}
+export type WorktreeLaunchAction = "cancelWorktree" | "continueHere" | "retryOpening" | "proceed";
+export interface OutboxWorktreeLaunch {
+  readonly state: WorktreeLaunchState;
+  readonly actions: readonly WorktreeLaunchAction[];
+}
+
+export interface ConversationSubmission {
+  /** After denying an approval, steer the active session through the same delivery journal. */
+  readonly steer?: true;
+  /** Only an explicitly requested, unchanged retry may reuse a failed ID. */
+  readonly retry?: true;
+  /** Deliver a quoted slash command as authored, without template or command expansion. */
+  readonly literal?: true;
+  readonly worktree?: DraftWorktreeIntent;
+  readonly id: string;
+  readonly draftId?: string;
+  readonly sessionId?: SessionId;
+  readonly threadId?: ThreadId;
+  readonly workspaceId: WorkspaceId;
+  readonly create?: CoreCommandInputMap["session.create"];
+  readonly prompt: SubmittedPrompt;
+  readonly preferences: TurnPreferences;
+}
+export interface OutboxEntry {
+  readonly revision?: number;
+  readonly attempt?: number;
+  /** Host-fixed first admission timestamp persisted in DeliveryJournal. */
+  readonly submittedAt?: string;
+  readonly itemId?: string;
+  /** The original project stays stable when a worktree is selected. */
+  readonly sourceWorkspaceId?: WorkspaceId;
+  readonly launch?: OutboxWorktreeLaunch;
+  readonly id: string;
+  readonly draftId?: string;
+  readonly sessionId?: SessionId;
+  readonly workspaceId: WorkspaceId;
+  readonly phase: "queued" | "preparing" | "worktree" | "launch" | "cancelled" | "approval" | "paused" | "dispatching" | "submitted" | "failed" | "unknown" | "removed";
+  readonly error?: string;
+}
+export interface OutboxControl {
+  readonly id: string;
+  readonly action: "cancel" | "reconcile" | "remove" | "resume" | WorktreeLaunchAction | "createWorktree" | "steer";
+  /** Identifies a submit still in transit when its cancellation reaches the Host first. */
+  readonly target?: Pick<ConversationSubmission, "workspaceId" | "sessionId" | "draftId">;
+}
 interface CoreCommandInputMap {
+  "conversation.submit": ConversationSubmission;
+  "conversation.outbox.control": OutboxControl;
   "canvas.project.create": { name: string; seedArtifactIds?: string[] };
   "canvas.project.rename": { projectId: string; name: string };
   "canvas.project.save": { projectId: string; document: CanvasDocument; baseRevision: number };
@@ -882,6 +974,8 @@ interface CoreCommandInputMap {
 export type CommandInputMap = CoreCommandInputMap & RuntimeCommandInputMap;
 
 interface CoreCommandResultMap {
+  "conversation.submit": OutboxEntry;
+  "conversation.outbox.control": OutboxEntry;
   "canvas.project.create": { project: CanvasProject };
   "canvas.project.rename": { project: CanvasProject };
   "canvas.project.save": { project: CanvasProject; revision: number };
@@ -983,7 +1077,7 @@ export interface OperatorInvokeOutcome {
 }
 
 /**
- * `session.tree.navigate` / `session.tree.branch` completion: post-command
+ * `session.tree.navigate` returns the post-command
  * snapshot plus the editor fill-back (text and optional images). Images
  * travel only on this receipt; the public transcript still strips them.
  */
@@ -1052,6 +1146,15 @@ export interface SessionRewindOutcome extends SessionRewindResult {
   readonly snapshot: OperatorStateSnapshot;
 }
 
+/** A user-row receipt is independent of model completion. Absent on legacy Runtimes. */
+export interface SubmissionReceipt {
+  readonly clientSubmissionId: string;
+  readonly itemId?: string;
+  readonly delivery: "written" | "not-written" | "pending";
+  readonly duplicate?: boolean;
+  readonly error?: string;
+}
+
 export type CommandResultMap = CoreCommandResultMap & ModelServicesCommandResultMap & {
   [K in Exclude<
     keyof RuntimeCommandInputMap,
@@ -1062,7 +1165,6 @@ export type CommandResultMap = CoreCommandResultMap & ModelServicesCommandResult
     | "session.rewind.execute"
     | "session.rewind.undo"
     | "session.tree.navigate"
-    | "session.tree.branch"
     | WorkbenchOperation["kind"]
     | UpgradeOperation["kind"]
     | "tan.start"
@@ -1072,7 +1174,10 @@ export type CommandResultMap = CoreCommandResultMap & ModelServicesCommandResult
     | "runtime.settings.set"
     | "mode.plan.review.saveAndQuit"
     | "core.continue"
+    | "turn.submit" | "core.prompt" | "core.steer"
   >]: OperatorStateSnapshot;
+} & {
+  [K in "turn.submit" | "core.prompt" | "core.steer"]: OperatorStateSnapshot & { readonly submission?: SubmissionReceipt };
 } & {
   [K in EvaluationOperation["kind"]]: EvaluationCommandOutcome;
 } & {
@@ -1087,7 +1192,6 @@ export type CommandResultMap = CoreCommandResultMap & ModelServicesCommandResult
   "session.rewind.execute": SessionRewindOutcome;
   "session.rewind.undo": SessionRewindOutcome;
   "session.tree.navigate": SessionTreeCommandOutcome;
-  "session.tree.branch": SessionTreeCommandOutcome;
   "btw.ask": BtwAskOutcome;
   "btw.branch": BtwBranchOutcome;
   "runtime.settings.get": StudioRuntimeSettingsGetResult;

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile } from "../platform/shell-process.js";
 import { promisify } from "node:util";
 import { desktopText } from "../desktop-language-shared.js";
 import { RemoteConnectionError } from "./errors.js";

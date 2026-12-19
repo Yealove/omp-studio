@@ -7,7 +7,7 @@ import { MinimizedCapsule } from "./MinimizedCapsule";
 import { WindowSnapButton } from "./SnapLayout";
 import { snapCells } from "./snap";
 import { floatTitle, workbenchBounds as readWorkbenchBounds } from "./workbenchGeometry";
-import { useAllWindowed, useConversationDom, useConversationView, useConversationWorkspace } from "../conversationWorkspace/Context";
+import { useWindowTabs, useConversationDom, useConversationView, useConversationWorkspace } from "../conversationWorkspace/Context";
 import {
   Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEventHandler, type PointerEvent as ReactPointerEvent,
@@ -24,7 +24,7 @@ import { DockSlot, useDock, useDockEngine, useDockSelector } from "./DockContext
 import { DockMenuButton, DockToolsButton, DockPinButton, useDockContextMenu } from "./DockMenus";
 import { DockFullscreen, DockFullscreenButton, DockLauncher, LAUNCHER_FULLSCREEN } from "./DockLauncher";
 import { NativeFloat } from "./NativeFloat";
-import { isNativeFloat } from "./pins";
+import { effectivePinMode, isNativeFloat } from "./pins";
 import { useSurfaceDocument, surfaceWindow } from "./SurfaceContext";
 import { ToastHost } from "../ToastHost";
 import { DockMeterBadge, DockMeterRing, DockMeterSummary, usePanelMeter } from "./panelMeters";
@@ -33,7 +33,7 @@ import { beforeConversationLayoutChange, afterConversationLayoutChange, CONVERSA
 import { clampFloat, locatePanel, panelTransitionName } from "./model";
 import { contextCardGeometry, usesNaturalHeight } from "./cardDrag";
 import { railTransitionClip } from "./railClip";
-import { isAgentPanelId, isInstancePanelId, panelBaseId, type DockAction, type DockFloat, type DockGroup, type DockRect, type PanelDefinition, type PanelId, type RailMode } from "./types";
+import { isInstancePanelId, type DockAction, type DockFloat, type DockGroup, type DockRect, type PanelDefinition, type PanelId, type RailMode } from "./types";
 import { isDiagramPanelId } from "./types";
 import { PanelGlyph, closePanels, definitionFor, focusInstancePanel } from "./panelChrome";
 import "./dock.css";
@@ -104,7 +104,7 @@ function useAutomaticCardHeights(list: RefObject<HTMLDivElement | null>, panels:
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     const mutations = new MutationObserver(schedule);
     const releaseAutoHeight = entries.filter(({ preferred }) => preferred === null).map(({ id }) => hosts.autoHeight(id));
-    for (const { id, host } of entries) {
+    for (const { host } of entries) {
       observer?.observe(host);
       mutations.observe(host, { subtree: true, childList: true, characterData: true });
     }
@@ -158,7 +158,7 @@ function resizeCeiling(card: HTMLElement, region: "left" | "rail"): number {
 }
 
 function DockCard({ id, region, lastExpanded = false, tabbed = false, active = false }: { id: PanelId; region: "left" | "rail"; lastExpanded?: boolean; tabbed?: boolean; active?: boolean }) {
-  const { document, window } = useConversationDom();
+  const { window } = useConversationDom();
   const drag = useDockDrag();
   const contextMenu = useDockContextMenu();
   const meter = usePanelMeter(id);
@@ -267,7 +267,7 @@ function DockCard({ id, region, lastExpanded = false, tabbed = false, active = f
 }
 
 export function DockCardRegion({ region, visible = true, tabbed = false, activePanel }: { region: "left" | "rail"; visible?: boolean; tabbed?: boolean; activePanel?: PanelId | undefined }) {
-  const { document, window } = useConversationDom();
+  const { window } = useConversationDom();
   const { store, hosts } = useDockEngine();
   const { preview, cards, order } = useDockSelector(state => ({ preview: state.preview, cards: state.layout.cards, order: state.layout[region].panels }), shallowEqual);
   const { marks } = usePreviewMode();
@@ -548,7 +548,7 @@ export function DockGroupRegion({ region, visible, expanded = true }: { region: 
 
 /** Tools use the whole conversation height, including the space beside the Composer. */
 function useConversationSpace(anchor: RefObject<HTMLElement | null>, active = true) {
-  const { document, window } = useConversationDom();
+  const { window } = useConversationDom();
   const [space, setSpace] = useState({ width: 0, height: 0, bottom: 12, top: 8 });
   useLayoutEffect(() => {
     const conversation = anchor.current?.closest<HTMLElement>(".convo-wrap");
@@ -873,6 +873,7 @@ export function FloatWindow({ group: storedGroup, bounds, order, nativeKey }: { 
     beginDockResize(event, (dx, dy) => { next = clampFloat({ ...rect, x: rect.x + dx, y: rect.y + dy }, bounds, minHeight); if (frame.current) { frame.current.style.left = `${bounds.x + next.x}px`; frame.current.style.top = `${bounds.y + next.y}px`; } hosts.flush(); }, () => store.dispatch({ type: "float", groupId: group.id, rect: next }), () => { if (frame.current) { frame.current.style.left = `${bounds.x + rect.x}px`; frame.current.style.top = `${bounds.y + rect.y}px`; } hosts.flush(); });
   };
   const activeDefinition = definitionFor(definitions, group.active);
+  const pinMode = group.pin && effectivePinMode(group.pin.mode);
   const title = activeDefinition.content ? activeDefinition.title : floatTitle(activeDefinition.title, conversationTitle);
   const closesPages = group.panels.some(id => definitionFor(definitions, id).close);
   const containsConversation = group.panels.some(id => definitionFor(definitions, id).content);
@@ -891,8 +892,8 @@ export function FloatWindow({ group: storedGroup, bounds, order, nativeKey }: { 
       "aria-label": modal ? title : text(`${title} 浮窗`, `${title} floating window`),
       className: snapped ? "is-snapped" : "",
       style: { ...(modal ? { zIndex: 81 } : {}), ...(snapped ? { position: "absolute" } : {}) },
-      ...{ "data-conversation-owner": store.documentId, "data-dock-modal": modal ? "" : undefined, "data-dock-float": group.id, "data-dock-order": order, "data-dock-focus-region": `float-${group.id}`, "data-dock-region": "float", "data-dock-pin": group.pin?.mode, "data-workbench-surface": !group.pin ? "" : undefined } }}
-    titleExtra={<>{group.panels.length > 1 && <span className="dock-count">{group.panels.length}</span>}{group.pin && <span className="dock-pin-status" data-tip={t(`dockPin.${group.pin.mode}`)} aria-label={t(`dockPin.${group.pin.mode}`)}><Icon name={group.pin.mode === "topmost" ? "pin" : group.pin.mode === "window" ? "external" : "pin"} extra="sm" /></span>}</>}
+      ...{ "data-conversation-owner": store.documentId, "data-dock-modal": modal ? "" : undefined, "data-dock-float": group.id, "data-dock-order": order, "data-dock-focus-region": `float-${group.id}`, "data-dock-region": "float", "data-dock-pin": pinMode, "data-workbench-surface": !group.pin ? "" : undefined } }}
+    titleExtra={<>{group.panels.length > 1 && <span className="dock-count">{group.panels.length}</span>}{pinMode && <span className="dock-pin-status" data-tip={t(`dockPin.${pinMode}`)} aria-label={t(`dockPin.${pinMode}`)}><Icon name={pinMode === "window" ? "external" : "pin"} extra="sm" /></span>}</>}
     controls={<DockPinButton group={group} />} tabs={tabbed && <DockTabs group={group} region="float" />} menu={menu.menu}>
     <div className="dock-group-body" id={`dock-body-${group.id}`} role={tabbed ? "tabpanel" : "region"} aria-labelledby={tabbed ? `dock-tab-${group.active}` : undefined} aria-label={tabbed ? undefined : title}><DockSlot id={group.active} /></div>
   </WindowFrame>;
@@ -1016,7 +1017,7 @@ export function DockFloatingLayer() {
     },
   );
   const pageVisible = !!activeDocument?.page;
-  const minimizedPins = useAllWindowed() || pageVisible ? [] : layout.floats.filter(group => group.pin && !isNativeFloat(group) && group.minimized);
+  const minimizedPins = useWindowTabs() || pageVisible ? [] : layout.floats.filter(group => group.pin && !isNativeFloat(group) && group.minimized);
   return <>{createPortal(<div className="dock-floating-layer">{modalPanel && <DockModalFocus panel={modalPanel} />}{layout.floats.map((group, order) => {
     const managed = store.windowManager?.get(store.windowId(group.id));
     if (managed?.content.kind === "conversation") return null;
@@ -1034,7 +1035,7 @@ export function DockCapsules() {
   const view = useConversationView();
   const root = useRef<HTMLDivElement>(null);
   // In window mode the window tab bar lists minimized tools instead.
-  const minimized = useAllWindowed() || (view && !view.visible) ? [] : layout.floats.filter(group => group.minimized && !group.pin && store.windowManager?.get(store.windowId(group.id))?.content.kind !== "conversation");
+  const minimized = useWindowTabs() || (view && !view.visible) ? [] : layout.floats.filter(group => group.minimized && !group.pin && store.windowManager?.get(store.windowId(group.id))?.content.kind !== "conversation");
   const space = useConversationSpace(root, minimized.length > 0);
   const capacity = Math.max(1, Math.floor(Math.max(0, space.width - 64) / 184)) * 2;
   const overflow = minimized.length > capacity;

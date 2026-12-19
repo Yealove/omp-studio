@@ -1,13 +1,19 @@
 import { FILE_VIEWER_CHANNELS, type FileViewerDesktopApi } from "./file-viewer-shared.js";
 import { PREDICTION_CHANNELS, type PredictionAttach, type PredictionControl, type PredictionResult, type PredictionEvent } from "./prediction-shared.js";
 import { FLOAT_WINDOW_CHANNELS, type FloatWindowPrepare, type FloatWindowTicket, type FloatWindowControl, type FloatWindowEvent } from "./floating-windows-shared.js";
+import { supportsNativeFloatChrome, usesCustomWindowControls } from "./platform/window-chrome.js";
+import {
+  WINDOW_CONTROLS_CHANNELS,
+  type WindowControlAction,
+  type WindowControlsState,
+  type WindowMaximizeButtonRect,
+} from "./window-controls-shared.js";
 import { SKILLSHARE_TOKEN_CHANNEL, type SkillshareTokenReveal } from "./chrome-skillshare-shared.js";
 import { LIVE_AUDIO_CHANNELS, type LiveAudioAttach, type LiveAudioChunk, type LiveAudioResult } from "./live-audio-shared.js";
 import { DICTATION_AUDIO_CHANNELS, type DictationAudioApi, type DictationAudioAttach, type DictationAudioResult, type DictationDesktopEvent } from "./dictation-audio-shared.js";
 import { BROWSER_OBSERVATION_CHANNELS, type BrowserObservationAttach, type BrowserObservationControl, type BrowserObservationEvent, type BrowserObservationResult } from "./browser-observation-shared.js";
 import type { ManagedBrowserApi, ManagedBrowserEvent, ManagedBrowserState, BrowserPageInspection } from "@omp-studio/studio-protocol";
 import { MANAGED_BROWSER_CHANNELS } from "./managed-browser-shared.js";
-import { COMPUTER_CAPTURE_CHANNEL, type ComputerCaptureRequest, type ComputerCaptureResult } from "./computer-observation-shared.js";
 import { COMPUTER_FRAME_CHANNELS, type ComputerFrameRequest, type ComputerFrameReadResult, type ComputerFrameSaveResult } from "./computer-frames-shared.js";
 import { CHROME_SERVICE_CHANNELS, type ServiceDefinitionResult, type ServiceDefinitionsInput } from "./chrome-services-shared.js";
 import { PAYLOAD_HEALTH_CHANNEL, type PayloadHealthStatus } from "./payload-health-shared.js";
@@ -135,6 +141,21 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
     onFloatWindow(listener: (event: FloatWindowEvent) => void): () => void { return subscribeChannel(ipcRenderer, FLOAT_WINDOW_CHANNELS.changed, listener); },
     /** Fixed at preload time; renderer code reads it through `apps/renderer/src/platform.ts`. */
     platform: chromePlatform(platform),
+    /** True when the renderer owns the minimize / maximize / close buttons (Windows). */
+    usesCustomWindowControls: usesCustomWindowControls(chromePlatform(platform)),
+    supportsFloatTopmost: supportsNativeFloatChrome(chromePlatform(platform)),
+    windowControl(action: WindowControlAction): Promise<void> {
+      return ipcRenderer.invoke(WINDOW_CONTROLS_CHANNELS.action, action) as Promise<void>;
+    },
+    getWindowControlsState(): Promise<WindowControlsState> {
+      return ipcRenderer.invoke(WINDOW_CONTROLS_CHANNELS.getState) as Promise<WindowControlsState>;
+    },
+    setWindowMaximizeRect(rect: WindowMaximizeButtonRect | null): Promise<void> {
+      return ipcRenderer.invoke(WINDOW_CONTROLS_CHANNELS.setMaximizeRect, rect) as Promise<void>;
+    },
+    onWindowControlsState(listener: (state: WindowControlsState) => void): () => void {
+      return subscribeChannel<WindowControlsState>(ipcRenderer, WINDOW_CONTROLS_CHANNELS.stateChanged, listener);
+    },
     /** macOS menu bar commands; ids outside the allowlist are dropped here. */
     onMenuCommand(listener: (command: AppMenuCommand) => void): () => void {
       return subscribeChannel<unknown>(ipcRenderer, APP_MENU_COMMAND_CHANNEL, (command) => {
@@ -174,7 +195,6 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
       subscribe: listener => subscribeChannel<ManagedBrowserEvent>(ipcRenderer, MANAGED_BROWSER_CHANNELS.event, listener),
     }),
     attachBrowserObservation(input: BrowserObservationAttach): Promise<BrowserObservationResult> { return ipcRenderer.invoke(BROWSER_OBSERVATION_CHANNELS.attach, input) as Promise<BrowserObservationResult>; },
-    readComputerCapture(input: ComputerCaptureRequest): Promise<ComputerCaptureResult> { return ipcRenderer.invoke(COMPUTER_CAPTURE_CHANNEL, input) as Promise<ComputerCaptureResult>; },
     readComputerFrame(input: ComputerFrameRequest): Promise<ComputerFrameReadResult> { return ipcRenderer.invoke(COMPUTER_FRAME_CHANNELS.read, input) as Promise<ComputerFrameReadResult>; },
     saveComputerFrame(input: ComputerFrameRequest): Promise<ComputerFrameSaveResult> { return ipcRenderer.invoke(COMPUTER_FRAME_CHANNELS.save, input) as Promise<ComputerFrameSaveResult>; },
     controlBrowserObservation(input: BrowserObservationControl): Promise<BrowserObservationResult> { return ipcRenderer.invoke(BROWSER_OBSERVATION_CHANNELS.input, input) as Promise<BrowserObservationResult>; },

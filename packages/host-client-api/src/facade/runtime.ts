@@ -1,7 +1,7 @@
 import { isHostLocaleZh } from "../locale.js";
 import { readInputPreferences } from "../input-preferences.js";
 import type { RuntimeReadScope } from "../shared-environment-reads.js";
-import { MODEL_SERVICES_COMMAND_KINDS } from "@omp-studio/studio-protocol";
+import { MODEL_SERVICES_COMMAND_KINDS, MODEL_SERVICES_QUERY_KINDS } from "@omp-studio/studio-protocol";
 import { randomUUID } from "node:crypto";
 import { isSensitiveOperationKind, isWorkbenchQueryKind } from "@omp-studio/studio-protocol";
 import type { RuntimeViewOperation, WorkbenchOperation, StudioRequest } from "@omp-studio/studio-protocol";
@@ -55,6 +55,8 @@ const OPTIONAL_OPERATION_CAPABILITIES: Readonly<Partial<Record<QueryName | Comma
   "extensions.layers.get": "extensions.layers.get",
   "extensions.layers.set": "extensions.layers.set",
   "session.move": "session.move",
+  "worktrees.session.create.status": "worktrees.session.create.status",
+  "worktrees.session.create.cancel": "worktrees.session.create.cancel",
   "session.execute": "session.execute",
   "secrets.session.list": "secrets.session.list",
   "secrets.session.remove": "secrets.session.remove",
@@ -76,6 +78,9 @@ const OPTIONAL_OPERATION_CAPABILITIES: Readonly<Partial<Record<QueryName | Comma
 const REWIND_OPTIONS = ["granularity", "blockIndex", "toolCallId", "stopInFlight", "summarizeBranch", "summaryInstructions", "reopenAsk"] as const satisfies readonly (keyof SessionRewindTargetOptions)[];
 
 function optionalCapabilityFor(name: QueryName | CommandName, input: object): string | undefined {
+  if (name === "worktrees.session.create" && ("base" in input || "operationId" in input)) {
+    return "worktrees.session.create.status";
+  }
   if ((name === "session.rewind.preview" || name === "session.rewind.execute") && REWIND_OPTIONS.some(key => key in input)) {
     return "session.rewind.fineGrained";
   }
@@ -89,13 +94,12 @@ function optionalCapabilityFor(name: QueryName | CommandName, input: object): st
 const RUNTIME_VIEW_QUERIES: ReadonlySet<QueryName> = new Set([
   ...WORKBENCH_VIEW_KINDS,
   "tan.list", "tan.get", "loop.draftHold", "session.tree.graph", "session.tree.compare", "diagnostics.request.read",
-  "composer.mentions.read", "composer.attachment.import",
+  "composer.mentions.read", "composer.attachment.import", "composer.image.stage",
   "archive.search", "archive.transcript.read", "archive.calls.list",
   "archive.messages.grep", "archive.stats.read", "history.prompts.list",
   "history.prompts.read", "session.lease.read", "session.cache.get", "session.rewind.preview",
-  "models.available.read", "models.available.release", "models.antigravity.readiness",
-  "models.systemTemplates.list", "models.systemTemplates.inspect", "models.systemTemplates.file.read",
-  "models.auth.providers.read", "commit.draft.prepare", "commit.draft.read",
+  ...MODEL_SERVICES_QUERY_KINDS,
+  "commit.draft.prepare", "commit.draft.read",
   "commit.draft.preview", "commit.draft.release", "agent.spawn.options.read",
   "agent.messages.list", "agent.peers.list", "extensions.links.list",
   "browser.relayHost.status", "runtime.close.confirm", "interaction.form.read",
@@ -252,12 +256,6 @@ export class RuntimeFacade {
         if (!session) throw unavailableError("Context requires a connected Runtime");
         const result = await session.readContext({ kind: request.queryName, ...request.input } as ContextViewOperation);
         return { ok: true, queryName: request.queryName, result } as ClientQueryResponse;
-      }
-      case "prediction.query": {
-        const input = (request as ClientQueryRequest<"prediction.query">).input;
-        const session = this.runtimeSession();
-        if (!session) throw unavailableError("Prediction requires a connected Runtime");
-        return { ok: true, queryName: request.queryName, result: await session.predict(input) } as ClientQueryResponse;
       }
       case "environment.get": {
         const result = await this.#queryEnvironment();

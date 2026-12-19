@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { contractFixtures } from "@omp-studio/testkit";
 import { __resetAppSettingsForTests, updateAppSettings } from "./settings/appSettings";
 import { ConversationWorkspaceStore } from "./conversationWorkspace/store";
+import { insertPlainText } from "./composer/editorDom";
+import { __resetComposerDraftBooksForTests } from "./composer/draftStore";
+import { createPreviewModelConfig } from "./preview/modelConfigFixtures";
+import { createPreviewAgentDefinitions } from "./preview/subagentsPreview";
 
 import { host, mount, selector, closeConversationTestClients } from "./test/conversationHost";
 vi.setConfig({ testTimeout: 15_000 });
@@ -11,6 +15,7 @@ afterEach(async () => {
   cleanup();
   window.dispatchEvent(new Event("pagehide"));
   await closeConversationTestClients();
+  __resetComposerDraftBooksForTests();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   __resetAppSettingsForTests(null);
@@ -51,9 +56,91 @@ async function openColdComposer(h: ReturnType<typeof host>) {
   workspace.flush();
   await mount(h.client);
   fireEvent.click(document.querySelector(".new-convo-btn")!);
-  await waitFor(() => expect(document.querySelector('.cw-document [aria-busy="true"]#appRoot')).toBeNull());
-  return document.querySelector<HTMLElement>('.cw-main-conversation [contenteditable="true"]')!;
+  return waitFor(() => {
+    const editor = document.querySelector<HTMLElement>('.cw-main-conversation:not([hidden]) #appRoot[aria-busy="false"] [contenteditable="true"]');
+    expect(editor).not.toBeNull();
+    return editor!;
+  });
 }
+
+it.each([false, true])("keeps the role search open across language changes (preview %s)", async preview => {
+  const h = host(undefined, true, undefined, { agentDefinitions: createPreviewAgentDefinitions() });
+  await mount(h.client, { language: "zh", preview });
+  const editor = document.querySelector<HTMLElement>('.chip-composer-editor[contenteditable="true"]')!;
+  editor.focus();
+  editor.textContent = "@agent:";
+  window.getSelection()!.collapse(editor.firstChild, editor.textContent.length);
+  fireEvent.input(editor);
+  for (const language of ["zh", "en", "zh"] as const) {
+    act(() => updateAppSettings({ language }));
+    const tab = await screen.findByRole("tab", { name: language === "zh" ? "子代理" : "Subagents" });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByRole("option", { name: preview ? /code-reviewer/ : /notes/ })).toBeTruthy();
+    expect(editor.textContent).toBe("@agent:");
+  }
+});
+
+it("mentions a configured subagent and another model before sending the first manual-model turn", async () => {
+  const base = createPreviewModelConfig(false);
+  const provider = base.providers[0]!;
+  const chat = { ...provider.models[0]!, kind: "chat" as const };
+  const h = host(undefined, true, undefined, {
+    agentDefinitions: createPreviewAgentDefinitions(),
+    models: { ...base, availableModels: [], availability: { status: "unverified", source: "none" },
+      providers: [{ ...provider, id: "test", enabled: true, models: [
+        { ...chat, id: "chosen", name: "Chosen model", selector },
+        { ...chat, id: "other", name: "Other model", selector: "test/other" },
+      ] }] },
+  });
+  const editor = await openColdComposer(h);
+  await chooseModel();
+  const type = (text: string) => {
+    act(() => insertPlainText(editor, text));
+    fireEvent.input(editor, { inputType: "insertText", data: text });
+  };
+  type("@");
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Subagents" }));
+  fireEvent.mouseDown(await screen.findByRole("option", { name: /notes/ }));
+  type("review with @other");
+  await screen.findByRole("option", { name: /Other model/ });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Models" }));
+  fireEvent.mouseDown(await screen.findByRole("option", { name: /Other model/ }));
+  expect(h.calls.some(call => ["session.create", "session.models.mentions"].includes(call.name))).toBe(false);
+  fireEvent.keyDown(editor, { key: "Enter" });
+  await waitFor(() => expect(h.calls.find(call => call.name === "conversation.submit")?.input).toMatchObject({
+    preferences: { model: selector, manual: true },
+    prompt: { text: expect.stringContaining("@notes review with ^test/other"),
+      richText: expect.arrayContaining([expect.objectContaining({ type: "model", selector: "test/other" })]) },
+  }));
+});
+
+it("keeps the manual model ahead of an explicit Plan role and restores automatic selection", async () => {
+  const h = host(undefined, true, undefined, { planModel: "test/planner" });
+  const editor = await openColdComposer(h);
+  await chooseModel();
+  fireEvent.click(screen.getByRole("button", { name: "Session Mode" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^Plan\b/ }));
+  const picker = screen.getByRole("button", { name: "Select Model" });
+  expect(picker.textContent).toBe("Chosen model");
+  expect(picker.getAttribute("aria-description")).toBe("Chosen model");
+  expect(document.activeElement).toBe(editor);
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: /Restore automatic selection/ }));
+  await waitFor(() => expect(picker.textContent).toBe("planner"));
+  expect(h.calls.some(call => ["session.model.set", "mode.plan.enter", "session.create"].includes(call.name))).toBe(false);
+  editor.textContent = "inspect"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
+  await waitFor(() => expect(h.calls.find(call => call.name === "conversation.submit")?.input.preferences)
+    .toMatchObject({ mode: "plan", model: "test/planner", manual: false }));
+});
+
+it("keeps drafts editable on older Hosts and never uses a fallback send", async () => {
+  const h = host(undefined, true, undefined, { legacy: true });
+  const editor = await openColdComposer(h);
+  editor.textContent = "keep this draft"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
+  await waitFor(() => expect(document.querySelector(".composer-error")?.textContent).toContain("Upgrade the Host"));
+  expect(editor.textContent).toBe("keep this draft");
+  expect(h.calls.some(call => ["session.create", "conversation.submit", "core.prompt"].includes(call.name))).toBe(false);
+});
 
 it("keeps a blocked first mode and its text in the draft without starting a session", async () => {
   const response = contractFixtures.queryResponses["commands.getManifest"];
@@ -71,53 +158,31 @@ it("keeps a blocked first mode and its text in the draft without starting a sess
   expect(h.calls.some(call => ["session.create", "mode.vibe.enter", "core.prompt"].includes(call.name))).toBe(false);
 });
 
-it.each(["/vibe", "/vibe first task", "plus"])("starts the draft's own session for %s without a warm-up prompt", async action => {
-  let release!: () => void;
-  const h = host(action === "plus" ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+it.each(["/vibe", "plus"])("selects %s locally, then submits the mode and prompt together", async action => {
+  const h = host();
   const editor = await openColdComposer(h);
-  editor.textContent = "/";
-  fireEvent.input(editor);
-  await screen.findByRole("option", { name: /^\/vibe\b/i });
-  expect(h.calls.some(call => call.name === "session.create")).toBe(false);
   if (action === "plus") {
-    fireEvent.keyDown(editor, { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "Session Mode" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Vibe/ }));
-    await waitFor(() => expect(h.calls.some(call => call.name === "session.create")).toBe(true));
-    editor.textContent = "keep this draft until Vibe is ready";
-    fireEvent.input(editor);
-    fireEvent.keyDown(editor, { key: "Enter" });
-    await act(async () => { release(); });
-    expect(editor.textContent).toBe("keep this draft until Vibe is ready");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Plan\b/ }));
   } else {
     editor.textContent = action;
     fireEvent.input(editor);
     fireEvent.keyDown(editor, { key: "Enter" });
   }
-  const sent = () => h.calls.filter(call => ["session.create", "mode.vibe.enter", "core.prompt"].includes(call.name));
-  const withText = action === "/vibe first task";
-  await waitFor(() => expect(sent().map(call => call.name)).toEqual(withText
-    ? ["session.create", "mode.vibe.enter", "core.prompt"] : ["session.create", "mode.vibe.enter"]));
-  expect(sent()[1]?.activeSessionId).toBe("chosen-session-1");
-  if (withText) expect(sent()[2]).toMatchObject({ input: { text: "first task" }, activeSessionId: "chosen-session-1" });
-});
-
-it("does not send the first prompt to a session rebound during its mode receipt", async () => {
-  const h = host();
-  h.onBeforeModeReceipt(rebind => rebind("another-session"));
-  const editor = await openColdComposer(h);
-  editor.textContent = "/plan review this";
+  const mode = action === "plus" ? "plan" : "vibe";
+  await waitFor(() => expect(document.querySelector(".mode-chip")?.textContent?.toLowerCase()).toContain(mode));
+  expect(document.querySelector(".send-btn.abort")).toBeNull();
+  expect(h.calls.some(call => ["session.create", "runtime.ensure", "mode.plan.enter", "mode.vibe.enter", "conversation.submit"].includes(call.name))).toBe(false);
+  editor.textContent = "first task";
   fireEvent.input(editor);
   fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(document.querySelector(".composer-error")?.textContent).toMatch(/session changed while sending/i));
-  expect(h.calls.find(call => call.name === "mode.plan.enter")?.activeSessionId).toBe("chosen-session-1");
-  expect(h.calls.some(call => call.name === "core.prompt")).toBe(false);
+  await waitFor(() => expect(h.calls.find(call => call.name === "conversation.submit")?.input)
+    .toMatchObject({ preferences: { mode }, prompt: { text: "first task" } }));
 });
 
 it("recovers a rejected mode's text and image without overwriting newer typing", async () => {
-  const h = host(), receipt = Promise.withResolvers<void>();
-  h.onBeforeModeReceipt(() => receipt.promise);
-  h.failNextCommand("mode.vibe.enter");
+  const receipt = Promise.withResolvers<void>(), h = host(receipt.promise);
+  h.failNextCommand("conversation.submit");
   const editor = await openColdComposer(h);
   editor.textContent = "/vibe inspect this";
   fireEvent.input(editor);
@@ -128,48 +193,37 @@ it("recovers a rejected mode's text and image without overwriting newer typing",
   fireEvent.paste(editor, { clipboardData: { files: [image], getData: () => "" } });
   await waitFor(() => expect(editor.querySelector(".cm-chip-image")).not.toBeNull());
   fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(h.calls.some(call => call.name === "mode.vibe.enter")).toBe(true));
+  await waitFor(() => expect(h.calls.some(call => call.name === "conversation.submit")).toBe(true));
   editor.textContent = "next draft"; fireEvent.input(editor);
   await act(async () => { receipt.resolve(); });
-  const restore = await screen.findByRole("button", { name: "Restore to composer" });
+  await screen.findAllByText(/Could not apply preference/);
   expect(editor.textContent).toBe("next draft");
-  fireEvent.click(restore);
-  expect(editor.textContent).toContain("/vibe inspect this");
-  expect(editor.querySelector(".cm-chip-image")).not.toBeNull();
+  const submitted = h.calls.find(call => call.name === "conversation.submit")!.input;
+  expect(submitted.preferences.mode).toBe("vibe");
+  expect(submitted.prompt.images[0].data).toBe("AQID");
   expect(h.calls.some(call => call.name === "core.prompt")).toBe(false);
 });
 
-it("retries only the body after Vibe succeeded but the prompt failed", async () => {
-  const h = host(); h.failNextCommand("core.prompt");
-  const editor = await openColdComposer(h);
-  editor.textContent = "/vibe first task"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(editor.textContent).toBe("first task"));
-  fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt").map(call => call.input.text)).toEqual(["first task", "first task"]));
-  expect(h.calls.filter(call => call.name === "mode.vibe.enter")).toHaveLength(1);
-});
-
-it("uses the first /goal objective for both the persistent goal and its first prompt", async () => {
+it("submits the Goal objective once with the first prompt", async () => {
   const h = host(); const editor = await openColdComposer(h);
   editor.textContent = "/goal fix checkout"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt").map(call => call.input.text)).toEqual(["fix checkout"]));
-  expect(h.calls.filter(call => call.name === "goal.create").map(call => call.input.objective)).toEqual(["fix checkout"]);
+  await waitFor(() => expect(h.calls.find(call => call.name === "conversation.submit")?.input)
+    .toMatchObject({ preferences: { mode: "goal" }, prompt: { text: "fix checkout" } }));
+  expect(h.calls.some(call => call.name === "goal.create")).toBe(false);
 });
 
 describe("model selection in a cold conversation", () => {
   it("keeps ordinary paste process-free and prepares the draft with its preset for a secret paste", async () => {
     const h = host();
-    const workspace = new ConversationWorkspaceStore(localStorage);
-    workspace.open({ targetId: null, workspaceId: h.workspaceId, sessionId: "saved-session" as never, threadId: "thread:saved-session" as never });
-    workspace.flush();
-    await mount(h.client);
-    fireEvent.click(document.querySelector(".new-convo-btn")!);
-    await waitFor(() => expect(document.querySelector('.cw-document [aria-busy="true"]#appRoot')).toBeNull());
-    const editor = document.querySelector<HTMLElement>('.cw-main-conversation [contenteditable="true"]')!;
+    const editor = await openColdComposer(h);
     const paste = (text: string) => fireEvent.paste(editor, {
       clipboardData: { getData: (type: string) => type === "text/plain" ? text : "", files: [] },
     });
-    paste("ordinary draft paste");
+    // Cold paste imports the same secret scanner as production before inserting text.
+    await act(async () => {
+      paste("ordinary draft paste");
+      await vi.dynamicImportSettled();
+    });
     await waitFor(() => expect(editor.textContent).toContain("ordinary draft paste"));
     expect(h.calls.some(call => call.name === "session.create" || call.name === "runtime.ensure")).toBe(false);
     await chooseModel();
@@ -186,10 +240,10 @@ describe("model selection in a cold conversation", () => {
     }
     fireEvent.input(editor);
     fireEvent.keyDown(editor, { key: "Enter" });
-    await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt")).toHaveLength(1));
-    const sent = h.calls.find(call => call.name === "core.prompt")!;
-    expect(sent.activeSessionId).toBe("chosen-session-1");
-    expect(sent.input.richText).toContainEqual(expect.objectContaining({ type: "secret", id: "e-paste" }));
+    await waitFor(() => expect(h.calls.filter(call => call.name === "conversation.submit")).toHaveLength(1));
+    const sent = h.calls.find(call => call.name === "conversation.submit")!;
+    expect(sent.input.sessionId).toBe("chosen-session-1");
+    expect(sent.input.prompt.richText).toContainEqual(expect.objectContaining({ type: "secret", id: "e-paste" }));
     expect(JSON.stringify(sent.input)).not.toContain(secret);
   });
 
@@ -253,16 +307,19 @@ describe("model selection in a cold conversation", () => {
     fireEvent.keyDown(editor, { key: "Enter" });
     await act(async () => {});
     expect(h.calls.filter(call => call.name === "session.create" || call.name === "core.prompt")).toHaveLength(0);
+    expect(editor.textContent).toBe("");
+    expect(document.activeElement).toBe(editor);
+    expect(document.querySelector(".cw-main-conversation .ev-user .ev-body")?.textContent).toContain("first prompt typed");
+    await waitFor(() => expect(h.calls.filter(call => call.name === "conversation.submit")).toHaveLength(1));
     release();
-    await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt")).toHaveLength(1));
-    const prompt = h.calls.find(call => call.name === "core.prompt")!;
-    expect(prompt.input.text).toBe("first prompt typed before the context is ready");
-    expect(prompt.activeSessionId).toMatch(/^chosen-session-/);
-    expect(h.calls.filter(call => call.name === "session.create")).toHaveLength(1);
-    await waitFor(() => expect(document.querySelector(".cw-main-conversation .send-btn.abort")).toBeNull());
+    const prompt = h.calls.find(call => call.name === "conversation.submit")!;
+    expect(prompt.input.prompt.text).toBe("first prompt typed before the context is ready");
+    expect(prompt.input.draftId).toBeTruthy();
+    expect(prompt.input.sessionId).toBeUndefined();
+    expect(document.querySelector(".cw-main-conversation .send-btn.abort")).toBeNull();
   });
 
-  it("keeps the loading lock while opening a saved conversation", async () => {
+  it("keeps the editor interactive while opening a saved conversation", async () => {
     const h = host();
     const workspace = new ConversationWorkspaceStore(localStorage);
     workspace.open({ targetId: null, workspaceId: h.workspaceId, sessionId: "saved-session" as never, threadId: "thread:saved-session" as never });
@@ -271,7 +328,7 @@ describe("model selection in a cold conversation", () => {
     h.delayBootstrap(new Promise<void>(resolve => { release = resolve; }));
     const mounted = mount(h.client);
     const wrap = document.querySelector<HTMLElement>(".cw-main-conversation .convo-wrap")!;
-    expect(wrap.hasAttribute("inert")).toBe(true);
+    expect(wrap.hasAttribute("inert")).toBe(false);
     expect(wrap.querySelector(".cw-content-loading")).not.toBeNull();
     expect(document.querySelector<HTMLElement>(".cw-shared-conversationTitle")?.inert).toBe(true);
     release();
@@ -296,27 +353,16 @@ describe("model selection in a cold conversation", () => {
     editor.textContent = "first prompt with typing during connection";
     fireEvent.input(editor);
     fireEvent.keyDown(editor, { key: "Enter" });
-    await waitFor(() => expect(h.calls.filter(call => call.name === "session.create")).toHaveLength(1));
-    editor.textContent = "second prompt";
-    fireEvent.input(editor);
-    let streamed = false;
-    const stopWatching = h.client.onState(state => {
-      if (state.entities.snapshot?.isStreaming) streamed = true;
-    });
-    releaseCreate();
-    expect(h.calls.filter(call => call.name === "session.create").map(call => call.input)).toEqual([{ model: selector }]);
-    expect(h.calls.some(call => call.name === "runtime.ensure" || call.name === "core.prompt")).toBe(false);
-    await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt")).toHaveLength(1));
-    await waitFor(() => expect(h.client.getState()?.entities.snapshot?.isStreaming).toBe(false));
-    stopWatching();
-    expect(streamed).toBe(true);
-    expect(editor.textContent).toBe("second prompt");
-    fireEvent.keyDown(editor, { key: "Enter" });
-    await waitFor(() => expect(h.calls.filter(call => call.name === "core.prompt")).toHaveLength(2));
-    await waitFor(() => expect(document.querySelector(".cw-main-conversation .send-btn.abort")).toBeNull());
-    expect(h.calls.filter(call => call.name === "core.prompt").map(call => call.input.text))
-      .toEqual(["first prompt with typing during connection", "second prompt"]);
-    expect(h.calls.filter(call => call.name === "session.create")).toHaveLength(1);
+    const submissions = () => h.calls.filter(call => call.name === "conversation.submit");
+    await waitFor(() => expect(submissions()).toHaveLength(1));
+    editor.textContent = "second prompt"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(submissions()).toHaveLength(2));
+    expect(submissions().map(call => call.input.prompt.text)).toEqual(["first prompt with typing during connection", "second prompt"]);
+    expect(submissions()[0]!.input.preferences).toMatchObject({ model: selector, manual: true });
+    expect(submissions()[0]!.input.draftId).toBe(submissions()[1]!.input.draftId);
+    expect(submissions()[0]!.input.id).not.toBe(submissions()[1]!.input.id);
+    expect(editor.textContent).toBe("");
+    await act(async () => releaseCreate());
   });
 
   it("resumes a saved conversation using the selected model without creating a different session", async () => {
@@ -325,10 +371,11 @@ describe("model selection in a cold conversation", () => {
     workspace.open({ targetId: null, workspaceId: h.workspaceId, sessionId: "saved-session" as never, threadId: "thread:saved-session" as never });
     workspace.flush();
     await mount(h.client);
-    await screen.findByText("Runtime not started");
     await chooseModel();
-    expect(h.calls.filter(call => call.name === "session.resume").map(call => ({ input: call.input, sessionId: call.sessionId })))
-      .toEqual([{ input: { threadId: "thread:saved-session", model: selector }, sessionId: "saved-session" }]);
-    expect(h.calls.some(call => call.name === "session.create" || call.name === "core.prompt")).toBe(false);
+    expect(h.calls.some(call => call.name === "session.resume" || call.name === "session.model.set")).toBe(false);
+    const editor = document.querySelector<HTMLElement>(".cw-main-conversation #composerInput")!;
+    editor.textContent = "continue"; fireEvent.input(editor); fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(h.calls.find(call => call.name === "conversation.submit")?.input)
+      .toMatchObject({ sessionId: "saved-session", preferences: { model: selector, manual: true } }));
   });
 });

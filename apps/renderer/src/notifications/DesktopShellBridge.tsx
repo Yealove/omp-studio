@@ -4,7 +4,7 @@
  * Mounted once in `App.tsx`:
  * - Syncs persisted desktop shell preferences to Main on startup.
  * - Subscribes to Main-initiated shell actions (notification clicks, tray quick
- *   jumps, tray DND toggle, Main-originated PTY/download notification records).
+ *   jumps, tray DND toggle, Main-originated download notification records).
  * - Projects active app/runtime update download progress into `activityHub` so
  *   both the OS taskbar progress bar and in-app Activity Center reflect it.
  */
@@ -21,19 +21,26 @@ import {
   getDesktopShellPrefsRevision,
   syncDesktopShellPrefs,
   updateAppSettings,
+  useAppSettings,
 } from "../settings/appSettings";
+import { syncDesktopChromeTheme } from "../themeChromeSync";
 import { connectAppUpdateStream, useAppUpdate } from "../settings/appUpdate";
 import { activityHub, projectUpdateActivity, updateReadyTitle } from "./activityStore";
 import { useI18n } from "../i18n";
 
 export function DesktopShellBridge() {
   const { t } = useI18n();
+  const { settings } = useAppSettings();
   const { preview } = usePreviewMode();
   const { state } = useAppUpdate();
   const demo = usePreviewUpdate();
   const baseline = useRef<{ unified: boolean; ready: boolean; key: string | null } | null>(null);
   const notified = useRef(new Set<string>());
   const [toast, setToast] = useState<{ targetKey: string; version: string | undefined } | null>(null);
+
+  useEffect(() => {
+    syncDesktopChromeTheme(settings.theme);
+  }, [settings.theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +70,13 @@ export function DesktopShellBridge() {
   }, []);
 
   useEffect(() => preview ? undefined : connectAppUpdateStream(), [preview]);
+
+  useEffect(() => {
+    window.addEventListener("storage", activityHub.syncServiceDismissals);
+    // Other windows can dismiss failures while this client is still connecting.
+    activityHub.syncServiceDismissals();
+    return () => window.removeEventListener("storage", activityHub.syncServiceDismissals);
+  }, []);
 
   useEffect(() => {
     activityHub.setUpdateProgress(preview ? null : projectUpdateActivity(state, t));

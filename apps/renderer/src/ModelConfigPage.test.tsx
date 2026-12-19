@@ -1,7 +1,7 @@
 import { previewModelAdaptation } from "./preview/modelAdaptationPreview";
 import { dragList } from "./test/drag-list";
 import { selectOption } from "./test/selectOption";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   ClientBootstrap,
@@ -43,6 +43,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.removeItem(PREVIEW_MODE_STORAGE_KEY);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 import { getPreviewAccountStatus } from "./preview/accountsPreview";
@@ -289,6 +290,85 @@ it("shows cached providers during revalidation, then applies the new authoritati
   expect(client.query.mock.calls.filter(([name]) => name === "agents.definitions.get")).toHaveLength(2);
 });
 
+it("keeps unverified providers neutral and re-reads the attached Runtime after a draft refresh", async () => {
+  const offline = { ...gateway(), status: "offline" as const, models: [] };
+  const cold: ModelConfigReadModel = { ...readModel(), providers: [offline], availableModels: [], availability: { status: "unverified", source: "none" } };
+  const client = fakeClient(PROBE_OK, cold);
+  bindConnectionReads(client, { subscribe: () => () => {} } as unknown as StudioClient);
+  const receipt = Promise.withResolvers<void>();
+  client.command.mockImplementation(async () => {
+    await receipt.promise;
+    return { requestId: "refresh" };
+  });
+  const page = (language: "en" | "zh", connected = false) => <I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={client} workspaceId="project" sessionId={connected ? "attached" : undefined} runtimeAvailable={connected} />
+  </I18nProvider>;
+  const view = render(page("zh"));
+  expect(await screen.findByText("未验证")).toBeTruthy();
+  expect(screen.queryByText(/0 个可用|离线/)).toBeNull();
+  expect(view.container.querySelector(".pv-card.is-error")).toBeNull();
+  view.rerender(page("en"));
+  expect(screen.getByText("Unverified")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Refresh model status" })).toBeTruthy();
+  view.rerender(page("zh"));
+  fireEvent.click(screen.getByRole("button", { name: "刷新模型状态" }));
+  expect(client.command).toHaveBeenCalledWith("models.discovery.refresh", {});
+  const verified = { status: "verified", source: "runtime", sessionId: "attached" } as const;
+  const pending = Promise.withResolvers<ModelConfigReadModel>();
+  const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue({ ...readModel(), availability: { ...verified, total: 1 } });
+  client.query.mockImplementation(async name => name === "models.get" ? read() : { agents: [] });
+  view.rerender(page("zh", true));
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  receipt.resolve();
+  expect(await screen.findByText(/1 个可用/)).toBeTruthy();
+  pending.resolve(cold);
+  await waitFor(() => expect(screen.queryByText("未验证")).toBeNull());
+  expect(screen.getByRole("button", { name: "刷新授权目录" })).toBeTruthy();
+});
+
+it("distinguishes verified empty results from connection failures and disabled providers", async () => {
+  const providers = (["offline", "connection-failed", "disabled"] as const).map((status, index) => ({
+    ...gateway(), id: `gateway${index}`, status, enabled: status !== "disabled", models: [],
+  }));
+  const client = fakeClient(PROBE_OK, { ...readModel(), providers, availableModels: [], availability: { status: "verified", source: "runtime", total: 0 } });
+  render(<I18nProvider forcedLanguage="en"><ModelConfigPage client={client} /></I18nProvider>);
+  expect(await screen.findByText("No available models")).toBeTruthy();
+  expect(screen.getByText("Connection failed")).toBeTruthy();
+  expect(screen.getByText(/3 providers · 0 available/)).toBeTruthy();
+  expect(screen.queryByText("Offline")).toBeNull();
+});
+
+it("allows a disabled native provider to be enabled again on its own card", async () => {
+  const provider: ModelProviderRecord = {
+    id: "local", name: "Local", source: "runtime", status: "disabled", statusDetail: "Disabled",
+    api: "", enabled: false, local: true, auth: { type: "none", hasSecret: false }, models: [],
+  };
+  const client = fakeClient(PROBE_OK, { ...readModel(), providers: [provider], availableModels: [] });
+  render(<I18nProvider forcedLanguage="en"><ModelConfigPage client={client} /></I18nProvider>);
+  const toggle = await screen.findByRole("switch", { name: "Enable Local" });
+  const card = within(toggle.closest(".pv-card") as HTMLElement);
+  expect(card.getByText("Disabled")).toBeTruthy();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(client.command).toHaveBeenCalledWith("models.provider.setEnabled", { id: "local", enabled: true }));
+  expect(card.queryByText("Disabled")).toBeNull();
+  expect(card.getByText("Unverified")).toBeTruthy();
+  expect(card.getByRole("switch", { name: "Disable Local" })).toBe(toggle);
+});
+
+it("refreshes a connected provider through its own session and reports a failed refresh without losing the roster", async () => {
+  const client = fakeClient(new Error("Catalog temporarily unavailable"), {
+    ...readModel(), availability: { status: "verified", source: "runtime", sessionId: "live", total: 1 },
+  });
+  const capabilities = { capabilities: [{ id: "models.available.refresh", grade: "stable" }] } as ClientBootstrap["capabilityManifest"];
+  render(<I18nProvider forcedLanguage="en"><ModelConfigPage client={client} sessionId="live" runtimeAvailable capabilities={capabilities} /></I18nProvider>);
+  await screen.findByText("Company Gateway");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh authorized models" }));
+  expect(await screen.findByText("Catalog temporarily unavailable")).toBeTruthy();
+  expect(client.command).toHaveBeenCalledWith("models.available.refresh", { sessionId: "live" });
+  expect(screen.getByText("Company Gateway")).toBeTruthy();
+  expect(screen.queryByText("Offline")).toBeNull();
+});
+
 it("uses one legacy model read for an unverified connected roster across tab changes", async () => {
   const client = fakeClient(PROBE_OK, { ...readModel(), availability: { status: "unverified", source: "none" } });
   Object.assign(client, { getState: () => ({ commands: {
@@ -396,6 +476,70 @@ it("saves only the edited global provider limit from the main form while a sessi
   expect((await screen.findByLabelText<HTMLInputElement>("全局并发上限")).value).toBe("7");
 });
 
+it.each([true, false])("ends editor sign-in when leaving before the code arrives=%s", async leaveEarly => {
+  const code = Promise.withResolvers<void>();
+  const providerId = "github-copilot";
+  const name = "GitHub Copilot";
+  const userCode = "ABCD-1234";
+  const url = "https://github.com/login/device";
+  const configuredProvider = { ...gateway(), id: providerId, name, auth: { type: "oauth" as const, hasSecret: false }, models: [] };
+  const client = fakeClient(PROBE_OK, { ...readModel(), providers: [configuredProvider] });
+  const provider: ModelAuthProvider = { id: providerId, name, kind: "oauth", available: true, authenticated: false, credentials: [] };
+  const read = client.query.getMockImplementation() as (name: string, input: unknown) => Promise<unknown>;
+  client.query.mockImplementation(async (name, input) => {
+    if (name === "models.auth.providers.read") return { sessionId: "owner", providers: [provider] };
+    if (name === "models.auth.deviceCode.read") {
+      await code.promise;
+      return { deviceCode: { userCode, url } };
+    }
+    return read(name, input);
+  });
+  const capabilities = { capabilities: ["models.auth.providers.read", "models.auth.login", "models.auth.deviceCode.read"]
+    .map(id => ({ id, grade: "stable" })) } as ClientBootstrap["capabilityManifest"];
+  let onLoginReceipt: ((event: ClientEvent) => void) | undefined;
+  const subscribe = client.subscribe;
+  vi.spyOn(client, "subscribe").mockImplementation((filter, listener) => {
+    if (filter.scope === "command" && filter.requestId === "req-models.auth.login") {
+      onLoginReceipt = listener;
+      return () => {};
+    }
+    return subscribe(filter, listener);
+  });
+  vi.stubGlobal("ompStudioChrome", { openUrl: vi.fn(async () => {}) });
+  const page = (language: "zh" | "en") => <I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={client} sessionId="owner" runtimeAvailable capabilities={capabilities} />
+  </I18nProvider>;
+  const { rerender } = render(page("zh"));
+  fireEvent.click(await screen.findByRole("button", { name: "编辑供应商" }));
+  const signIn = await screen.findByRole("button", { name: "登录" });
+  await waitFor(() => expect((signIn as HTMLButtonElement).disabled).toBe(false));
+  const box = signIn.closest(".auth-box") as HTMLElement;
+  fireEvent.click(signIn);
+
+  await waitFor(() => expect(client.query).toHaveBeenCalledWith("models.auth.deviceCode.read", expect.anything()));
+  if (leaveEarly) {
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    const login = client.command.mock.calls.find(([name]) => name === "models.auth.login")![1];
+    expect(login).toEqual({ sessionId: "owner", providerId, attemptId: expect.any(String) });
+    await waitFor(() => expect(client.command).toHaveBeenCalledWith("models.auth.cancel", login));
+    await act(async () => code.resolve());
+    expect(screen.queryByText(userCode)).toBeNull();
+  } else {
+    await act(async () => code.resolve());
+    expect(await within(box).findByText(userCode)).toBeTruthy();
+    expect(within(box).getByText(/剩余 \d+:\d+/)).toBeTruthy();
+    rerender(page("en"));
+    expect(within(box).getByRole("link", { name: "Open without copying" }).getAttribute("href")).toBe(url);
+    rerender(page("zh"));
+    expect(within(box).getByRole("button", { name: "取消登录" })).toBeTruthy();
+  }
+  await act(async () => onLoginReceipt?.({
+    kind: "command.receipt",
+    receipt: { requestId: "req-models.auth.login", status: "completed", result: { providerId, authenticated: false, cancelled: true } },
+  } as ClientEvent));
+  expect(within(box).queryByText(userCode)).toBeNull();
+});
+
 it("configures OpenCode Go from the provider editor and keeps a saved key when the catalog needs a retry", async () => {
   const providerId = "opencode-go";
   const configuredProvider = { ...gateway(), id: providerId, name: "OpenCode Go", auth: { type: "oauth" as const, hasSecret: false }, models: [] };
@@ -475,6 +619,37 @@ it("keeps the OpenCode Zen key draft through a live language switch in preview",
   fireEvent.click(screen.getByRole("button", { name: "保存 API Key" }));
   expect(await screen.findByText("可用模型 1 个")).toBeTruthy();
   expect(input.value).toBe("");
+  expect(client.command).not.toHaveBeenCalled();
+});
+
+it("keeps an assigned model neutral until the Runtime returns a complete catalog", async () => {
+  const cold: ModelConfigReadModel = {
+    ...readModel(), availableModels: [], availability: { status: "unverified", source: "none" },
+    roles: [{ id: "default", alias: "@default", name: "Default", desc: "", builtin: true, primary: "local/demo", scope: "global" }],
+  };
+  const client = fakeClient(PROBE_OK, cold);
+  const page = (language: "zh" | "en", sessionId?: string) => <I18nProvider forcedLanguage={language}>
+    <ModelConfigPage client={client} sessionId={sessionId} />
+  </I18nProvider>;
+  const view = render(page("zh"));
+  fireEvent.click(document.getElementById("mcTabRoles")!);
+  const picker = await screen.findByRole("button", { name: "主模型" });
+  expect(picker.textContent).toContain("未验证");
+  expect(picker.textContent).toContain("local/demo");
+  fireEvent.click(picker);
+  expect(await screen.findByRole("option", { name: /local\/demo.*未验证/ })).toBeTruthy();
+  view.rerender(page("en"));
+  expect(picker.textContent).toContain("Unverified");
+  expect(screen.getByRole("option", { name: /local\/demo.*Unverified/ })).toBeTruthy();
+  view.rerender(page("zh"));
+  fireEvent.keyDown(picker, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Default" }));
+  const editor = await screen.findByRole("button", { name: "主模型" });
+  expect(editor.textContent).toContain("未验证");
+  client.query.mockImplementation(async name => name === "models.get"
+    ? { ...cold, availability: { status: "verified", source: "runtime", total: 0 } } : { agents: [] });
+  view.rerender(page("zh", "attached"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "主模型" }).textContent).toContain("不可用"));
   expect(client.command).not.toHaveBeenCalled();
 });
 

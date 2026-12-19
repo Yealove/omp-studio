@@ -11,20 +11,24 @@ import type {
   ClientQueryResponse,
   ClientSelection,
   ClientTransport,
-  CommandName,
+  CommandName, ConversationSubmission, OutboxEntry, OutboxControl, QueryInput,
   CommandReceipt,
   CommandRequestId,
   CommandResult,
+  HistoryCatalogChange,
   PlatformId,
   PublicAuthorityIdentity,
   QueryName,
   ResidentsReadModel,
+  SessionId,
   StateVersion,
+  SubscribeOptions,
   SubscriptionScope,
   SurfaceCapabilities,
   Unsubscribe,
+  WorkspaceId,
 } from "@omp-studio/client-contract";
-import { CHAT_WORKSPACE_ID, CLIENT_CONTRACT_VERSION } from "@omp-studio/client-contract";
+import { CHAT_WORKSPACE_ID, CLIENT_CONTRACT_VERSION, residentsEqual } from "@omp-studio/client-contract";
 import type {
   CapabilityManifest,
   CommandLedgerEntry,
@@ -32,7 +36,7 @@ import type {
   OperatorStateSnapshot,
   SessionTelemetryReadResult,
 } from "@omp-studio/studio-protocol";
-import type { HostBackend } from "@omp-studio/studio-host";
+import type { CatalogChangeEvent, HostBackend } from "@omp-studio/studio-host";
 import { HostEventBus, receiptFromLedgerEntry } from "./events.js";
 import { environmentIdFor } from "./read-models.js";
 import {
@@ -120,6 +124,17 @@ export interface StudioHostClientFacadeOptions {
   readonly commands?: HostSemanticCommandService;
   /** Optional OMP models.yml / config / login adapter. */
   readonly models?: HostModelsService;
+  readonly conversations?: {
+    readonly supportsCancel?: true;
+    readonly supportsReconcile?: true;
+    list(): readonly OutboxEntry[];
+    admit(owner: object, input: ConversationSubmission): Promise<OutboxEntry>;
+    stage(owner: object, input: QueryInput<"conversation.image.stage">): { staged: boolean };
+    decide(owner: object, input: OutboxControl): Promise<OutboxEntry>;
+    releaseUploads(owner: object): void;
+    subscribe(listener: (entry: OutboxEntry) => void): Unsubscribe;
+    disconnect(owner: object): void;
+  };
   readonly evaluations?: EvaluationCoordinator;
   readonly artifacts?: import("./services.js").HostArtifactService;
   /** Optional configured skills/plugins inventory adapter. */
@@ -167,7 +182,7 @@ const DEDUPE_KEY_CAPACITY = 512;
 const SUBSCRIPTION_CLOSE_ORDER = [
   "connection", "publication", "conversation", "conversationResync", "telemetry",
   "btw", "computer", "residents", "residentTerminalOutcomes", "interaction",
-  "gitProgress", "evaluations", "gitExternal", "githubProgress",
+  "gitProgress", "outbox", "evaluations", "gitExternal", "githubProgress", "history",
 ] as const;
 
 /** FIFO trim for insertion-ordered dedupe sets; mirrors `CommandRegistry#evictOldest`. */
@@ -179,29 +194,14 @@ function evictOldestKeys<T>(keys: Set<T>, capacity: number): void {
   }
 }
 
-function residentsEqual(left: ResidentsReadModel | undefined, right: ResidentsReadModel): boolean {
-  if (left === undefined || left.activeSessionId !== right.activeSessionId || left.residents.length !== right.residents.length) {
-    return false;
-  }
-  return left.residents.every((previous, index) => {
-    const next = right.residents[index];
-    return next !== undefined &&
-      previous.sessionId === next.sessionId &&
-      previous.workspaceId === next.workspaceId &&
-      previous.phase === next.phase &&
-      previous.pendingMessages === next.pendingMessages &&
-      previous.waitKind === next.waitKind &&
-      previous.title === next.title && previous.titleSource === next.titleSource &&
-      previous.lastActivityAt === next.lastActivityAt;
-  });
-}
-
 /** Presentation-neutral client transport; domain handlers share only typed Host seams. */
 export class StudioHostClientFacade implements ClientTransport {
 
   readonly #options: StudioHostClientFacadeOptions;
 
   readonly #registry: CommandRegistry;
+  readonly #outboxOwner = {};
+  readonly #admissions = new Map<CommandRequestId, Promise<unknown>>();
 
   readonly #bus: HostEventBus;
 
@@ -272,6 +272,13 @@ export class StudioHostClientFacade implements ClientTransport {
         for (const entry of outcomes) this.#emitLedgerReceipt(entry);
       });
     }
+    this.#subscriptions.outbox = this.#options.conversations?.subscribe(entry => {
+      this.#bus.emit({ kind: "conversation.outbox.changed", runtimeEpoch: null, stateVersion: null, entry });
+    });
+    const onCatalogChanged = options.catalog.onChanged;
+    if (onCatalogChanged !== undefined) {
+      this.#subscriptions.history = onCatalogChanged((change) => this.#onCatalogChanged(change));
+    }
     this.#evaluations.bindEvents();
     this.#runtime.bindStreams();
     this.#workspace.bindEvents();
@@ -294,6 +301,10 @@ export class StudioHostClientFacade implements ClientTransport {
     const snapshot = this.#runtime.currentSnapshotRef();
     const connection = this.#runtime.connectionForBootstrap();
     const base: ClientBootstrapBase = {
+      ...(this.#options.catalog.directoryIndex !== undefined && { historyDirectory: true as const }),
+      ...(this.#options.conversations && { conversationSubmit: true as const, worktreeLaunch: true as const, literalPrompt: true as const }),
+      ...(this.#options.conversations?.supportsCancel && { conversationCancel: true as const }),
+      ...(this.#options.conversations?.supportsReconcile && { conversationReconcile: true as const }),
       contractVersion: CLIENT_CONTRACT_VERSION,
       authority: { ...this.#options.authority },
       runtime: connection,
@@ -321,10 +332,10 @@ export class StudioHostClientFacade implements ClientTransport {
     };
   }
 
-  async query<TName extends QueryName>(request: ClientQueryRequest<TName>): Promise<ClientQueryResponse<TName>> {
+  async query<TName extends QueryName>(request: ClientQueryRequest<TName>, signal?: AbortSignal): Promise<ClientQueryResponse<TName>> {
     this.#assertOpen();
     try {
-      const response = await this.#dispatchQuery(request);
+      const response = await this.#dispatchQuery(request, signal);
       // The dispatch switch verified the queryName discriminant; TS cannot
       // narrow the generic type parameter itself, so the response is cast.
       return response as ClientQueryResponse<TName>;
@@ -333,9 +344,14 @@ export class StudioHostClientFacade implements ClientTransport {
     }
   }
 
-  async #dispatchQuery(request: ClientQueryRequest): Promise<ClientQueryResponse> {
+  async #dispatchQuery(request: ClientQueryRequest, signal?: AbortSignal): Promise<ClientQueryResponse> {
+    const conversations = this.#options.conversations;
+    if (conversations && request.queryName === "conversation.outbox.get")
+      return { ok: true, queryName: request.queryName, result: conversations.list() };
+    if (conversations && request.queryName === "conversation.image.stage")
+      return { ok: true, queryName: request.queryName, result: conversations.stage(this.#outboxOwner, request.input as QueryInput<"conversation.image.stage">) };
     const domain = [this.#history, this.#models, this.#polish, this.#workspace, this.#evaluations].find(handler => handler.handlesQuery(request.queryName));
-    return (domain ?? this.#runtime).query(request) as Promise<ClientQueryResponse>;
+    return (domain ?? this.#runtime).query(request, signal) as Promise<ClientQueryResponse>;
   }
 
   async command<TName extends CommandName>(request: ClientCommandRequest<TName>): Promise<ClientCommandAccepted<TName>> {
@@ -366,6 +382,11 @@ export class StudioHostClientFacade implements ClientTransport {
     if (this.#options.timeTravel?.isRestoring() && request.commandName !== "timeTravel.settings.set" && request.commandName !== "timeTravel.cleanup" && request.commandName !== "core.abort") {
       throw unavailableError("Time Travel restore is in progress; wait for it to finish");
     }
+    const conversations = this.#options.conversations;
+    if (conversations && request.commandName === "conversation.submit")
+      return this.#commandLocalTask(request, () => conversations.admit(this.#outboxOwner, request.input as ConversationSubmission));
+    if (conversations && request.commandName === "conversation.outbox.control")
+      return this.#commandLocalTask(request, () => conversations.decide(this.#outboxOwner, request.input as OutboxControl));
     const domain = [this.#history, this.#models, this.#polish, this.#workspace, this.#evaluations].find(handler => handler.handlesCommand(request.commandName));
     return (domain ?? this.#runtime).command(request) as Promise<ClientCommandAccepted>;
   }
@@ -379,10 +400,25 @@ export class StudioHostClientFacade implements ClientTransport {
     const acceptedAt = this.#options.diagnostics.now();
     const replay = this.#registry.accept(request, acceptedAt);
     if (replay !== undefined) {
+      await this.#admissions.get(replay.requestId);
       this.#replayTerminal(replay, request.requestId);
       return { commandName: request.commandName, requestId: request.requestId, status: "accepted", acceptedAt: replay.acceptedAt };
     }
     const accepted = { commandName: request.commandName, requestId: request.requestId, status: "accepted" as const, acceptedAt };
+    // Accepting a submission promises a recoverable Host decision. Complete
+    // this one durable mutation before either acknowledgement leaves the Host.
+    if (request.commandName === "conversation.submit" || request.commandName === "conversation.outbox.control") {
+      const admission = Promise.resolve(execute());
+      this.#admissions.set(request.requestId, admission);
+      try {
+        const result = await admission;
+        execute = () => result;
+      } catch (error) {
+        this.#emitTerminal(request.requestId, { requestId: request.requestId, commandName: request.commandName,
+          status: "failed", error: toClientError(error), observedAt: this.#options.diagnostics.now() } as CommandReceipt);
+        throw error;
+      } finally { this.#admissions.delete(request.requestId); }
+    }
     options.onAccepted?.();
     this.#bus.emit({ kind: "command.accepted", accepted });
     void (async () => {
@@ -403,17 +439,20 @@ export class StudioHostClientFacade implements ClientTransport {
     return accepted;
   }
 
-  subscribe(scope: SubscriptionScope, listener: (event: ClientEvent) => void): Unsubscribe {
+  subscribe(scope: SubscriptionScope, listener: (event: ClientEvent) => void, options?: SubscribeOptions): Unsubscribe {
     if (this.#closed) {
       return () => {};
     }
-    return this.#bus.subscribe(scope, listener);
+    return this.#bus.subscribe(scope, listener, options);
   }
+
+  pauseOutbox(): void { this.#options.conversations?.disconnect(this.#outboxOwner); }
 
   /** Close the client session only: subscriptions are dropped, Host/Runtime keep running. */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#options.conversations?.releaseUploads(this.#outboxOwner);
     this.#readLifetime.abort();
     for (const name of SUBSCRIPTION_CLOSE_ORDER) {
       this.#subscriptions[name]?.call(this);
@@ -454,6 +493,24 @@ export class StudioHostClientFacade implements ClientTransport {
       // explicit residents.list query still fails closed through its service.
       return undefined;
     }
+  }
+
+  #onCatalogChanged(change: CatalogChangeEvent): void {
+    if (this.#closed || this.#bus.historySubscriberCount === 0) return;
+    const mapped: HistoryCatalogChange = {
+      globalRevision: change.globalRevision,
+      ...(change.workspaceId === undefined ? {} : { workspaceId: change.workspaceId as WorkspaceId }),
+      ...(change.workspaceRevision === undefined ? {} : { workspaceRevision: change.workspaceRevision }),
+      ...(change.detailsRevision === undefined ? {} : { detailsRevision: change.detailsRevision }),
+      ...(change.sessionIds === undefined ? {} : { sessionIds: change.sessionIds as readonly SessionId[] }),
+      reason: change.reason,
+    };
+    this.#bus.emit({
+      kind: "history.changed",
+      change: mapped,
+      runtimeEpoch: null,
+      stateVersion: null,
+    });
   }
 
   #onResidentsChanged(residents: ResidentsReadModel): void {

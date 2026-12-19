@@ -19,6 +19,7 @@ const nativeInputs = [
 const desktopInputs = [
   "scripts/pack-win.mjs", "scripts/pack-mac.mjs", "scripts/mac-bundle.mjs",
   "scripts/pack-linux.mjs", "scripts/linux-bundle.mjs", "scripts/build-installer-host.mjs",
+  "scripts/build-win32-snap-layout.mjs", "apps/desktop/native/win32-snap-layout",
   "scripts/warm-release-tools.mjs", "scripts/warm-desktop-native.mjs", "scripts/release-cache.mjs", "packaging/electron-builder.yml",
   ".github/actions/cache-release-downloads", ".github/actions/cache-desktop-native",
 ];
@@ -51,7 +52,7 @@ export function nativeBuildFingerprint(root = repositoryRoot, ref = "HEAD") {
 
 function desktopBuildFingerprint(root, ref) {
   const lockfile = JSON.parse(gitOutput(root, ["show", `${ref}:package-lock.json`]));
-  return dependencyFingerprint(lockfile) + treeEntries(root, ref, desktopInputs);
+  return createHash("sha256").update(dependencyFingerprint(lockfile)).update(treeEntries(root, ref, desktopInputs)).digest("hex");
 }
 
 export function releaseWarmPlan(before, root = repositoryRoot, after = "HEAD") {
@@ -125,6 +126,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.
     const plan = releaseWarmPlan(before);
     writeCacheOutputs({ ...plan, warm_matrix: JSON.stringify(releaseWarmMatrix(plan)) });
     console.log(`Warm native compilation: ${plan.native}; desktop tools: ${plan.desktop}`);
+  } else if (process.argv.includes("--desktop")) {
+    writeCacheOutputs({ node: process.versions.node.split(".")[0], desktop: desktopBuildFingerprint(repositoryRoot, "HEAD") });
   } else {
     writeReleaseCacheOutputs();
   }

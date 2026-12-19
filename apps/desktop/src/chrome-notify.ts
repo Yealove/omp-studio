@@ -28,6 +28,12 @@ export {
   type NotificationLike,
 } from "./notification-service.js";
 
+// Windows can retain native focus while a minimized window is hidden.
+export function isDesktopFocused(): boolean {
+  const win = BrowserWindow.getFocusedWindow();
+  return !!win && win.isVisible() && !win.isMinimized();
+}
+
 export function createElectronNotificationService(options: {
   readonly isAppFocused?: () => boolean;
   readonly getFocusedSessionId?: () => string | undefined;
@@ -44,7 +50,7 @@ export function createElectronNotificationService(options: {
       ...(opts.silent === undefined ? {} : { silent: opts.silent }),
       ...(opts.urgency === undefined ? {} : { urgency: opts.urgency }),
     }),
-    isAppFocused: options.isAppFocused ?? (() => BrowserWindow.getFocusedWindow() !== null),
+    isAppFocused: options.isAppFocused ?? isDesktopFocused,
     ...(options.getFocusedSessionId ? { getFocusedSessionId: options.getFocusedSessionId } : {}),
     onActivateWindow: options.onActivateWindow,
     ...(options.onShellAction ? { onShellAction: options.onShellAction } : {}),

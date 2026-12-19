@@ -3,15 +3,10 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { beforeConversationLayoutChange, afterConversationLayoutChange } from "../conversation/conversationReflow";
 import { fitWorkbench, type LayoutPanel, type WorkbenchLayout, type WorkbenchPreferences } from "./workbenchLayout";
 
-const measurements = new WeakMap<HTMLElement, () => void>();
 type Geometry = { width: number; height: number; composerHeight: number };
 type RootMeasurement = { geometry?: Geometry; layout?: WorkbenchLayout };
 const rootMeasurements = new WeakMap<HTMLElement, RootMeasurement>();
 const observedSizes = new WeakMap<Element, { width: number; height: number }>();
-/** A drag restores a borrowed body and needs its responsive regions immediately. */
-export function measureWorkbenchLayout(root: HTMLElement | null) {
-  if (root) measurements.get(root)?.();
-}
 
 type LayoutVisibility = Pick<WorkbenchLayout, "sidebarShown" | "sideShown" | "bottomVisible" | "bottomOpen" | "overlay" | "railMode">;
 function visibilityOf(layout: WorkbenchLayout): LayoutVisibility {
@@ -124,9 +119,22 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean,
       cache.geometry = geometry;
       apply(geometry);
     };
-    const schedule = () => {
-      if (!frame) frame = window.requestAnimationFrame(() => measure());
+    // A changed draft or attachment often resizes only the composer.
+    // The observer already measured it. Reuse the last workbench bounds
+    // unless a resize, slot change or drag also invalidated them.
+    let pendingHeight: number | undefined;
+    const schedule = (composerHeight?: number) => {
+      if (!frame || pendingHeight !== undefined) pendingHeight = composerHeight;
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        if (pendingHeight !== undefined && cache.geometry) {
+          cache.geometry = { ...cache.geometry, composerHeight: pendingHeight };
+          apply(cache.geometry);
+        } else measure();
+      });
     };
+    const resized = () => schedule();
     const Observer = root.ownerDocument.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
     const observer = Observer && new Observer(entries => {
       for (const entry of entries) {
@@ -136,10 +144,9 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean,
         const previous = observedSizes.get(entry.target);
         if (previous?.width === width && previous.height === height) continue;
         observedSizes.set(entry.target, { width, height });
-        schedule();
+        schedule(entry.target.classList.contains("composer-region") && previous?.width === width ? height : undefined);
       }
     });
-    measurements.set(root, () => { window.cancelAnimationFrame(frame); measure(true); });
     if (cache.geometry) apply(cache.geometry);
     else {
       const initial = visibilityOf(fitWorkbench(prefs, initialGeometry(window, mobile), priorityRef.current));
@@ -165,13 +172,12 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean,
     }
     structure.observe(root.querySelector(".main-col") ?? root, { childList: true });
     observeRegions();
-    if (!observer) window.addEventListener("resize", schedule);
+    if (!observer) window.addEventListener("resize", resized);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
       structure.disconnect();
-      measurements.delete(root);
-      if (!observer) window.removeEventListener("resize", schedule);
+      if (!observer) window.removeEventListener("resize", resized);
     };
   }, [root, active, mobile, prefs.collapsed, prefs.sidebarWidth, prefs.sideOpen, prefs.panelWidth, prefs.bottomVisible, prefs.bottomOpen, prefs.bottomHeight, prefs.railMode, prefs.railWidth, priority]);
   const previousVisibility = useRef(visibility);

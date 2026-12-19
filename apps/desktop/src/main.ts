@@ -4,6 +4,7 @@ import { encodePreviewUrlPath, HtmlPreviewResources } from "./html-preview.js";
 import { OfficeComponent } from "./office-component.js";
 import { registerFileViewerIpc } from "./file-viewer-ipc.js";
 import { installRemoteRuntime } from "./remote/install.js";
+import { startRemotePty } from "./remote/pty-launch.js";
 import { RemoteTerminalManager } from "./remote/terminal.js";
 import { RemoteConnectionManager } from "./remote/manager.js";
 import { registerRemoteIpc } from "./remote/ipc.js";
@@ -23,7 +24,6 @@ import { DesktopBrowserObservation, registerBrowserObservationIpc } from "./brow
 import { DesktopManagedBrowser } from "./managed-browser.js";
 import { ManagedBrowserRelay } from "./managed-browser-relay.js";
 import { registerManagedBrowserIpc } from "./managed-browser-ipc.js";
-import { registerComputerCaptureIpc } from "./computer-observation.js";
 import { ComputerFrameStore, registerComputerFrameIpc } from "./computer-frames.js";
 import { runtimeMediaFilesForLibrary } from "./runtime-media-files.js";
 /**
@@ -42,7 +42,7 @@ import { runtimeMediaFilesForLibrary } from "./runtime-media-files.js";
  * context is just a transport plus a coarse availability status.
  */
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, Tray, type NativeImage, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, Tray, type NativeImage, type WebContents } from "electron";
 import { registerServiceDefinitionsIpc } from "./chrome-services.js";
 import { ServiceDefinitionStore } from "./service-definitions.js";
 import { localMemoryCredentialProvider, MemoryCredentialStore } from "./memory-credentials.js";
@@ -54,6 +54,8 @@ import { graphicAssetResponse } from "./graphic-protocol.js";
 import {
   TITLEBAR_OVERLAY,
   registerTitleBarOverlayIpc, applyTitleBarOverlay,
+  type TitlebarTheme,
+  type TitlebarThemePayload,
 } from "./titlebar-overlay.js";
 import {
   getDesktopLanguage,
@@ -69,7 +71,8 @@ import { buildApplicationMenuTemplate } from "./platform/app-menu.js";
 import { installDevelopmentTools } from "./development-tools.js";
 import { handleMainWindowClose, moveToApplicationsMarkerPath, moveToApplicationsStrings, relaunchArguments, shouldOfferMoveToApplications } from "./platform/app-lifecycle.js";
 import { startAppNapGuard } from "./platform/app-nap.js";
-import { windowChromeOptions } from "./platform/window-chrome.js";
+import { canRecolorTitleBarOverlay, usesCustomWindowControls, windowChromeOptions } from "./platform/window-chrome.js";
+import { registerWindowControlsIpc, type WindowControlsRegistry } from "./window-controls.js";
 import { registerChromeImageIpc } from "./chrome-image.js";
 import {
   CHROME_SHELL_ACTION_CHANNEL,
@@ -79,20 +82,25 @@ import {
 } from "./chrome-notify-shared.js";
 import {
   createElectronNotificationService,
+  isDesktopFocused,
   notifyPtyInputWait,
   registerChromeNotifyIpc,
   setActiveNotificationService,
 } from "./chrome-notify.js";
 import { createTaskbarController, createWindowTaskbarSurface, type TaskbarController } from "./platform/taskbar.js";
 import { createTrayToneIconProvider } from "./platform/taskbar-icons.js";
-import { readDesktopShellPrefsSync, writeDesktopShellPrefs } from "./shell-prefs-store.js";
+import {
+  readDesktopShellPrefsSync,
+  readPersistedWindowThemeSync,
+  writeDesktopShellPrefs,
+  writePersistedWindowTheme,
+} from "./shell-prefs-store.js";
 import { registerChromeOpenUrlIpc } from "./chrome-open-url.js";
 import { registerProviderIconIpc } from "./provider-icon.js";
 import { registerChromeLogsIpc } from "./chrome-logs.js";
 import { registerChromeMetricsIpc } from "./chrome-metrics.js";
-import { windowsPrivateWorkingSets } from "./platform/windows-process-memory.js";
 import { registerChromePerformanceIpc } from "./chrome-performance.js";
-import { logRendererPerformance } from "./desktop-performance.js";
+import { logRendererPerformance, sampleEventLoop } from "./desktop-performance.js";
 import { CONVERSATION_VIEW_CHANNEL } from "./conversation-views.js";
 import { registerChromeProfileIpc } from "./chrome-profile.js";
 import { resolveProfilePersistRoot } from "./chrome-profile-store.js";
@@ -111,8 +119,8 @@ import {
   loadInstallerTrustedKeys,
   packagedRuntimeInstallLayout,
 } from "./runtime-install.js";
-import { createAppTray, quitBusyDialogStrings, quitBusyMessageBoxOptions, type TrayStatusTone } from "./tray.js";
-import { spawn } from "node:child_process";
+import { createAppTray, quitBusyDialogStrings, quitBusyMessageBoxOptions } from "./tray.js";
+import { spawn } from "./platform/shell-process.js";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { cpus, homedir, totalmem } from "node:os";
@@ -165,11 +173,12 @@ import { AppPayloadInstaller, createSmokeTestRunner, type UnifiedUpdateSnapshot 
 import { withCodeSignatureCheck } from "./platform/code-signature.js";
 import { planSaveRelativeTarget } from "./plan-save-path.js";
 import { registerPerfProfileIpc } from "./perf-profile-ipc.js";
+import { createStartupProgress } from "./startup-progress.js";
+import type { StartupSnapshot } from "./startup-progress-shared.js";
+import { registerStartupProgressIpc } from "./startup-progress-ipc.js";
 import { extractGlRenderer, PerfProfileService } from "./perf-profile.js";
 import { PERF_PROFILE_CHANNELS } from "./perf-profile-shared.js";
 import { registerTerminalIpc } from "./terminal-ipc.js";
-import { TerminalSessionManager, createNodePtySpawner } from "./terminal-pty.js";
-import { TerminalRecordingManager } from "./terminal-recording.js";
 import { MediaUploadManager, registerMediaUploadIpc } from "./media-upload.js";
 import { configureStartupChromiumSwitches } from "./startup-switches.js";
 
@@ -299,6 +308,8 @@ export async function main(): Promise<void> {
   if (process.platform === "darwin" && !app.isPackaged && validAppIcon !== undefined) app.dock?.setIcon(validAppIcon);
 
   let updateCoordinator: UpdateCoordinator | undefined;
+  let pushStartup: ((snapshot: StartupSnapshot) => void) | undefined;
+  const startupProgress = createStartupProgress(snapshot => pushStartup?.(snapshot));
   const memoryCredentials = new MemoryCredentialStore(join(app.getPath("userData"), "hindsight-credentials.enc"), {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value),
@@ -313,6 +324,7 @@ export async function main(): Promise<void> {
   }, {
     remote: () => remoteService,
     onPtyInputWait: notifyPtyInputWait,
+    startupProgress,
     memoryCredentials: localMemoryCredentialProvider(memoryCredentials, "local"),
     loginEnvironment,
     pickDirectory: async () => {
@@ -336,6 +348,7 @@ export async function main(): Promise<void> {
       return updateCoordinator.completeStartup(composition.status === "ready", workspaceSelected);
     },
   });
+  const stopLoop = sampleEventLoop(hostFactory.log, "main");
   const syncMemoryCredentials = () => hostFactory.syncMemoryCredentials(() => memoryCredentials.list("local"));
   memoryCredentials.subscribe(target => { if (target === "local") void syncMemoryCredentials().catch(error => hostFactory.log.write("warn", "memory.credentials", String(error))); });
   void ready
@@ -412,6 +425,9 @@ export async function main(): Promise<void> {
     const { PreparedNsisUpdater, electronDifferentialDownload } = await import("./electron-update-adapter.js");
     const shared = {
       root: desktopPaths().updatesV2Root,
+      // Without a journal, this check runs in parallel with Host startup. Only
+      // the Host should update the shared progress in that case.
+      ...(!canStartWithoutJournal && { reportStartup: startupProgress.report }),
       runtimeRoot: runtimeInstallLayout.installDirectory,
       bundledRuntimeRoot: runtimeInstallLayout.artifactRoot,
       repo: "Yealove/omp-studio", platform: `${process.platform}-${process.arch}`, appVersion: app.getVersion(), keys: trustedKeys,
@@ -517,12 +533,12 @@ export async function main(): Promise<void> {
   const remoteConnections: RemoteConnectionManager = new RemoteConnectionManager(join(desktopPaths().stateRoot, "ssh-connections.json"), remoteBundle, undefined, remoteHelpers, undefined, {
     requireApproval: true,
     log: hostFactory.log,
+    readModels: () => remoteVault.readSource(),
     prepare: async (profile, environment, authentication, signal, progress) => (await remoteInstaller).prepare(profile, environment, authentication, signal, progress),
     connected: (id, remote, signal, report) => connectRemoteServices(remoteConnections, id, remote, signal, report, remoteVault, url => session.defaultSession.resolveProxy(url), memoryCredentials, timeTravelService(activeProfileDirectory())),
   });
-  const remoteTerminals = new RemoteTerminalManager(remoteConnections);
+  const remoteTerminals = new RemoteTerminalManager(remoteConnections, { spawn: startRemotePty });
   const tmux = new TmuxControlManager({ connections: remoteConnections, log: (level, event, detail) => hostFactory.log?.write(level, event, JSON.stringify(detail)) });
-  const terminalRecordings = new TerminalRecordingManager(activeArtifactLibrary);
   const mediaUploads = new MediaUploadManager(activeArtifactLibrary);
   const dictationAudio = new DesktopDictationAudio({
     directory: activeMediaDirectory,
@@ -537,12 +553,6 @@ export async function main(): Promise<void> {
   const prediction = new DesktopPrediction({directory:activeMediaDirectory,socketDirectory:()=>runtimeSocketDirectory(activeProfileDirectory()),chooseHistory:async sender=>{const owner=BrowserWindow.fromWebContents(sender as WebContents);const options={title:desktopText("导入提示词历史", "Import prompt history"),filters:[{name:"JSONL history",extensions:["jsonl"]}],properties:["openFile"] as const};const result=owner?await dialog.showOpenDialog(owner,{...options,properties:[...options.properties]}):await dialog.showOpenDialog({...options,properties:[...options.properties]});return result.canceled?undefined:result.filePaths[0];}});
   const browserObservation = new DesktopBrowserObservation({ directory: activeMediaDirectory, socketDirectory: () => runtimeSocketDirectory(activeProfileDirectory()) });
   let managedBrowser: DesktopManagedBrowser | undefined;
-  const terminalManager = new TerminalSessionManager({
-    recording: terminalRecordings,
-    spawner: createNodePtySpawner(),
-    // GUI launches on POSIX may start in "/"; open an unbound terminal in the home folder.
-    resolveCwd: () => hostFactory.activeWorkspaceCwd() ?? (process.platform === "win32" ? process.cwd() : homedir()),
-  });
 
   const editorDialogFilters = (platform: NodeJS.Platform): Array<{ name: string; extensions: string[] }> => {
     if (platform === "darwin") {
@@ -717,7 +727,6 @@ export async function main(): Promise<void> {
   };
 
   const notificationService = createElectronNotificationService({
-    isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     getFocusedSessionId: () => latestAttention?.focusedSessionId,
     onActivateWindow: showMainWindow,
     onShellAction: sendShellAction,
@@ -795,7 +804,12 @@ export async function main(): Promise<void> {
     session.defaultSession.setPermissionCheckHandler(createPermissionCheckHandler(allowedOrigin));
     session.defaultSession.setDevicePermissionHandler(createDevicePermissionHandler());
 
-    const initialTheme = nativeTheme.shouldUseDarkColors ? "dark" : "light";
+    // Use the persisted app theme (matching renderer default "light") before
+    // constructing BrowserWindow so Windows never flashes the opposite OS theme.
+    const initialTheme: TitlebarTheme = readPersistedWindowThemeSync(desktopPaths().stateRoot) ?? "light";
+    nativeTheme.themeSource = initialTheme;
+    let persistedTheme: TitlebarTheme = initialTheme;
+    let lastMainThemePayload: TitlebarThemePayload = { theme: initialTheme };
     const window = createSecureWindow({
       BrowserWindow,
       windowOptions: {
@@ -832,6 +846,7 @@ export async function main(): Promise<void> {
       );
       window.webContents.setBackgroundThrottling(!(hasVisibleFloatingWindow || hasActiveAttention));
     };
+    let windowControls: WindowControlsRegistry | undefined;
     const floatingWindows = registerFloatingWindows({
       initialTheme, applyTheme: (child, theme, overlay) => applyTitleBarOverlay(child, theme, process.platform, { overlay }),
       parent: window as BrowserWindow, ipcMain, allowedOrigin, preloadPath,
@@ -843,6 +858,9 @@ export async function main(): Promise<void> {
         const visible = child.isVisible() && !child.isMinimized();
         dictationAudio.setVisible(child.webContents.id, visible);
         if (!visible) { liveAudio.disposeWindow(child.webContents.id); browserObservation.disposeWindow(child.webContents.id); prediction.disposeWindow(child.webContents.id); }
+      },
+      onCreated: (child, chrome) => {
+        windowControls?.attach(child, { customChrome: chrome === "custom-hidden" });
       },
       onClosed: contents => browserObservation.disposeWindow(contents.id),
       onWillClose: child => managedBrowser?.detachWindow(child),
@@ -911,6 +929,11 @@ export async function main(): Promise<void> {
       rendererDirectory: layout.rendererDist,
     });
     mobileAccess = mobile;
+    const startupIpc = registerStartupProgressIpc({
+      ipcMain, current: startupProgress.current, windowContents: (window as BrowserWindow).webContents,
+      trustedUrl: url => isTrustedRendererUrl(url, allowedOrigin),
+    });
+    pushStartup = startupIpc.push;
     const disposePerfProfile = registerPerfProfileIpc({
       ipcMain: {
         handle(channel, listener) {
@@ -945,9 +968,30 @@ export async function main(): Promise<void> {
     const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, installRuntime: installRuntimeFromZip });
     const disposeChrome = registerTitleBarOverlayIpc({
       isTrustedSender,
-      hasTitleBarOverlay: sender => sender === window.webContents || floatingWindows.hasTitleBarOverlay(sender),
-      onTheme: (sender, payload) => { if (sender === window.webContents) floatingWindows.updateTheme(payload); },
+      hasTitleBarOverlay: sender => (sender === window.webContents && canRecolorTitleBarOverlay(process.platform)) || floatingWindows.hasTitleBarOverlay(sender),
+      onTheme: (sender, payload) => {
+        if (sender !== window.webContents) return;
+        lastMainThemePayload = payload;
+        floatingWindows.updateTheme(payload);
+        if (payload.theme !== persistedTheme) {
+          persistedTheme = payload.theme;
+          void writePersistedWindowTheme(desktopPaths().stateRoot, payload.theme).catch(() => undefined);
+        }
+      },
     });
+    const resyncNativeOverlay = (): void => {
+      if (!canRecolorTitleBarOverlay(process.platform) || window.isDestroyed()) return;
+      applyTitleBarOverlay(window, lastMainThemePayload, process.platform, { overlay: true });
+    };
+    window.on("maximize", resyncNativeOverlay);
+    window.on("unmaximize", resyncNativeOverlay);
+    window.on("restore", resyncNativeOverlay);
+    windowControls = registerWindowControlsIpc({
+      ipc: ipcMain,
+      isTrustedSender,
+      windowFromSender: sender => BrowserWindow.fromWebContents(sender),
+    });
+    windowControls.attach(window, { customChrome: usesCustomWindowControls(process.platform) });
     const disposeLanguage = registerDesktopLanguageIpc({ isTrustedSender });
     taskbarController = createTaskbarController({
       platform: process.platform,
@@ -960,7 +1004,9 @@ export async function main(): Promise<void> {
       }),
     });
     const onAppFocusChange = (): void => {
-      taskbarController?.setFocused(BrowserWindow.getFocusedWindow() !== null);
+      const focused = isDesktopFocused();
+      taskbarController?.setFocused(focused);
+      hostFactory.log.write("info", "desktop.focus", `focused=${Number(focused)}`);
     };
     app.on("browser-window-focus", onAppFocusChange);
     app.on("browser-window-blur", onAppFocusChange);
@@ -1022,11 +1068,13 @@ export async function main(): Promise<void> {
       actions: {
         appMetrics: () => app.getAppMetrics(),
         platform: process.platform,
-        privateWorkingSets: windowsPrivateWorkingSets,
+        privateWorkingSets: async pids => new Map(await (await hostFactory.connection())
+          .call<[number, number][]>("metrics.workingSets", { pids })),
         now: () => new Date(),
       },
     });
-    const disposePerformance = registerChromePerformanceIpc({ ipcMain, isTrustedSender, emit: logRendererPerformance,
+    const disposePerformance = registerChromePerformanceIpc({ ipcMain, isTrustedSender,
+      emit: (sample, decision, instance) => logRendererPerformance(sample, decision, instance, hostFactory.log),
       onReject: reason => hostFactory.log.write("warn", "performance.renderer.reject", `reason=${reason}`) });
     const disposeMediaAccess = registerMediaAccessIpc({
       ipcMain: {
@@ -1044,6 +1092,8 @@ export async function main(): Promise<void> {
     });
     const refreshWindowVisibility = () => {
       const visible = windowSurface.isVisible() && !windowSurface.isMinimized();
+      onAppFocusChange();
+      sendShellAction({ kind: "window-visibility", visible });
       const id = window.webContents.id;
       dictationAudio.setVisible(id, visible);
       if (!visible) { liveAudio.disposeWindow(id); browserObservation.disposeWindow(id); prediction.disposeWindow(id); }
@@ -1144,7 +1194,6 @@ export async function main(): Promise<void> {
     const disposePrediction = registerPredictionIpc({ipcMain,isTrustedSender: isTrustedLocalSender,manager:prediction,isVisible:sender=>{const owner=BrowserWindow.fromWebContents(sender as WebContents);return !!owner&&owner.isVisible()&&!owner.isMinimized();}});
     const disposeBrowserObservation = registerBrowserObservationIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, manager: browserObservation, isVisible: sender => { const owner = BrowserWindow.fromWebContents(sender as WebContents); return !!owner && owner.isVisible() && !owner.isMinimized(); } });
     const disposeManagedBrowser = registerManagedBrowserIpc({ ipcMain, isTrustedSender, isLocal: () => true, manager: managedBrowser });
-    const disposeComputerCapture = registerComputerCaptureIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, directory: activeMediaDirectory, isVisible: sender => { const owner = BrowserWindow.fromWebContents(sender as WebContents); return !!owner && owner.isVisible() && !owner.isMinimized(); } });
     const disposeComputerFrames = registerComputerFrameIpc({
       ipcMain,
       store: new ComputerFrameStore({ directory: activeMediaDirectory, library: activeArtifactLibrary }),
@@ -1202,12 +1251,10 @@ export async function main(): Promise<void> {
         },
       },
       isTrustedSender,
-      manager: terminalManager,
       remote: remoteTerminals,
       tmux,
       activeRemote: () => remoteConnections.activeId,
       resolveWorkspaceCwd: workspaceId => hostFactory.resolveWorkspaceCwd(workspaceId),
-      recordings: terminalRecordings,
     });
     fileViewerIpc = registerFileViewerIpc({
       ipc: ipcMain, trusted: isTrustedSender, resources: fileResources!, htmlPreview: htmlPreviewResources!,
@@ -1432,7 +1479,6 @@ export async function main(): Promise<void> {
         disposePrediction.dispose();
         disposeBrowserObservation.dispose();
         disposeManagedBrowser.dispose();
-        disposeComputerCapture.dispose();
         disposeComputerFrames.dispose();
         disposeServiceDefinitions.dispose();
         disposeMemoryCredentials.dispose();
@@ -1440,6 +1486,8 @@ export async function main(): Promise<void> {
         disposeMetrics.dispose();
         disposePerformance.dispose();
         disposePerfProfile.dispose();
+        startupIpc.dispose();
+        pushStartup = undefined;
         disposeMediaAccess.dispose();
         ipcMain.removeHandler(CONVERSATION_VIEW_CHANNEL);
         window.removeListener("show", refreshWindowVisibility);
@@ -1457,6 +1505,10 @@ export async function main(): Promise<void> {
         taskbarController?.clear();
         taskbarController = null;
         disposeNotify();
+        window.removeListener("maximize", resyncNativeOverlay);
+        window.removeListener("unmaximize", resyncNativeOverlay);
+        window.removeListener("restore", resyncNativeOverlay);
+        windowControls?.dispose();
         disposeLanguage();
         disposeChrome();
         remoteIpc.dispose();
@@ -1505,13 +1557,13 @@ export async function main(): Promise<void> {
       await remoteConnections.close();
       remoteVault.close();
       desktopSwap?.cleanExit();
+      stopLoop();
       stopAppNapGuard?.();
       dictationAudio.dispose();
       liveAudio.dispose();
       browserObservation.dispose();
       prediction.dispose();
       mediaUploads.dispose();
-      await terminalRecordings.dispose();
     },
     hostFactory,
     createWindow,

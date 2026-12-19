@@ -65,10 +65,16 @@ export class BrowserSession {
   bindPage(pageId: string, controller: BrowserPageController): () => void { return this.backend.bindPage?.(this.id, pageId, controller) ?? (() => {}); }
   updatePage(pageId: string, patch: Partial<ManagedBrowserState["pages"][number]>): void { this.backend.updatePage?.(this.id, pageId, patch); }
 
-  subscribe = (listener: () => void): (() => void) => {
+  // A pinned tab can still receive its owner's updates without fetching that
+  // owner's native registry through the currently selected Runtime.
+  subscribeCached = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
-    if (!this.#snapshot.state && !this.#reading) void this.read();
     return () => { this.#listeners.delete(listener); };
+  };
+  subscribe = (listener: () => void): (() => void) => {
+    const off = this.subscribeCached(listener);
+    if (!this.#snapshot.state && !this.#reading) void this.read();
+    return off;
   };
   getSnapshot = (): BrowserSessionSnapshot => this.#snapshot;
   #set(patch: Partial<BrowserSessionSnapshot>): void {
@@ -87,12 +93,12 @@ export class BrowserSession {
       // A state event that arrived meanwhile is newer than this read.
       if (version === this.#version) this.#set({ state, readFailed: false });
     } catch (cause) {
+      if (version !== this.#version || (cause instanceof DOMException && cause.name === "AbortError")) return;
       // Inventory refresh is a background poll: once pages are displayed, a failed
       // refresh must not replace the pane with an error bar and hide the live page.
       if (this.#snapshot.state) this.#set({ readFailed: true });
       else this.#set({ error: message(cause), readFailed: true });
-    }
-    finally { this.#reading = false; }
+    } finally { this.#reading = false; }
   }
   receive(event: ManagedBrowserEvent): void {
     if (event.kind === "state") { this.#version++; this.#set({ state: event.state }); return; }
@@ -249,6 +255,7 @@ export function browserHub(preview: boolean, api: ManagedBrowserApi | undefined 
 
 const noSubscribe = () => () => {};
 const empty = () => EMPTY;
-export function useBrowserSession(session: BrowserSession | null): BrowserSessionSnapshot {
-  return useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.getSnapshot ?? empty);
+export function useBrowserSession(session: BrowserSession | null, cachedOnly = false): BrowserSessionSnapshot {
+  const subscribe = cachedOnly ? session?.subscribeCached : session?.subscribe;
+  return useSyncExternalStore(subscribe ?? noSubscribe, session?.getSnapshot ?? empty);
 }

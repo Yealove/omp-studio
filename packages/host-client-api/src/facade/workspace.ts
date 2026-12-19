@@ -19,12 +19,11 @@ import type {
   GitOperationResult,
 } from "@omp-studio/client-contract";
 import { isSystemFilePath } from "@omp-studio/client-contract";
-import {
-  toClientError,
-  type HostWorkspaceFileService,
-  type HostSystemFileService,
-  type HostGitService,
-  type HostGitHubService,
+import type {
+  HostWorkspaceFileService,
+  HostSystemFileService,
+  HostGitService,
+  HostGitHubService,
 } from "../services.js";
 import { clientError, unavailableError, type FacadeContext } from "./shared.js";
 
@@ -46,7 +45,7 @@ const QUERY_NAMES: ReadonlySet<QueryName> = new Set([
   "fs.file.readText", "fs.file.readChunk", "workspace.file.inspect",
   "workspace.file.readText", "workspace.file.readChunk", "workspace.paths.resolve",
   "workspace.fileTree", "git.toolchain.get", "git.repository.get",
-  "git.repository.summary", "git.diff.get", "git.branches.list",
+  "git.repository.head", "git.repository.changesSummary", "git.repository.summary", "git.diff.get", "git.branches.list",
   "git.worktrees.list", "git.remotes.list", "git.log.list",
   "git.commit.changes", "git.commit.diff", "git.projects.list", "gitlab.repositories.list",
   "gitlab.auth.get", "gitlab.items.list", "gitlab.items.get",
@@ -219,6 +218,13 @@ export class WorkspaceFacade {
         const service = this.#requireScopedGit(request.queryName, request.input);
         if (!service.projects) throw unavailableError(hostText("此 Host 不支持多仓库扫描，请更新 Host", "This Host cannot scan for multiple repositories; please update the Host"));
         return { ok: true, queryName: request.queryName, result: await service.projects(request.input as { readonly workspaceId: WorkspaceId }) } as ClientQueryResponse;
+      }
+      case "git.repository.head":
+      case "git.repository.changesSummary": {
+        const service = this.#requireGit(request.queryName);
+        const read = request.queryName === "git.repository.head" ? service.head : service.changesSummary;
+        if (!read) throw unavailableError("Git context is unavailable on this Host");
+        return { ok: true, queryName: request.queryName, result: await read.bind(service)(request.input as { workspaceId: WorkspaceId }) } as ClientQueryResponse;
       }
       case "git.repository.summary": {
         const service = this.#requireScopedGit(request.queryName, request.input);

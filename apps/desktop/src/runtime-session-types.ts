@@ -1,7 +1,7 @@
 /** Shared options for resident coordination and single Runtime workers. */
 import type { spawn } from "node:child_process";
 import type { Socket } from "node:net";
-import type { RuntimeContainmentPort, SessionLeaseStore, WindowsBridgeAclPort, WorkspaceRegistry } from "@omp-studio/studio-host";
+import type { CatalogMutationHint, RuntimeContainmentPort, SessionLeaseStore, WindowsBridgeAclPort, WorkspaceRegistry } from "@omp-studio/studio-host";
 import type { ChatSystemPromptConfig, OperatorStateSnapshot, SessionKind } from "@omp-studio/studio-protocol";
 import type { DesktopRuntimeSession, DesktopRuntimeSessionContext, DesktopRuntimeSessionPort } from "./host-composition.js";
 import type { HostLog } from "./host-log.js";
@@ -30,10 +30,11 @@ export type SingleRuntimeWorkerPort = Pick<
 };
 
 export interface DesktopRuntimeSessionPortOptions {
-  readonly chatWorkspace?: DesktopChatWorkspace;
   readonly onPtyInputWait?: (wait: NonNullable<OperatorStateSnapshot["ptyInputWaits"]>[number]) => void;
+  readonly chatWorkspace?: DesktopChatWorkspace;
   readonly managedBrowser?: boolean;
   readonly memoryCredentials?: MemoryCredentialProvider;
+  readonly remoteModels?: import("./remote/model-access.js").RemoteModelAccess;
   /** Current registry truth for saved restore identities and diagnostic project names. */
   readonly workspaces?: Pick<WorkspaceRegistry, "get" | "list">;
   /** Bridge token state lives under `<profile>/<bridgeDirectoryName>`; defaults to `bridge`. */
@@ -48,11 +49,13 @@ export interface DesktopRuntimeSessionPortOptions {
   readonly socketDirectory?: (profileDirectory: string) => Promise<string>;
   /** Injectable socket connector (tests); defaults to `node:net` createConnection. */
   readonly connectSocket?: (endpoint: string) => Socket;
-  /** Injectable process spawner (tests); defaults to `node:child_process` spawn. */
+  /** Injectable process spawner (tests); production uses the managed launch queue. */
   readonly spawnProcess?: typeof spawn;
   /** Host-owned diagnostic log; omitted in tests that do not care about files. */
   readonly log?: HostLog;
-  /** Process containment; defaults to a plain kill-based fallback (no Job Object in P1). */
+  /** Optional catalog mutation sink notified when titles, identities or turns update. */
+  readonly onCatalogMutated?: (hint: CatalogMutationHint) => void;
+  /** Process containment; defaults to a Windows Job or POSIX process group. */
   readonly containment?: RuntimeContainmentPort;
   /** Studio protocol versions the Host supports; defaults to the protocol default. */
   readonly supportedProtocolVersions?: readonly number[];
@@ -65,8 +68,6 @@ export interface DesktopRuntimeSessionPortOptions {
   readonly autoRespawnDelayMs?: number;
   /** Maximum concurrently resident Runtime Workers. Omitted means no application-level cap. */
   readonly maxResidentSessions?: number;
-  /** @deprecated Worker parking is owned by the Runtime; this option is retained for test/API compatibility. */
-  readonly idleWorkerTtlMs?: number;
   /** Cross-process Session writer lease store; production defaults under the profile directory. */
   readonly sessionLeaseStore?: SessionLeaseStore;
   /** Session writer lease heartbeat interval; injectable for lifecycle tests. */

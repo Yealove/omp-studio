@@ -1,7 +1,7 @@
 /**
  * Pure, Electron-free desktop notification policy engine.
  *
- * All notification entrypoints (Renderer IPC, PTY wait, managed browser
+ * All notification entrypoints (Renderer IPC, managed browser
  * downloads, first hide-to-tray, repeat quit hint) route through this service
  * for unified DND, focus policy, bounded deduplication, storm cooldown,
  * click-to-focus deep linking, and Renderer inbox mirroring.
@@ -78,6 +78,7 @@ export class DesktopNotificationService {
     options: { readonly mirrorToInbox?: boolean } = {},
   ): boolean {
     const kind: DesktopNotificationKind = input.kind ?? "system";
+    if (kind === "backgroundTask" || kind === "longTask") return false;
     const now = this.#options.now?.() ?? Date.now();
 
     if (!input.force && input.dedupeKey !== undefined) {
@@ -108,8 +109,8 @@ export class DesktopNotificationService {
       if (kind === "download" && !this.#prefs.notifyDownloads) return false;
       if (!this.#passesFocusPolicy(kind, input.activeSession)) return false;
 
-      if (kind !== "system") {
-        const stormKey = `${kind}:${input.target?.sessionId ?? "global"}`;
+      if (kind !== "system" && !(input.dedupeKey && (kind === "taskDone" || URGENT_KINDS.has(kind)))) {
+        const stormKey = `${kind}:${input.target?.targetId ?? "local"}:${input.target?.sessionId ?? "global"}`;
         this.#pruneMap(this.#cooldown, now, STORM_COOLDOWN_MS);
         const lastStorm = this.#cooldown.get(stormKey);
         if (lastStorm !== undefined && now - lastStorm < STORM_COOLDOWN_MS) return false;

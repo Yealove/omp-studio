@@ -11,8 +11,6 @@ import type { ContextViewOperation } from "./context-view";
 
 import type { WorkbenchOperation } from "./workbench";
 
-import type { PredictionOperation } from "./prediction";
-
 import type { UpgradeOperation } from "./runtime-upgrade";
 
 import type { ModelTextGenerateOperation } from "./composer-polish";
@@ -21,7 +19,7 @@ import type { AgentOperation, JobOperation } from "./agents-jobs";
 
 import type { EvaluationOperation } from "./evaluation";
 
-import type { RichTextPart, SessionTranscriptRead } from "./conversation";
+import type { RichTextPart, SessionTranscriptRead, SessionTranscriptReadBlockInput } from "./conversation";
 
 import type { CommandId, InteractionId, WorkspaceId } from "./ids";
 
@@ -41,12 +39,27 @@ export interface LoopLimit {
 
 export type CoreOperation =
 	| {
+			kind: "turn.submit";
+			clientSubmissionId?: string;
+			sessionId: string;
+			text: string;
+			literal?: true;
+			images?: unknown[];
+			richText?: readonly import("./conversation").RichTextPart[];
+			mode?: "plan" | "goal" | "vibe";
+			model?: string;
+			thinking?: string;
+			manual?: boolean;
+	  }
+	| {
 			kind: "core.prompt";
+			clientSubmissionId?: string;
 			text: string;
 			images?: unknown[];
 	  }
 	| {
 			kind: "core.steer";
+			clientSubmissionId?: string;
 			text: string;
 			images?: unknown[];
 	  }
@@ -86,6 +99,13 @@ export interface SessionEditorImage {
 	readonly type: "image";
 	readonly mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml";
 	readonly data: string;
+}
+
+/** One-use reference to bytes staged in the target Runtime session. */
+export interface StagedPromptImage {
+	readonly type: "stagedImage";
+	readonly mimeType: SessionEditorImage["mimeType"];
+	readonly uploadId: string;
 }
 
 /** Receipt-only editor content; image bytes never enter the public transcript. */
@@ -207,10 +227,6 @@ export type SessionOperation =
 			restoreRoot?: boolean;
 	  }
 	| {
-			kind: "session.tree.branch";
-			targetId: string;
-	  }
-	| {
 			kind: "turn.retry";
 	  }
 	/**
@@ -236,7 +252,10 @@ export type SessionOperation =
 	| {
 			kind: "session.prewalk.restart";
 	  }
-	| SessionTranscriptRead;
+	| SessionTranscriptRead
+	| ({
+			kind: "session.transcript.readBlock";
+	  } & SessionTranscriptReadBlockInput);
 
 export type ModeOperation =
 	| {
@@ -390,7 +409,6 @@ export type StudioOperation =
 	| ContextViewOperation
 	| RuntimeViewOperation
 	| ModelServicesOperation
-	| PredictionOperation
 	| WorkbenchOperation
 	| UpgradeOperation
 	| CoreOperation

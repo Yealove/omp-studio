@@ -6,16 +6,14 @@
  * 层 2 magic keyword 单选（Ultrathink / Orchestrate / Workflowz）——粘性，发送时注入正文。
  * 层 3 Loop / Fast / Prewalk 多选，侧边二级弹窗（同「更多模型」）。
  *
- * 预览开：层 1/3 纯本地演示，不调 Host。预览关：跟 snapshot / capability；
- * keyword 始终是渲染进程粘性状态。
- * 流式 / 压缩中：加号仍可点出 Plan / Goal / Vibe 胶囊（本地乐观态），
- * Host 切模式等本轮结束后再生效。
+ * 会话模式只编辑下一条消息。已生效的模式必须单独退出。
  */
 
+import { useComposerPopover } from "./composer/useComposerPopover";
 import type { ComposerActions } from "./composer/ComposerShortcuts";
 import { AppSelect } from "./AppSelect";
 import { useOwnerRef, useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
 
 import type { CommandInput, CommandName } from "@omp-studio/client-contract";
 import type { OperatorStateSnapshot } from "@omp-studio/studio-protocol";
@@ -54,7 +52,6 @@ const PREVIEW_OFF: PreviewLayer3 = {
   prewalkTarget: "",
 };
 
-const DEFAULT_GOAL_OBJECTIVE = "Continue current work";
 const TOGGLE_FLYOUT_WIDTH = 280;
 const FLYOUT_CLOSE_GRACE_MS = 200;
 
@@ -94,12 +91,6 @@ function snapshotSession(snapshot: OperatorStateSnapshot | undefined): SessionMo
   return null;
 }
 
-function enterCapability(mode: SessionMode): string {
-  if (mode === "plan") return "mode.plan.enter";
-  if (mode === "vibe") return "mode.vibe.enter";
-  return "goal.create";
-}
-
 function exitCapability(mode: SessionMode): string {
   if (mode === "plan") return "mode.plan.exit";
   if (mode === "vibe") return "mode.vibe.exit";
@@ -115,7 +106,8 @@ export function ComposerModePicker({
   keyword,
   onKeywordChange,
   onRun,
-  draftModes,
+  intent,
+  onIntent,
   openNonce = 0,
   openToggles = false,
   onInteract,
@@ -133,8 +125,8 @@ export function ComposerModePicker({
   keyword: MagicKeyword | null;
   onKeywordChange: (keyword: MagicKeyword | null) => void;
   onRun: <T extends CommandName>(name: T, input: CommandInput<T>) => Promise<boolean>;
-  /** Unbound draft: only these actions may start its first session. */
-  draftModes?: ReadonlyMap<string, () => void>;
+  intent?: SessionMode | undefined;
+  onIntent?: (mode: SessionMode | undefined) => void;
   /** Increment to open the mode menu from `/plan` and friends. */
   openNonce?: number;
   openToggles?: boolean;
@@ -142,7 +134,7 @@ export function ComposerModePicker({
   onCapsulesChange?: (hasCapsules: boolean) => void;
 }) {
   const hasComposerActions = composerActions !== undefined;
-  const { scope, isCurrent } = useSessionLifetime();
+  const { scope } = useSessionLifetime();
   const [collapsed, setCollapsed] = useState(false);
   const collapsedRef = useRef(false);
   const unifiedTools = hasComposerActions && collapsed;
@@ -151,9 +143,7 @@ export function ComposerModePicker({
   const [togglesOpen, setTogglesOpen] = useOwnerState(scope, false);
   const [flyoutSide, setFlyoutSide] = useState<"right" | "left">("right");
   const [local, setLocal] = useOwnerState<PreviewLayer3>(scope, PREVIEW_OFF);
-  /** Overlay while streaming: snapshot.activeMode lags or Host is blocked by resync. */
-  const [optimistic, setOptimistic] = useOwnerState<SessionMode | null | undefined>(scope, undefined);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const menuRef = useComposerPopover(open, { align: "left" });
   const buttonRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!hasComposerActions) return;
@@ -174,36 +164,7 @@ export function ComposerModePicker({
     observer.observe(bar, { attributes: true, attributeFilter: ["data-collapse"] });
     return () => observer.disconnect();
   }, [hasComposerActions, scope]);
-  const [menuHeight, setMenuHeight] = useState(380);
-  const [menuInset, setMenuInset] = useState(0);
-  useLayoutEffect(() => {
-    if (!open) return;
-    const measure = () => {
-      const menu = menuRef.current;
-      if (!menu) return;
-      setMenuHeight(Math.max(100, menu.getBoundingClientRect().bottom - 44));
-      if (unifiedTools && buttonRef.current) {
-        setMenuInset(Math.min(0, window.innerWidth - 8 - buttonRef.current.getBoundingClientRect().left - menu.offsetWidth));
-      }
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    const bar = unifiedTools ? buttonRef.current?.closest(".composer-bar") : null;
-    const resizeObserver = bar ? new ResizeObserver(measure) : undefined;
-    const collapseObserver = bar ? new MutationObserver(measure) : undefined;
-    if (bar) {
-      resizeObserver?.observe(bar);
-      collapseObserver?.observe(bar, { attributes: true, attributeFilter: ["data-collapse"] });
-    }
-    return () => {
-      window.removeEventListener("resize", measure);
-      resizeObserver?.disconnect();
-      collapseObserver?.disconnect();
-    };
-  }, [open, section, unifiedTools]);
   const flyoutTimer = useOwnerRef<number | undefined>(scope, undefined);
-  const hostFailedRef = useOwnerRef(scope, false);
-  const wasStreamingRef = useOwnerRef(scope, false);
 
   useEffect(() => () => window.clearTimeout(flyoutTimer.current), [flyoutTimer]);
   useEffect(() => {
@@ -253,7 +214,7 @@ export function ComposerModePicker({
   }, [togglesOpen]);
 
   const committed = preview ? local.session : snapshotSession(snapshot);
-  const session = !preview && optimistic !== undefined ? optimistic : committed;
+  const session = preview ? committed : intent ?? committed;
   const loopOn = preview ? local.loop : snapshot?.loop !== undefined;
   const fastOn = preview ? local.fast : snapshot?.fast?.enabled === true;
   const prewalkOn = preview
@@ -266,47 +227,13 @@ export function ComposerModePicker({
   const prewalkTarget = local.prewalkTarget || (!preview ? (snapshot?.prewalk?.target ?? "") : "");
 
   const nextTurnOnly = !preview && (snapshot?.isStreaming === true || snapshot?.isCompacting === true);
-  const modeReady = (mode: SessionMode) => draftModes ? draftModes.has(mode) : preview || nextTurnOnly || can(enterCapability(mode));
+  const modeReady = (mode: SessionMode) => preview || committed === null || (committed === mode && can(exitCapability(mode)));
   const planReady = modeReady("plan");
   const goalReady = modeReady("goal");
   const vibeReady = modeReady("vibe");
   const loopReady = preview || can("loop.enable");
   const fastReady = preview || can("session.fast.set");
   const prewalkReady = preview || can("session.prewalk.arm");
-
-  useEffect(() => {
-    setOptimistic(undefined);
-    hostFailedRef.current = false;
-  }, [snapshot?.sessionId]);
-  useEffect(() => {
-    if (preview || optimistic === undefined) return;
-    if (optimistic === committed) {
-      setOptimistic(undefined);
-      hostFailedRef.current = false;
-    }
-  }, [preview, optimistic, committed]);
-  useEffect(() => {
-    const ended = wasStreamingRef.current && !nextTurnOnly;
-    wasStreamingRef.current = nextTurnOnly;
-    if (!ended || preview || optimistic === undefined || optimistic === committed || !hostFailedRef.current) return;
-    hostFailedRef.current = false;
-    void (async () => {
-      if (optimistic === null) {
-        if (committed === "plan") await onRun("mode.plan.exit", { discardDraft: true });
-        else if (committed === "goal") await onRun("goal.drop", {});
-        else if (committed === "vibe") await onRun("mode.vibe.exit", {});
-        return;
-      }
-      if (committed === optimistic) return;
-      if (committed === "plan" && !(await onRun("mode.plan.exit", { discardDraft: true }))) return;
-      if (committed === "goal" && !(await onRun("goal.drop", {}))) return;
-      if (committed === "vibe" && !(await onRun("mode.vibe.exit", {}))) return;
-      if (!isCurrent()) return;
-      if (optimistic === "plan") await onRun("mode.plan.enter", {});
-      else if (optimistic === "vibe") await onRun("mode.vibe.enter", {});
-      else await onRun("goal.create", { objective: DEFAULT_GOAL_OBJECTIVE });
-    })();
-  }, [committed, nextTurnOnly, onRun, optimistic, preview]);
 
   const close = () => {
     window.clearTimeout(flyoutTimer.current);
@@ -330,12 +257,6 @@ export function ComposerModePicker({
     return true;
   };
 
-  const enterSession = async (next: SessionMode): Promise<boolean> => {
-    if (next === "plan") return onRun("mode.plan.enter", {});
-    if (next === "vibe") return onRun("mode.vibe.enter", {});
-    return onRun("goal.create", { objective: DEFAULT_GOAL_OBJECTIVE });
-  };
-
   const selectSession = (next: SessionMode, ready: boolean) => {
     if (!ready) return;
     onInteract?.();
@@ -343,27 +264,11 @@ export function ComposerModePicker({
       setLocal((current) => ({ ...current, session: current.session === next ? null : next }));
       return;
     }
-    if (draftModes) {
-      draftModes.get(next)?.();
-      return;
-    }
-    const turningOff = session === next;
-    setOptimistic(turningOff ? null : next);
-    const needed = turningOff ? exitCapability(next) : enterCapability(next);
-    if (!can(needed)) {
-      hostFailedRef.current = true;
-      return;
-    }
-    void (async () => {
-      let ok = true;
-      if (turningOff) {
-        ok = await exitSession();
-      } else {
-        if (session !== null) ok = await exitSession();
-        if (ok && isCurrent()) ok = await enterSession(next);
-      }
-      hostFailedRef.current = !ok;
-    })();
+    close();
+    if (committed === next && !intent) {
+      if (next === "plan" && !window.confirm(zh ? "退出 Plan 将丢弃当前计划草稿。确认退出？" : "Exit Plan and discard the current plan draft?")) return;
+      void exitSession();
+    } else onIntent?.(intent === next ? undefined : next);
   };
 
   const toggleKeyword = (next: MagicKeyword) => {
@@ -474,7 +379,8 @@ export function ComposerModePicker({
     onCapsulesChange?.(capsules.length > 0);
   }, [capsules.length, onCapsulesChange]);
 
-  const { t } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
+  const zh = resolvedLanguage === "zh";
   const { marks } = usePreviewMode();
   const showAll = !unifiedTools || section === "all";
   const showSession = showAll || section === "session";
@@ -511,7 +417,6 @@ export function ComposerModePicker({
             <div className="approval-menu-backdrop" onClick={close} />
             <div
               className={`approval-menu cmp-mode-menu${unifiedTools ? " cmp-tools-menu" : ""}`}
-              style={{ "--cmp-menu-max-height": `${menuHeight}px`, ...(unifiedTools ? { left: menuInset } : {}) } as CSSProperties}
               role="menu"
               aria-label={t(unifiedTools ? "composer.moreTools" : "composer.sessionMode")}
               ref={menuRef}
@@ -550,7 +455,7 @@ export function ComposerModePicker({
                   <MenuItem icon="at" onClick={() => runComposerAction(composerActions.onMention)}>{t("composer.mentionAria")}</MenuItem>
                 </>
               ) : null}
-              {nextTurnOnly && (showSession || showOrchestration || showAutomation) ? <p className="cmp-menu-note">{t("composer.modeNoteNextTurn")}</p> : null}
+              {!preview && (showSession || showOrchestration || showAutomation) ? <p className="cmp-menu-note">{t("composer.modeNoteNextTurn")}</p> : null}
               {showSession ? <>
               <p className="menu-label">{t("composer.sessionMode")}</p>
               <button

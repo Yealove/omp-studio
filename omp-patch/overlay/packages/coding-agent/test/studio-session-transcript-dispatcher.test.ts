@@ -100,45 +100,6 @@ function transcriptFixture(
 }
 
 describe("session.transcript.read dispatcher", () => {
-	test("prediction drafts bypass replay, terminal receipts and worker revival", async () => {
-		const manager = SessionManager.inMemory();
-		const { runtime, projector, frames, dispatcher, request } = transcriptFixture(manager);
-		let calls = 0;
-		let revivals = 0;
-		Object.assign(runtime, {
-			ensureWorkerLive: async () => {
-				revivals++;
-			},
-		});
-		Object.assign(runtime.services, {
-			prediction: {
-				query: async (input: { version: number }) => {
-					calls++;
-					return { version: input.version, suffix: "test", engine: "ngram" };
-				},
-			},
-		});
-		const before = projector.response("before").terminalReceipts.length;
-		for (let i = 0; i < 2; i++) {
-			await dispatcher.dispatch(
-				request("same-id", {
-					kind: "prediction.query",
-					sessionId: manager.getSessionId(),
-					version: i,
-					before: "PRIVATE UNSENT",
-					prefix: "",
-				}),
-			);
-			await Bun.sleep(0);
-		}
-		expect(calls).toBe(2);
-		expect(revivals).toBe(0);
-		expect(frames).toHaveLength(2);
-		expect(projector.response("after").terminalReceipts).toHaveLength(before);
-		expect(projector.snapshot().activeCommandIds).toEqual([]);
-		expect(JSON.stringify(frames)).not.toContain("PRIVATE UNSENT");
-		dispatcher.dispose();
-	});
 	test("reads the active branch without a lease, pending command, or remembered receipt", async () => {
 		using tempDir = TempDir.createSync("@omp-studio-transcript-dispatch-");
 		const manager = SessionManager.create(tempDir.path(), tempDir.path());
@@ -256,4 +217,44 @@ describe("agent.conversation.read dispatcher", () => {
 		});
 		expect(projector.stateVersion).toBe(beforeVersion);
 	});
+});
+
+test("readBlock can page a completion during a turn without retaining a command receipt", async () => {
+	const manager = SessionManager.inMemory();
+	const body = "测💬\n\\".repeat(105_000);
+	const itemId = manager.appendMessage({ role: "user", content: body, timestamp: Date.now() });
+	const { projector, frames, dispatcher, request, transcript, session } = transcriptFixture(manager);
+	session.isStreaming = true;
+	const sessionId = manager.getSessionId() as import("../src/studio/generated/contracts/ids").SessionId;
+	const before = projector.response("before").terminalReceipts.length;
+	try {
+		const page = transcript.read();
+		const item = page.items[0];
+		const omitted = item?.kind === "message" && item.content[0]?.omissions?.text;
+		if (!omitted || omitted.state !== "deferred") throw new Error("Missing content handle");
+		const { ref, version } = omitted.ref;
+		const read = async (input: import("../src/studio/conversation-protocol").SessionTranscriptReadBlockInput) => {
+			await dispatcher.dispatch(request("query", { kind: "session.transcript.readBlock", ...input }));
+			return frames.at(-1)!.body as StudioReceipt;
+		};
+		expect((await read({ sessionId, ref, version, maxEncodedBytes: 4096 })).error?.code).toBe("INVALID_ARGUMENT");
+		const first = await read({ sessionId, ref, version, maxEncodedBytes: 16384 });
+		expect(first.status).toBe("completed");
+		expect(Buffer.byteLength(JSON.stringify(first.result))).toBeLessThanOrEqual(16384);
+		manager.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		const offset = (first.result as { nextOffset: number }).nextOffset;
+		const second = await read({ sessionId, ref, version, offset });
+		expect(second.result).toMatchObject({ offset, version, source: "runtime" });
+		const changed = await read({
+			sessionId,
+			relocate: { itemId, part: "text", blockIndex: 0, previousVersion: "old" },
+			offset,
+		});
+		expect(changed.result).toMatchObject({ offset: 0, restartedFromZero: true });
+		expect(projector.response("after").terminalReceipts.length).toBe(before);
+		expect(projector.snapshot().activeCommandIds).toEqual([]);
+	} finally {
+		dispatcher.dispose();
+		await manager.close();
+	}
 });

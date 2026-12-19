@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { copyRemoteHostBundle } from "./bundle-remote-host.mjs";
+import { copyHostBundle } from "./host-bundle.mjs";
 import { remoteEnvironmentSigningBytes, verifyRemoteEnvironment } from "@omp-studio/runtime-installer";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -82,7 +82,7 @@ async function replaceForkLayers(payload, layers) {
   await rename(nodeModules, preserved).catch(error => { if (error.code !== "ENOENT") throw error; });
   for (const name of ["host.mjs", "host.json"]) await rm(join(payload, name), { force: true });
   for (const name of await readdir(payload)) if (/^archive-worker-[a-f0-9]{64}\.mjs$/u.test(name)) await rm(join(payload, name), { force: true });
-  await copyRemoteHostBundle(layers.remoteHost, payload);
+  await copyHostBundle(layers.remoteHost, payload);
   await rm(join(payload, "web"), { recursive: true, force: true });
   await cp(layers.webHost, join(payload, "web"), { recursive: true });
   await cp(layers.renderer, join(payload, "web", "renderer"), { recursive: true });

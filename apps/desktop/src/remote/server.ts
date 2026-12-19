@@ -24,6 +24,7 @@ export interface RemoteHello {
   readonly arch: string;
   readonly bundleVersion: string;
   readonly instanceId: string;
+  readonly remoteTargetId?: string;
   readonly capabilities?: readonly string[];
 }
 
@@ -36,6 +37,13 @@ const ENDPOINT_FILE = "remote-endpoint.json";
 
 export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, onShutdown?: () => void, bundleVersion = "development"): Promise<{ close(): Promise<void> }> {
   await secureRemoteDirectory(stateDirectory);
+  const identityFile = join(stateDirectory, "target-id");
+  const remoteTargetId = await readFile(identityFile, "utf8").catch(async error => {
+    if (error.code !== "ENOENT") throw error;
+    const id = randomUUID();
+    await writeFile(identityFile, id, { flag: "wx", mode: 0o600 });
+    return id;
+  });
   const name = randomBytes(12).toString("hex");
   const endpoint = process.platform === "win32"
     ? `\\\\.\\pipe\\omp-studio-remote-${name}`
@@ -62,13 +70,14 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
     }).catch(() => { idleSince = Date.now(); }).finally(() => { checkingIdle = false; });
   }, 60_000);
   idleTimer.unref();
-  const hello: RemoteHello = { protocolVersion: REMOTE_PROTOCOL_VERSION, platform: remotePlatform(process.platform), arch: process.arch, bundleVersion, instanceId: name, capabilities: ["desktop.language", ...(host.replaceMemoryCredentials ? ["memory.credentials"] : []), ...(host.composition.transport.openContext ? ["session.contexts"] : []), ...(host.updateTimeTravelSettings ? ["timeTravel.settings"] : [])] };
+  const hello: RemoteHello = { protocolVersion: REMOTE_PROTOCOL_VERSION, platform: remotePlatform(process.platform), arch: process.arch, bundleVersion, instanceId: name, remoteTargetId, capabilities: ["desktop.language", ...(host.network && host.provision ? ["modelGateway.v1"] : []), ...(host.replaceMemoryCredentials ? ["memory.credentials"] : []), ...(host.composition.transport.openContext ? ["session.contexts"] : []), ...(host.updateTimeTravelSettings ? ["timeTravel.settings"] : [])] };
   const server = createServer(socket => {
     const peer = new RemotePeer(socket, socket);
     peers.add(peer);
     let authenticated = false;
     let observer = false;
     let networkChannel = false;
+    let peerHistoryEvents = false;
     let unsubscribe: (() => void) | undefined;
     const contexts = new Map<string, { transport: ClientTransport; off?: () => void }>();
     const timer = setTimeout(() => peer.close(new Error("Remote authentication timed out")), 5_000);
@@ -77,11 +86,14 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
       for (const context of contexts.values()) { context.off?.(); void context.transport.close(); }
       contexts.clear();
       if (attached === peer) {
+        host.composition.transport.pauseOutbox?.();
         attached = undefined;
+        host.network?.detach();
+        host.detachModels?.();
         host.replaceMemoryCredentials?.([]);
       }
     });
-    peer.handle(async (method, input) => {
+    peer.handle(async (method, input, signal) => {
       if (stopping) throw new Error("Remote Host is shutting down");
       if (!authenticated) {
         const supplied = input && typeof input === "object" && "token" in input ? input.token : undefined;
@@ -90,6 +102,7 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
           throw new Error("Remote authentication failed");
         }
         observer = Boolean(input && typeof input === "object" && "observe" in input && input.observe === true);
+        peerHistoryEvents = Boolean(input && typeof input === "object" && "historyEvents" in input && input.historyEvents === true);
         const attachment = input && typeof input === "object" && "attachment" in input ? input.attachment as RemoteAttachment | undefined : undefined;
         networkChannel = Boolean(input && typeof input === "object" && "networkChannel" in input && input.networkChannel);
         if (attachment && (typeof attachment.key !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(attachment.key) || !Number.isSafeInteger(attachment.sequence) || attachment.sequence < 1)) throw new RemoteConnectionError("protocol", "Invalid remote attachment identity");
@@ -149,7 +162,8 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
         }
         case "provisioning.apply": {
           if (!host.provision) throw new Error("Remote provisioning is unavailable");
-          await host.provision(input as RemoteProvisioning); return { applied: true };
+          if (peer !== attached) throw new Error(desktopText("远端控制连接已失效", "Remote control attachment expired"));
+          return host.provision(input as RemoteProvisioning);
         }
         case "memory.credentials.replace": {
           if (!host.replaceMemoryCredentials || !Array.isArray(input)) throw new Error("Memory credential channel is unavailable");
@@ -160,16 +174,34 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
         case "bootstrap":
           await transport.query({ queryName: "projects.list", input: {} });
           return transport.bootstrap();
-        case "query": return transport.query(parseClientQueryRequest(payload));
+        case "query": return transport.query(parseClientQueryRequest(payload), signal);
         case "command":
           pendingWrites++;
           try { return await transport.command(parseClientCommandRequest(payload)); }
           finally { pendingWrites--; }
-        case "subscribe":
+        case "subscribe": {
+          const payloadHistoryEvents = Boolean(
+            payload && typeof payload === "object" && "historyEvents" in payload && payload.historyEvents === true,
+          );
+          const acceptHistoryChanged = payloadHistoryEvents || peerHistoryEvents;
+          const subOptions = acceptHistoryChanged ? { acceptHistoryChanged: true } : undefined;
           if (bound) {
-            bound.off?.(); bound.off = transport.subscribe(parseSubscriptionScope(payload), event => peer.publish({ contextId, event }));
-          } else { unsubscribe?.(); unsubscribe = transport.subscribe(parseSubscriptionScope(payload), event => peer.publish(event)); }
+            bound.off?.();
+            bound.off = transport.subscribe(
+              parseSubscriptionScope(payload),
+              event => peer.publish({ contextId, event }),
+              subOptions,
+            );
+          } else {
+            unsubscribe?.();
+            unsubscribe = transport.subscribe(
+              parseSubscriptionScope(payload),
+              event => peer.publish(event),
+              subOptions,
+            );
+          }
           return { subscribed: true };
+        }
         case "workspace.path":
           if (!input || typeof input !== "object" || !("workspaceId" in input) || typeof input.workspaceId !== "string") throw new Error("Workspace identity is required");
           return { path: host.workspacePath(input.workspaceId) };

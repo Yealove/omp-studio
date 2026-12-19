@@ -1,11 +1,12 @@
 import { RuntimeToolProvider } from "./ShellView";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { SHORTCUTS, formatShortcut } from "../keyboard/shortcuts";
 import type { SessionId } from "@omp-studio/client-contract";
 import { ChipComposer } from "../composer/ChipComposer";
 import type { MentionCandidate } from "../composer/types";
 import { Icon } from "../icons";
 import { MessageQueueBar } from "../MessageQueueBar";
+import { InternalResourceRouter, MessagePreset, TranscriptContentProvider } from "../content";
 import { ConvoTranscript } from "./ConvoTranscript";
 import {
   findSubagentComposerAgent,
@@ -17,7 +18,7 @@ import { useSubagentComposer, type SubagentComposerClient } from "./useSubagentC
 import { conversationFollowKey, useConversationScroll } from "./useConversationScroll";
 import { useSubagentConversation } from "./useSubagentConversation";
 import type { SubagentConversationClient } from "./subagentConversationEngine";
-import type { SubagentHubTarget } from "./toolMeta";
+import type { SubagentHubTarget } from "./subagentMeta";
 import { useConversationViewLease } from "./conversationViews";
 import { createSubagentViewBook, subagentViewKey, type SubagentViewState } from "./subagentViewState";
 import { useExecutionTarget } from "../workspaces/ExecutionTargets";
@@ -108,6 +109,8 @@ function SubagentConversationSurface({
     ...(previewComposer === undefined ? {} : { previewComposer }),
   });
   const running = subagentTurnRunning(snapshot.state);
+  const owner = useContext(InternalResourceRouter);
+  const resources = useMemo(() => owner && { ...owner, child: true }, [owner]);
   const readyToSend = visible && snapshot.state.hydrateStatus === "ready" && (preview || runtimeConnected && (parentSessionId === undefined || parentSessionId === liveSessionId));
   const composer = useSubagentComposer({
     enabled: composerAllowed && readyToSend,
@@ -146,7 +149,7 @@ function SubagentConversationSurface({
   useEffect(() => {
     if (autoFocusComposer !== true || !composerAllowed) return;
     composer.composerRef.current?.focus({ preventScroll: true });
-  }, [autoFocusComposer, composer.composerRef, composerAllowed, target.agentId, target.toolCallId]);
+  }, [autoFocusComposer, composer.composerRef, composerAllowed, target.agentId, target.itemId, target.toolCallId]);
 
   const { state } = snapshot;
   return (
@@ -187,7 +190,13 @@ function SubagentConversationSurface({
               <p>{zh ? "正在读取子 Agent 对话…" : "Loading subagent conversation…"}</p>
             </div>
           ) : (
-            <RuntimeToolProvider client={client} actions={sendClient} sessionId={liveSessionId} sourceSessionId={snapshot.state.identity?.sessionId} agentId={parentSessionId !== undefined && parentSessionId === liveSessionId ? target.agentId : undefined} enabled={visible && (preview || runtimeConnected)}><ConvoTranscript scrollerRef={scrollerRef} rows={snapshot.rows} stateScopeKey={snapshot.state.identity?.sessionId ?? target.agentId} {...(snapshot.demo ? { demo: true } : {})} /></RuntimeToolProvider>
+            <RuntimeToolProvider client={client} actions={sendClient} sessionId={liveSessionId} sourceSessionId={snapshot.state.identity?.sessionId} agentId={parentSessionId !== undefined && parentSessionId === liveSessionId ? target.agentId : undefined} enabled={visible && (preview || runtimeConnected)}><TranscriptContentProvider
+              client={preview ? null : client} sessionId={parentSessionId ?? liveSessionId} agentId={target.agentId}
+              childSessionId={snapshot.state.identity?.sessionId} rows={snapshot.rows} generation={snapshot.state.generation} visible={visible} live={runtimeConnected} loadContent={snapshot.loadContent}>
+              <InternalResourceRouter.Provider value={resources}>
+              <MessagePreset.Provider value="subagent"><ConvoTranscript scrollerRef={scrollerRef} rows={snapshot.rows} {...(snapshot.state.identity && { sessionId: snapshot.state.identity.sessionId })} stateScopeKey={snapshot.state.identity?.sessionId ?? target.agentId} {...(snapshot.demo ? { demo: true } : {})} /></MessagePreset.Provider>
+              </InternalResourceRouter.Provider>
+            </TranscriptContentProvider></RuntimeToolProvider>
           )}
           {state.hydrateStatus === "resyncing" ? (
             <div className="convo-notice info" role="status">{zh ? "正在同步" : "Syncing"}</div>

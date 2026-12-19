@@ -3,18 +3,21 @@ import type { StudioClient } from "@omp-studio/client-contract";
 import type { MediaKind, CapabilityManifest } from "@omp-studio/studio-protocol";
 import { LiveAudioPane } from "./media/LiveAudioPane";
 import { ArtifactLibraryPane } from "./media/ArtifactLibraryPane";
-import { MediaWorkbench, takeMediaIntent } from "./media/MediaWorkbench";
+import { useMediaCatalog } from "./media/useMediaCatalog";
+import { MediaWorkbench } from "./media/MediaWorkbench";
 import { WorkspacePanel, WorkspaceTabs } from "./workspaces/Workspace";
 import { PageTabBar } from "./PageTabBar";
 import { useI18n } from "./i18n";
 import "./media/media.css";
-import { setCanvasIntent } from "./pageIntents";
+import { setCanvasIntent, takeMediaIntent } from "./pageIntents";
 
 type MediaView = "generate" | "voice" | "library";
 const GENERATION_KINDS: readonly MediaKind[] = ["image", "video"];
 const VOICE_KINDS: readonly MediaKind[] = ["transcription", "speech"];
 const TRANSCRIPTION_KIND: readonly MediaKind[] = ["transcription"];
 const SPEECH_KIND: readonly MediaKind[] = ["speech"];
+const VIEW_ORDER: readonly MediaView[] = ["generate", "voice", "library"];
+const VOICE_ORDER = ["transcription", "speech", "live"] as const;
 
 export function MediaPage({
   client,
@@ -45,9 +48,24 @@ export function MediaPage({
     "transcription" | "speech" | "live"
   >(intent === "speech" ? "speech" : "transcription");
   const [refresh, setRefresh] = useState(0);
+  // Which way the last tab switch went; unset until the first switch so the
+  // page's own entrance is not played twice.
+  const [dir, setDir] = useState<"fwd" | "back">();
+  const [voiceDir, setVoiceDir] = useState<"fwd" | "back">();
+  const switchView = (next: MediaView) => {
+    if (next === view) return;
+    setDir(VIEW_ORDER.indexOf(next) > VIEW_ORDER.indexOf(view) ? "fwd" : "back");
+    setView(next);
+  };
+  const switchVoice = (next: "transcription" | "speech" | "live") => {
+    if (next === voiceView) return;
+    setVoiceDir(VOICE_ORDER.indexOf(next) > VOICE_ORDER.indexOf(voiceView) ? "fwd" : "back");
+    setVoiceView(next);
+  };
   const changed = useCallback(() => setRefresh((value) => value + 1), []);
+  const catalog = useMediaCatalog(client, workspaceId, runtimeAvailable ? sessionId : undefined, capabilities);
   const common = {
-    client,
+    client, catalog, capabilities,
     workspaceId,
     sessionId,
     available: runtimeAvailable,
@@ -55,16 +73,16 @@ export function MediaPage({
     onArtifactsChanged: changed,
   };
   return (
-    <div className="page-wide media-page">
+    <div className="page-wide media-page" data-dir={dir}>
       <PageTabBar<MediaView>
         id="media-workspace"
         ariaLabel={zh ? "媒体工作区" : "Media workspace"}
         value={view}
-        onChange={setView}
+        onChange={switchView}
         items={[
-          { id: "generate", icon: "image", label: zh ? "生成" : "Generate" },
-          { id: "voice", icon: "message", label: zh ? "语音" : "Voice" },
-          { id: "library", icon: "folder", label: zh ? "产物库" : "Library" },
+          { id: "generate", icon: "sparkles", label: zh ? "生成" : "Generate" },
+          { id: "voice", icon: "mic", label: zh ? "语音" : "Voice" },
+          { id: "library", icon: "layers", label: zh ? "产物库" : "Library" },
         ]}
       />
       <WorkspacePanel
@@ -78,7 +96,7 @@ export function MediaPage({
           onOpenCanvas={onRoute ? seedArtifactIds => { setCanvasIntent({ newProject: true, seedArtifactIds }); onRoute("canvas"); } : undefined}
           initialType={GENERATION_KINDS.includes(intent) ? intent : "image"}
           visible={view === "generate"}
-          onOpenLibrary={() => setView("library")}
+          onOpenLibrary={() => switchView("library")}
         />
       </WorkspacePanel>
       <WorkspacePanel
@@ -90,21 +108,22 @@ export function MediaPage({
           id="media-voice"
           label={zh ? "语音功能" : "Voice tools"}
           value={voiceView}
-          onChange={setVoiceView}
+          onChange={switchVoice}
           items={[
             {
               id: "transcription",
-              icon: "message",
+              icon: "transcribe",
               label: zh ? "转写音频" : "Transcribe audio",
             },
             {
               id: "speech",
-              icon: "message",
+              icon: "speaker",
               label: zh ? "合成语音" : "Generate speech",
             },
-            { id: "live", icon: "message", label: "Live" },
+            { id: "live", icon: "mic", label: "Live" },
           ]}
         />
+        <div className="media-voice-panes" data-voice-dir={voiceDir}>
         <WorkspacePanel
           id="media-voice"
           name="transcription"
@@ -115,7 +134,7 @@ export function MediaPage({
             kinds={TRANSCRIPTION_KIND}
             initialType="transcription"
             visible={view === "voice" && voiceView === "transcription"}
-            onOpenLibrary={() => setView("library")}
+            onOpenLibrary={() => switchView("library")}
           />
         </WorkspacePanel>
         <WorkspacePanel
@@ -128,7 +147,7 @@ export function MediaPage({
             kinds={SPEECH_KIND}
             initialType="speech"
             visible={view === "voice" && voiceView === "speech"}
-            onOpenLibrary={() => setView("library")}
+            onOpenLibrary={() => switchView("library")}
           />
         </WorkspacePanel>
         <WorkspacePanel
@@ -145,6 +164,7 @@ export function MediaPage({
             visible={view === "voice" && voiceView === "live"}
           />
         </WorkspacePanel>
+        </div>
       </WorkspacePanel>
       <WorkspacePanel
         id="media-workspace"

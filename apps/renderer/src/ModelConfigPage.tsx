@@ -5,15 +5,19 @@ import { ProviderLimitField, useProviderLimits, type ProviderLimitEdit } from ".
 import { useProviderDiscovery } from "./models/config/useProviderDiscovery";
 import "./styles/models-roles.css";
 import { useListReorder } from "./models/useListReorder";
+import { useExecutionTarget, useTargetMemory } from "./workspaces/ExecutionTargets";
+import { useGatewayMenu, useGatewaySummary } from "./workspaces/ModelGateway";
+import { previewGatewayProfile } from "./preview/modelGatewayPreview";
 import { AppSelect } from "./AppSelect";
 import { PageTabBar } from "./PageTabBar";
 import { isOpenCodeProvider, NativeModelAccessPane } from "./models/NativeModelAccessPane";
+import { NativeModelSignInStatus } from "./models/NativeModelSignInStatus";
 import { modelServiceAvailable, useModelAuth } from "./models/useModelAuth";
 import { ProviderDeprecation } from "./models/ProviderDeprecation";
 import { ImageBudgetField } from "./models/config/ImageBudgetField";
 import { ModelAvailabilityStrip } from "./models/ModelAvailabilityStrip";
 import { loadRuntimeModels } from "./models/runtimeModels";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { ClientBootstrap, AvailableModelRecord, ModelCatalogEntry, ConfigWriteResult, ModelConfigReadModel, ModelDiscoveryResult, ModelFallbackRevertPolicy, ModelProviderRecord, ModelRoleRecord, ModelRoleStorage, StudioClient } from "@omp-studio/client-contract";
@@ -32,7 +36,7 @@ import { lazyPanel } from "./DeferredPanel";
 import { usePreviewMode } from "./preview/PreviewContext";
 import { getModelAuthTypes } from "./models/config/modelOptions";
 import { MODEL_PURPOSES, PROVIDER_STARTERS, PURPOSE_ICON, PURPOSE_KIND, apiTypesFor, baseUrlLacksVersion, defaultApiFor, effectiveModelApi, kindFor, modelProtocolIssue, modelPurpose, providerPurpose, providerRequestLines, purposeCounts, type ModelPurpose, type ProviderStarter } from "./models/config/modelPurpose";
-import { PurposeChip, PurposeSeg, usePurposeLabel } from "./models/config/PurposeControls";
+import { PurposeChip, usePurposeLabel } from "./models/config/PurposeControls";
 import { motionReduced } from "./motion";
 import { draftProviderYamlNode, nestedProviderYamlNode, serializeModelsYmlNode } from "./models/providerYaml";
 import { takeModelConfigIntent as takeIntent, type McTab } from "./pageIntents";
@@ -47,8 +51,6 @@ import { AuthTypeSelect, DiscoveryResultBlock, ModelCaps, ProviderTestRow, useDi
 import { FetchedModelsPanel } from "./models/config/FetchedModelsPanel";
 import { RoleAssignControl, RoleModelPicker, RoleThinkingSeg } from "./models/config/RoleControls";
 import { ProviderEngineFields, ProviderEngineStatus, RuntimeProviderIcon } from "./models/config/ProviderEngineFields";
-
-export { MC_INTENT_KEY, setModelConfigIntent, type McTab } from "./pageIntents";
 
 export { modelConfigHasUnsavedChanges } from "./models/modelConfigState";
 
@@ -90,6 +92,26 @@ export function ModelConfigPage(props: ModelPageProps) {
   return preview ? <PreviewModels {...props} /> : <ModelContent {...props} />;
 }
 
+/** The editor continues to use the local client. Only this status follows the execution target. */
+function TargetModelAccess() {
+  const { t } = useI18n();
+  const { preview, marks } = usePreviewMode();
+  const target = useExecutionTarget();
+  const gateway = useGatewayMenu();
+  const [demo] = useTargetMemory<{ kind: "ssh" | "wsl" | "container"; name: string } | null>("preview-execution-target", () => null);
+  const profile = preview ? demo && previewGatewayProfile(demo.name, demo.name, demo.kind)
+    : target.inventory.profiles.find(row => row.id === target.id);
+  const status = preview ? undefined : target.inventory.statuses.find(row => row.id === target.id);
+  const summary = useGatewaySummary(profile?.id ?? "", status);
+  if (!profile || (!preview && !status?.gateway?.length) || profile.kind === "container") return null;
+  return <div className="mc-gateway-summary">
+    <Icon name="server" extra="sm" /><strong>{profile.name}</strong>
+    <span>{t("modelGateway.short")} · {summary}</span>
+    {preview && marks && <span className="chip xs">{t("modelGateway.demo")}</span>}
+    <button type="button" className="btn small outline" onClick={() => gateway.open(profile)}>{t("modelGateway.manage")}</button>
+  </div>;
+}
+
 function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false, capabilities, remoteSession, demo }: ModelPageProps & { demo?: Demo }) {
   const { resolvedLanguage, t } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -115,7 +137,6 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
   // which credentials and models it can actually use through the broker.
   const remote = preview ? undefined : remoteSession;
   const registry = remote ? { ...remote, credentialsReadOnly: true } : modelContext;
-  const nativeAuth = useModelAuth(registry, preview, shownTab === "providers" || shownTab === "accounts" || shownTab === "roles");
   const remoteClient = remote?.available ? remote.client : undefined;
   const canRefreshRegistry = modelServiceAvailable(registry, "models.available.refresh");
   const [nativeProvider, setNativeProvider] = useState("");
@@ -159,6 +180,8 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
   const [providerLimitDirty, setProviderLimitDirty] = useState(false);
   const providerLimits = useProviderLimits(client, sessionId, workspaceId, runtimeAvailable, capabilities, preview);
   const [editorState, setEditor] = useState<Draft | null>(null);
+  const loginSurface = tab === "providers" && editorState ? `editor:${editorState.id}:${editorState.authType}` : tab;
+  const nativeAuth = useModelAuth(registry, preview, shownTab === "providers" || shownTab === "accounts" || shownTab === "roles", remote ? "remote-accounts" : loginSurface);
   const [showKey, setShowKey] = useState(false);
   const { shown: editor, phase: editorPhase, live: editorLive, dir: editorDir } = useDeferredPresence(editorState);
   const [budgetDraft, setBudgetDraft] = useState<string | null>(null);
@@ -195,7 +218,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
   const [probeResult, setProbeResult] = useState<ModelDiscoveryResult | null>(null);
   const [probing, setProbing] = useState<Set<string>>(() => new Set());
   const [catalogUpdating, setCatalogUpdating] = useState(false);
-  const [availabilityRefreshing, setAvailabilityRefreshing] = useState(false);
+  const [availabilityRefreshing, setAvailabilityRefreshing] = useOwnerState(client, false);
   const [createRoleOpen, setCreateRoleOpen] = useState(false);
   const [newRole, setNewRole] = useState({ id: "", name: "", desc: "" });
   const [fallbackDraft, setFallbackDraft] = useState<string[] | null>(null);
@@ -291,6 +314,14 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
       setLoadError(hostErrorMessage(error, "models.get failed"));
     }
   }, [client, preview, modelRead, demo, runtimeAvailable, owner, remoteClient, remote?.sessionId, registry.client, registry.available]);
+
+  // A manual refresh can attach a Runtime to a draft before the receipt arrives.
+  // Re-read the now-current session, not an earlier preload or in-flight snapshot.
+  const currentRead = useRef<{ client: StudioClient; reload: () => Promise<void> } | null>(null);
+  useLayoutEffect(() => {
+    currentRead.current = { client, reload: () => { modelRead.invalidate(); return refresh(); } };
+    return () => { currentRead.current = null; };
+  }, [client, modelRead, refresh]);
 
   // Cold-start ordering: models.get can run before the selected session or
   // the Runtime snapshot exist; the Host then answers with the honest
@@ -525,7 +556,9 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
     const kind = model.kind ?? (implied || undefined);
     return roles.filter((role) => role.primary === selector || modelAcceptsRole(role.id, { ...(kind ? { kind } : {}), ...(model.webSearch ? { webSearch: model.webSearch } : {}) }));
   };
-  const availCount = providers.filter((item) => item.enabled && item.status === "available").length;
+  const availability = preview ? demo!.previewModelAvailability(data?.availableModels.length ?? 0) : data?.availability;
+  const catalogComplete = availability?.status === "verified" && availability.source === "runtime" && !availability.truncated;
+  const availCount = catalogComplete ? providers.filter(item => item.enabled && item.status === "available").length : undefined;
   const roleIssues = roles.filter((role) => role.issue).length;
 
   const toast = (text: string) => {
@@ -926,9 +959,12 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
   const applyEnabledLocal = (id: string, enabled: boolean) => {
     mutateLocal((current) => ({
       ...current,
-      providers: current.providers.map((item) => item.id === id
-        ? { ...item, enabled, status: enabled ? (item.status === "disabled" ? "available" : item.status) : "disabled" }
-        : item),
+      providers: current.providers.map((item) => {
+        if (item.id !== id) return item;
+        if (!enabled) return { ...item, enabled, status: "disabled" };
+        const available = item.models.some(model => model.status === "available");
+        return { ...item, enabled, status: available ? "available" : "offline", statusDetail: "" };
+      }),
     }));
   };
 
@@ -1095,6 +1131,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
       return;
     }
     if (preview) {
+      if (!await nativeAuth.login(loginId ?? providerId)) return;
       mutateLocal((current) => {
         const known = current.loginProviders.some((item) => item.id === providerId);
         const loginProviders = known
@@ -1267,43 +1304,33 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
     finally { setCatalogUpdating(false); }
   };
 
-  const refreshDiscovery = async () => {
-    if (preview) {
-      if (marks) toast(t("modelConfig.toastDemoNoRefresh"));
-      return;
-    }
-    setBusy(true);
-    try {
-      const result = await runWrite(client, "models.discovery.refresh", {});
-      toast(result.message ?? t("modelConfig.toastRescannedDiscovery"));
-      await refresh();
-    } catch (error) {
-      toast(hostErrorMessage(error, t("modelConfig.toastRefreshFailed")));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /* Current Runtime registry first; without a Runtime only the CLI cache for later sessions moves. */
   const refreshAvailability = async () => {
     if (preview) { if (marks) toast(t("modelConfig.toastDemoNoRefresh")); return; }
     setAvailabilityRefreshing(true);
     try {
-      if (canRefreshRegistry && registry.sessionId) {
+      let message: string;
+      if (remote) {
         const generation = refreshEpoch.current;
-        const handle = await registry.client.command("models.available.refresh", { sessionId: registry.sessionId });
+        const handle = await registry.client.command("models.available.refresh", { sessionId: registry.sessionId! });
         await waitReceipt(registry.client, handle.requestId, 120_000);
         if (generation !== refreshEpoch.current) return;
-        if (remote) await nativeAuth.reload();
+        await nativeAuth.reload();
         if (generation !== refreshEpoch.current) return;
-        toast(zh ? "已让当前 Runtime 重新读取授权目录" : "The current Runtime re-read its authorized models");
+        message = zh ? "已让当前 Runtime 重新读取授权目录" : "The current Runtime re-read its authorized models";
+      } else if (sessionId && modelServiceAvailable(modelContext, "models.available.refresh")) {
+        const handle = await client.command("models.available.refresh", { sessionId });
+        await waitReceipt(client, handle.requestId);
+        message = zhRef.current ? "已刷新当前 Runtime 的授权目录" : "Refreshed the current Runtime’s authorized models";
       } else {
+        // The Host connects the workspace Runtime first; only standalone hosts use the CLI cache.
         const result = await runWrite(client, "models.discovery.refresh", {});
-        toast(result.message ?? (runtimeAvailable ? t("modelConfig.toastRescannedDiscovery") : zh ? "已更新本地 CLI 缓存；之后的会话会读取它" : "Updated the CLI cache for later sessions"));
+        message = result.message ?? t("modelConfig.toastRescannedDiscovery");
       }
-      await refresh();
+      if (currentRead.current?.client !== client) return;
+      toast(message);
+      await currentRead.current.reload();
     } catch (error) {
-      toast(hostErrorMessage(error, t("modelConfig.toastRefreshFailed")));
+      if (currentRead.current?.client === client) toast(hostErrorMessage(error, t("modelConfig.toastRefreshFailed")));
     } finally {
       setAvailabilityRefreshing(false);
     }
@@ -1704,6 +1731,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
       ) : null}
       {!preview && loadError ? <div className="role-issue-banner mc-page-banner"><Icon name="alert" extra="sm" /><div><div className="rib-title">{t("modelConfig.loadErrorTitle")}</div><div className="rib-text">{loadError}</div></div></div> : null}
 
+      <TargetModelAccess />
       <div id="mcPanels" tabIndex={-1}>
         {visited.has("presets") && (<section id="mcPanelPresets" role="tabpanel" aria-labelledby="mcTabPresets" hidden={shownTab !== "presets"} {...tabPanelMotion("presets")}>
           <ModelPresetsPane client={client} sessionId={sessionId} available={runtimeAvailable} capabilities={capabilities} visible={shownTab === "presets"} />
@@ -1909,6 +1937,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                             <button type="button" className="btn small outline" disabled={busy} onClick={() => discard.guard(providerFormDirty || modelsYmlDirty || providerLimitDirty, () => { setEditor(null); setTab("accounts"); })}>{resolvedLanguage === "zh" ? "管理账户" : "Manage accounts"}</button>
                           ) : null}
                         </div>
+                        <NativeModelSignInStatus auth={nativeAuth} providerId={loginFlowByProvider[editor.id] ?? editor.id} />
                         {nativeAuth.error ? <p role="alert" className="small">{nativeAuth.error}</p> : null}
                       </>
                     );
@@ -2125,7 +2154,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                         <button type="button" className="btn small outline" disabled={busy || probing.has(editor.id || EDITOR_PENDING_KEY)} onClick={() => void onProbe(editor.id, editor.endpointUrl || undefined, editorTestSecret(editor), editor.discoveryType || undefined, editor.discoveryTimeoutMs, editor.authType === "env" ? editor.envName.trim() || undefined : undefined)}>
                           {probing.has(editor.id || EDITOR_PENDING_KEY) ? t("modelConfig.probing") : t("modelConfig.probe")}
                         </button>
-                        <button type="button" className="btn small outline" disabled={busy} onClick={() => void refreshDiscovery()}>{t("modelConfig.rescan")}</button>
+                        <button type="button" className="btn small outline" disabled={busy || availabilityRefreshing} onClick={() => void refreshAvailability()}>{t("modelConfig.rescan")}</button>
                       </span>
                     </div>
                     {probeResult ? <DiscoveryResultBlock result={probeResult} /> : null}
@@ -2277,9 +2306,10 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
             <>
               {/* One refresh: the Runtime refresh re-reads local configuration afterwards, so a separate "reload" would only duplicate it. */}
               <ModelAvailabilityStrip
-                counts={t("modelConfig.providerCounts", { total: providers.length, available: availCount })}
+                counts={availCount === undefined ? t("modelConfig.providersCountAria", { count: providers.length })
+                  : t("modelConfig.providerCounts", { total: providers.length, available: availCount })}
                 availability={preview ? demo!.previewModelAvailability(data?.availableModels.length ?? 0) : data?.availability}
-                refreshing={availabilityRefreshing} canRefresh={preview || (!!data && (!remote || canRefreshRegistry))} runtimeRefresh={preview || canRefreshRegistry}
+                refreshing={availabilityRefreshing} canRefresh={preview || (!busy && !!data && (!remote || canRefreshRegistry))} runtimeRefresh={preview || (remote ? canRefreshRegistry : runtimeAvailable)}
                 demo={preview && marks} onRefresh={() => void refreshAvailability()}>
                 <button type="button" className="btn primary" onClick={() => { setModelEdit(null); setEditor(blankDraft()); setEditExisting(false); setPresetOpen(false); setPresetSel(null); setConfirmDelete(false); setTestResult(null); }}><Icon name="plus" extra="sm" />{t("modelConfig.addProvider")}</button>
               </ModelAvailabilityStrip>
@@ -2323,13 +2353,16 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                   else next.add(provider.id);
                   return next;
                 });
-                const st = STATUS_META[provider.status] ?? STATUS_META.available;
-                const cardCls = !provider.enabled || provider.status === "disabled" ? "is-disabled"
-                  : ["config-error", "connection-failed", "offline"].includes(provider.status) ? "is-error"
-                    : ["not-authenticated", "auth-expired"].includes(provider.status) ? "is-warn" : "";
+                // The Host also uses offline for configured providers missing from a registry snapshot.
+                const status = !provider.enabled ? "disabled"
+                  : provider.status !== "offline" || preview ? provider.status
+                  : catalogComplete ? "no-models" : "unverified";
+                const st = STATUS_META[status];
+                const cardCls = status === "disabled" ? "is-disabled"
+                  : st.chip === "red" ? "is-error" : st.chip === "amber" ? "is-warn" : "";
                 const custom = SOURCE_GROUP(provider.source) !== "native";
                 const remoteOAuth = remote && provider.auth.type === "oauth" && provider.status === "offline";
-                const subline = remoteOAuth ? provider.statusDetail : provider.endpointUrl || formatProviderStatusDetail(provider.statusDetail, t, marks, zh);
+                const subline = remoteOAuth ? provider.statusDetail : provider.endpointUrl || (provider.enabled && formatProviderStatusDetail(provider.statusDetail, t, marks, resolvedLanguage === "zh"));
                 const dragging = draggingId === provider.id;
                 const dragClass = dragging ? (dragPhase === "settling" ? " is-settling" : " is-dragging") : "";
                 return (
@@ -2350,7 +2383,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                         <div className="pv-name">
                           <span className="pv-name-text">{provider.name}</span>
                           {custom ? <span className="chip gray xs">{t("modelConfig.customProviderBadge")}</span> : null}
-                          {cardCls === "is-error" || cardCls === "is-warn" ? <span className={`chip ${st?.chip ?? "amber"} xs`}>{t(`modelConfig.providerStatus.${provider.status}`)}</span> : null}
+                          {status !== "available" ? <span className={`chip ${st.chip} xs`}>{t(status === "disabled" ? "modelConfig.disabled" : `modelConfig.providerStatus.${status}`)}</span> : null}
                           {(providerPurposes.get(provider.id) ?? []).filter(([purpose]) => purpose !== "chat").map(([purpose, count]) => <PurposeChip key={purpose} purpose={purpose} count={count || undefined} />)}
                           {inFlightCap ? <span className="chip gray xs" data-tip={t("modelConfig.inFlightCapTooltip", { count: inFlightCap })}>{t("modelConfig.inFlightCapBadge", { count: inFlightCap })}</span> : null}
                         </div>
@@ -2362,10 +2395,10 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                       </div>
                       {/* At rest the tail shows the model count; on hover or focus the row tools take its place. */}
                       <div className="pv-tail">
-                        <span className="pv-count"><span className={`pv-dot dot ${st?.dot || "gray"}`} />{modelCountLabel}</span>
+                        <span className="pv-count"><span className={`pv-dot dot ${st.dot || "gray"}`} />{modelCountLabel}</span>
                         <span className="pv-tools">
                           <button type="button" className={`pv-act is-action${testing.has(provider.id) ? " is-testing" : ""}`} disabled={busy || testing.has(provider.id)} data-tip={t("common.test")} aria-label={t("modelConfig.testConnection")} onClick={() => void onTest("list", provider.id)}><Icon name="pulse" /></button>
-                          <button type="button" className="pv-act is-action" disabled={busy || (!!remote && (!canRefreshRegistry || availabilityRefreshing))} data-tip={t("common.refresh")} aria-label={t("modelConfig.refreshModels")} onClick={() => void (remote ? refreshAvailability() : refreshDiscovery())}><Icon name="refresh" /></button>
+                          <button type="button" className="pv-act is-action" disabled={busy || availabilityRefreshing || (!!remote && !canRefreshRegistry)} data-tip={t("common.refresh")} aria-label={t("modelConfig.refreshModels")} onClick={() => void refreshAvailability()}><Icon name="refresh" /></button>
                           <button type="button" className="pv-act is-action is-edit" data-tip={t("common.edit")} aria-label={t("modelConfig.editProvider")} onClick={() => { setModelEdit(null); setEditor(draftFromProvider(provider)); setEditExisting(true); setConfirmDelete(false); setTestResult(null); }}><Icon name="pencil" /></button>
                           <button type="button" className="pv-act is-action is-copy" data-tip={t("common.copy")} aria-label={t("modelConfig.copyProviderId")} onClick={() => { void navigator.clipboard.writeText(provider.id); toast(`${t("common.copied")} ${provider.id}`); }}><Icon name="copy" /></button>
                         </span>
@@ -2403,8 +2436,8 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                     <div className={`pv-models-shell${open ? " open" : ""}`} aria-hidden={!open}>
                       <div className="pv-models">
                         {open && (provider.models.length === 0 ? <div className="pm-empty"><Icon name="box" extra="sm" />{t("modelConfig.noModels")}</div> : <ModelRows models={provider.models}>{(model, index) => (
-                          <div className={`pm-row${model.status !== "available" ? " is-off" : ""}`} key={model.selector} style={{ "--pm-i": index } as CSSProperties}>
-                            <span className="pm-name"><span className={`dot ${model.status === "available" ? "green" : "amber"}`} />{model.name}</span>
+                          <div className={`pm-row${status !== "unverified" && model.status !== "available" ? " is-off" : ""}`} key={model.selector} style={{ "--pm-i": index } as CSSProperties}>
+                            <span className="pm-name"><span className={`dot ${status === "unverified" ? "gray" : model.status === "available" ? "green" : "amber"}`} />{model.name}</span>
                             <span className="pm-sel ellipsis">{model.selector}</span>
                             <span className="pm-meta">
                               <PurposeChip purpose={modelPurpose(model, provider.api)} />
@@ -2568,6 +2601,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                       <RoleModelPicker
                         value={roleDraft.primary}
                         allowClear
+                        catalogComplete={catalogComplete}
                         unavailableReason={roleDraft.issue?.detail}
                         groups={roleGroups(roleDraft.id)}
                         onChange={(primary) => setRoleDraft(withRoleModel(roleDraft, primary, availableBySelector.get(primary)))}
@@ -2705,6 +2739,7 @@ function ModelContent({ client, sessionId, workspaceId, runtimeAvailable = false
                         <RoleModelPicker
                           value={role.primary}
                           allowClear
+                          catalogComplete={catalogComplete}
                           unavailableReason={role.issue?.detail}
                           disabled={busy}
                           groups={roleGroups(role.id)}

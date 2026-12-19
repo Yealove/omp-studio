@@ -500,6 +500,140 @@ describe("splitChipLabel", () => {
   });
 });
 
+describe("draft skill references", () => {
+  const loadSkills = async () => ["review-pr", "review", "plugin/review~2"].map(name =>
+    ({ kind: "skill" as const, id: "skill:" + name, label: name, name }));
+
+  it("keeps typing editable until confirmation, then sends the same token as a drawer chip", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    const submit = vi.fn(() => ref.current!.getSnapshot().text);
+    const onDraftSkillsChange = vi.fn();
+    render(<ChipComposer ref={ref} loadSkills={loadSkills} onSubmit={submit} onDraftSkillsChange={onDraftSkillsChange} />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "/");
+    fireEvent.mouseDown(screen.getByRole("option", { name: /\/skill:/ }));
+    await screen.findByRole("option", { name: "review" });
+    typeText(editor, "review");
+    expect(editor.querySelector(".cm-chip")).toBeNull();
+    expect(onDraftSkillsChange).toHaveBeenLastCalledWith(new Set());
+    typeText(editor, "-pr");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(submit).not.toHaveBeenCalled();
+    expect(onDraftSkillsChange).toHaveBeenLastCalledWith(new Set(["review-pr"]));
+    expect(ref.current!.getSnapshot().richText).toContainEqual({ type: "skill", name: "review-pr" });
+    typeText(editor, "check");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(submit).toHaveReturnedWith("/skill:review-pr check");
+  });
+
+  it("converts a delimited name, preserves the caret and removes the existing reference via keyboard", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    render(<ChipComposer ref={ref} loadSkills={loadSkills} />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "use /skill:review");
+    await screen.findByRole("option", { name: "review" });
+    typeText(editor, " ");
+    expect(editor.querySelector(".cm-chip-skill")).toBeTruthy();
+    typeText(editor, "here /skill:rev");
+    const remove = await screen.findByRole("button", { name: "从当前草稿移除 review" });
+    expect(remove).toBeTruthy();
+    fireEvent.keyDown(editor, { key: "Delete", shiftKey: true });
+    typeText(editor, "end");
+    expect(ref.current!.getSnapshot().text).toBe("use here end");
+  });
+
+  it("separates drawer skills from the preceding word and supports removing them in the picker", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    render(<ChipComposer ref={ref} loadSkills={loadSkills} />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "body");
+    act(() => ref.current!.insertChip({ kind: "skill", label: "review", name: "review" }));
+    expect(ref.current!.getSnapshot().text).toBe("body /skill:review ");
+    typeText(editor, "/skill:");
+    fireEvent.click(await screen.findByRole("button", { name: "从当前草稿移除 review" }));
+    expect(ref.current!.getSnapshot().text.trim()).toBe("body");
+  });
+
+  it("pastes namespaced skills, leaves unknown names alone and removes both raw and chip forms", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    render(<ChipComposer ref={ref} loadSkills={loadSkills} secrets={false} />);
+    const editor = editorOf();
+    editor.focus();
+    const text = "check /skill:missing and /skill:plugin/review~2";
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: (key: string) => key === "text/plain" ? text : "" } });
+    await waitFor(() => expect(editor.querySelectorAll(".cm-chip-skill")).toHaveLength(1));
+    expect(ref.current!.getSnapshot().text).toBe(text + " ");
+    typeText(editor, "/skill:plugin/");
+    typeText(editor, "review~2");
+    act(() => ref.current!.removeSkillChip("plugin/review~2"));
+    expect(ref.current!.getSnapshot().text.trim()).toBe("check /skill:missing and");
+    expect(ref.current!.getSnapshot().richText).toBeUndefined();
+  });
+
+  it("removes an @ selection from the same draft after switching languages", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    const view = (lang: "zh" | "en") => <I18nProvider forcedLanguage={lang}>
+      <ChipComposer ref={ref} loadSkills={loadSkills} loadMentions={loadSkills} />
+    </I18nProvider>;
+    const { rerender } = render(view("zh"));
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "@rev");
+    fireEvent.mouseDown(await screen.findByRole("option", { name: "review" }));
+    typeText(editor, "@rev");
+    await screen.findByRole("button", { name: "从当前草稿移除 review" });
+    rerender(view("en"));
+    expect(await screen.findByRole("button", { name: "Remove review from current draft" })).toBeTruthy();
+    rerender(view("zh"));
+    fireEvent.click(await screen.findByRole("button", { name: "从当前草稿移除 review" }));
+    expect(ref.current!.getSnapshot().text.trim()).toBe("");
+  });
+
+  it("does not convert a restored draft using the previous session's late results", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof loadSkills>>>();
+    const text = "check /skill:review and /skill:review-pr";
+    const view = (ownerKey: string, loader: typeof loadSkills) => <ChipComposer ref={ref}
+      ownerKey={ownerKey} ownerDraft={{ text, images: [], doc: { nodes: [{ type: "text", value: text }] } }}
+      loadSkills={loader} />;
+    const { rerender } = render(view("old", () => pending.promise));
+    rerender(view("current", async () => []));
+    await act(async () => pending.resolve(await loadSkills()));
+    expect(editorOf().querySelector(".cm-chip")).toBeNull();
+    act(() => ref.current!.removeSkillChip("review"));
+    expect(ref.current!.getSnapshot().text).toBe("check and /skill:review-pr");
+    rerender(view("restored", loadSkills));
+    await waitFor(() => expect(editorOf().querySelectorAll(".cm-chip-skill")).toHaveLength(2));
+    expect(ref.current!.getSnapshot().text.trimEnd()).toBe(text);
+    typeText(editorOf(), "now");
+    expect(ref.current!.getSnapshot().text).toBe(text + " now");
+  });
+
+  it("converts on blur after IME composition and ignores unrelated commands and local input", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    render(<ChipComposer ref={ref} loadSkills={loadSkills} />);
+    const editor = editorOf();
+    editor.focus();
+    fireEvent.compositionStart(editor);
+    typeText(editor, "/skill:review");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.compositionEnd(editor);
+    await screen.findByRole("option", { name: "review" });
+    fireEvent.blur(editor);
+    expect(editor.querySelector(".cm-chip-skill")).toBeTruthy();
+    for (const prefix of ["!echo", "$ print", "/compact", "https://example.org"]) {
+      const text = prefix + " /skill:review";
+      const raw = prefix.startsWith("https") ? text.replace(" /", "/") : text;
+      act(() => ref.current!.setSnapshot({ text: raw, doc: { nodes: [{ type: "text", value: raw }] }, images: [] }));
+      act(() => ref.current!.removeSkillChip("review"));
+      expect(ref.current!.getSnapshot().text).toBe(raw);
+    }
+  });
+});
+
 describe("ChipComposer", () => {
   it("keeps the editor editable while submission is gated", () => {
     const onSubmit = vi.fn();
@@ -577,7 +711,7 @@ describe("ChipComposer", () => {
     expect(modes).toEqual(["vibe"]);
   });
 
-  it("appends /compact on a new line without replacing a draft from the overlay menu", () => {
+  it("opens /compact arguments independently and restores the draft on Escape", () => {
     const ref = createRef<ChipComposerHandle>();
     render(<ChipComposer ref={ref} placeholder="msg" />);
     const editor = editorOf();
@@ -587,7 +721,12 @@ describe("ChipComposer", () => {
       ref.current?.openCommandMenu();
     });
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/compact/ }));
-    expect(ref.current?.getSnapshot().text).toBe("keep this draft\n/compact ");
+    const args = screen.getByRole("textbox", { name: "指令参数" });
+    fireEvent.change(args, { target: { value: "retain the decisions" } });
+    expect(ref.current?.getSnapshot().text).toBe("keep this draft");
+    fireEvent.keyDown(args, { key: "Escape" });
+    expect(document.activeElement).toBe(editor);
+    expect(ref.current?.getSnapshot().text).toBe("keep this draft");
   });
 
   it("keeps the instruction after a typed /fast when the menu inserts a capsule", () => {
@@ -618,6 +757,86 @@ describe("ChipComposer", () => {
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/fresh/ }));
     expect(onRunCommand).toHaveBeenCalledWith(expect.objectContaining({ name: "fresh" }), "");
     expect(ref.current?.getSnapshot().text).toBe("keep this draft");
+  });
+
+  it("only completes a leading prefix and never runs an inline mention on ordinary Enter", () => {
+    const ref = createRef<ChipComposerHandle>(), onRunCommand = vi.fn(), onSubmit = vi.fn();
+    render(<ChipComposer ref={ref} onRunCommand={onRunCommand} onSubmit={onSubmit} />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "/clea");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(ref.current!.getSnapshot().text).toBe("/clear");
+    expect(onRunCommand).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    act(() => ref.current!.clear());
+    typeText(editor, "请解释 /clear");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onRunCommand).not.toHaveBeenCalled();
+    expect(ref.current!.getSnapshot().text).toBe("请解释 /clear");
+  });
+
+  it("preserves a cancelled command and edits made while an earlier command was running", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    let settle!: (ok: boolean) => void;
+    const run = () => new Promise<boolean>(resolve => { settle = resolve; });
+    render(<ChipComposer ref={ref} onRunCommand={run} />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "/clear");
+    fireEvent.mouseDown(screen.getByRole("option", { name: /\/clear/ }));
+    await act(async () => settle(false));
+    expect(ref.current!.getSnapshot().text).toBe("/clear");
+    act(() => ref.current!.openCommandMenu());
+    fireEvent.mouseDown(screen.getByRole("option", { name: /\/clear/ }));
+    typeText(editor, " keep");
+    await act(async () => settle(true));
+    expect(ref.current!.getSnapshot().text).toBe("/clear keep");
+  });
+
+  it("leaves attached files in the draft and retains arguments while a rejected command is corrected", async () => {
+    const ref = createRef<ChipComposerHandle>();
+    const run = vi.fn(async (_item: unknown, args: string) => args === "second");
+    render(<ChipComposer ref={ref} onRunCommand={run} />);
+    act(() => ref.current!.insertChip({ kind: "file", path: "notes.md", label: "notes.md" }));
+    const initial = ref.current!.getSnapshot();
+    act(() => ref.current!.openCommandMenu());
+    fireEvent.mouseDown(screen.getByRole("option", { name: /\/compact/ }));
+    const args = screen.getByRole("textbox", { name: "指令参数" }) as HTMLTextAreaElement;
+    fireEvent.change(args, { target: { value: "first" } });
+    await act(async () => { fireEvent.keyDown(args, { key: "Enter" }); });
+    expect(args.value).toBe("first");
+    expect(ref.current!.getSnapshot()).toEqual(initial);
+    fireEvent.change(args, { target: { value: "second" } });
+    await act(async () => { fireEvent.keyDown(args, { key: "Enter" }); });
+    expect(screen.queryByRole("textbox", { name: "指令参数" })).toBeNull();
+    expect(ref.current!.getSnapshot()).toEqual(initial);
+  });
+
+  it.each(["! echo /clear", "$ print /clear", "? explain /clear", "/usr/local/bin"])(
+    "does not hijack slash text in another input mode or path: %s", text => {
+      const run = vi.fn();
+      render(<ChipComposer onRunCommand={run} />);
+      const editor = editorOf();
+      editor.focus();
+      typeText(editor, text);
+      expect(screen.queryByRole("listbox", { name: "指令" })).toBeNull();
+      fireEvent.keyDown(editor, { key: "Enter" });
+      expect(run).not.toHaveBeenCalled();
+    });
+
+  it("reopens completion when replacing an earlier completed command", () => {
+    render(<ChipComposer />);
+    const editor = editorOf();
+    editor.focus();
+    typeText(editor, "/guid");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(editor.textContent).toBe("/guided-goal ");
+    editor.textContent = "";
+    typeText(editor, "/compac");
+    fireEvent.keyDown(editor, { key: "Tab" });
+    expect(editor.textContent).toBe("/compact ");
   });
 
   it("still consumes a typed /model line after it runs", () => {
@@ -995,6 +1214,35 @@ describe("ChipComposer", () => {
       (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").includes("@"),
     );
     expect(leftoverAt).toBe(false);
+  });
+
+  it("keeps a scrolled mention list during refresh and only follows keyboard navigation", async () => {
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      kind: "model" as const, id: `provider/${index}`, label: `Model ${index}`,
+    }));
+    const ref = createRef<ChipComposerHandle>();
+    const view = render(<ChipComposer ref={ref} loadMentions={async () => rows} />);
+    act(() => ref.current!.openMention("@"));
+    const first = await screen.findByRole("option", { name: "Model 0" });
+    const list = screen.getByRole("listbox");
+    list.scrollTop = 160;
+    const pending = Promise.withResolvers<typeof rows>();
+    view.rerender(<ChipComposer ref={ref} loadMentions={() => pending.promise} />);
+    expect(list.contains(first)).toBe(true);
+    vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -160, 200, 32));
+    await act(async () => pending.resolve([...rows]));
+    expect(list.scrollTop).toBe(160);
+    const hovered = screen.getByRole("option", { name: "Model 5" });
+    vi.spyOn(hovered, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -8, 200, 32));
+    fireEvent.mouseMove(hovered);
+    expect(hovered.getAttribute("aria-selected")).toBe("true");
+    expect(list.scrollTop).toBe(160);
+    const next = screen.getByRole("option", { name: "Model 6" });
+    vi.spyOn(next, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 24, 200, 32));
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 48));
+    fireEvent.keyDown(editorOf(), { key: "ArrowDown" });
+    expect(next.getAttribute("aria-selected")).toBe("true");
+    expect(list.scrollTop).toBe(168);
   });
 
   it("uses mention-read capability for scoped empty hints independently of RichText submission", async () => {
@@ -1409,28 +1657,28 @@ it("attaches a local Chat PDF and video as absolute file mentions", async () => 
   expect(resolveDroppedPaths).toHaveBeenCalledWith(CHAT_WORKSPACE_ID, ["D:/Notes/a report.pdf", "D:/Notes/clip.mp4"]);
 });
 
-it.each([true, false])("completes partial mention categories without a catalog (modern %s)", async modern => {
+it("completes partial mention categories without a catalog", async () => {
   const ref = createRef<ChipComposerHandle>();
   const onSubmit = vi.fn();
-  render(<Runtime195Provider value={resolveRuntimeCapabilities({ version: modern ? "19.5.0" : "19.4.3" })}>
+  render(<Runtime195Provider value={resolveRuntimeCapabilities({ version: "19.5.0" })}>
     <ChipComposer ref={ref} secrets={false} onSubmit={onSubmit} loadMentions={async () => []} />
   </Runtime195Provider>);
   const editor = screen.getByRole("textbox");
-  typeText(editor, "notes @mc");
-  expect(await screen.findByRole("option", { name: /@mcp:/i })).toBeTruthy();
+  typeText(editor, "notes @in");
+  expect(await screen.findByRole("option", { name: /@int:/i })).toBeTruthy();
   fireEvent.keyDown(editor, { key: "Tab" });
-  expect(ref.current!.getSnapshot().text).toBe(modern ? "notes @int:" : "notes @mcp:");
+  expect(ref.current!.getSnapshot().text).toBe("notes @int:");
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-it("runs a space-delimited command without sending surrounding text or losing a chip", () => {
+it("runs an explicitly selected inline command without sending surrounding text or losing a chip", () => {
   const ref = createRef<ChipComposerHandle>(), run = vi.fn(), submit = vi.fn();
   render(<ChipComposer ref={ref} secrets={false} onSubmit={submit} onRunCommand={run} />);
   const editor = screen.getByRole("textbox");
   act(() => ref.current!.insertChip({ kind: "file", path: "notes.md", label: "notes.md" }));
   typeText(editor, "keep a/b /tree");
   fireEvent(document, new Event("selectionchange"));
-  fireEvent.keyDown(editor, { key: "Enter" });
+  fireEvent.mouseDown(screen.getByRole("option", { name: /\/tree/ }));
   expect(run.mock.calls[0]?.[0].name).toBe("tree");
   expect(ref.current!.getSnapshot().text).toContain("keep a/b");
   expect(ref.current!.getSnapshot().text).not.toContain("/tree");

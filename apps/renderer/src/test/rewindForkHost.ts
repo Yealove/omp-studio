@@ -19,7 +19,7 @@ const items: ConversationItem[] = [
  * return receipts, and subsequent reads reflect those mutations. No model/Host I/O. */
 export function createRewindForkHost(options: { paths?: boolean; legacy?: boolean; streaming?: boolean; noFiles?: boolean; singleClient?: boolean; cold?: boolean; unknownForkSupport?: boolean } = {}) {
   const { snapshot: baseSnapshot, stateVersion: _baseStateVersion, ...base } = structuredClone(contractFixtures.bootstrap);
-  const sessions = new Map([[REWIND_SOURCE_ID, new PreviewConversationTree(items, REWIND_SOURCE_ID)]]);
+  const sessions = new Map([[REWIND_SOURCE_ID, new PreviewConversationTree(items, REWIND_SOURCE_ID, REWIND_SOURCE_ID, !!options.paths)]]);
   const calls: { name: string; input: unknown; sessionId: string; kind: "query" | "command" | "context" }[] = [];
   const streams = new Set<string>(options.streaming ? [REWIND_SOURCE_ID] : []);
   const contexts = new Set<{ sessionId: () => string; publish: () => void; stream: (running: boolean) => void }>();
@@ -65,6 +65,11 @@ export function createRewindForkHost(options: { paths?: boolean; legacy?: boolea
             workspaceId: REWIND_WORKSPACE_ID, name: "Acceptance", root: "/acceptance",
             active: true, lastOpenedAt: "2026-12-01T10:03:00Z",
           }] };
+        } else if (request.queryName === "history.locate") {
+          const targetId = input.sessionId ?? sessionId;
+          result = sessions.has(targetId)
+            ? [{ workspaceId: REWIND_WORKSPACE_ID, workspaceName: "Acceptance", entry: entry(targetId) }]
+            : [];
         } else if (request.queryName === "history.list") {
           const ids = input.sessionId ? [input.sessionId] : [...sessions.keys()].filter(id => sessions.get(id)!.page().items.length > 0);
           result = { entries: ids.map(id => {
@@ -91,21 +96,20 @@ export function createRewindForkHost(options: { paths?: boolean; legacy?: boolea
       },
       command: async request => {
         calls.push({ kind: "command", name: request.commandName, input: request.input, sessionId });
-        const input = request.input as { targetId?: string; mode?: SessionForkMode; rewindId?: string; threadId?: string };
+        const input = request.input as { targetId?: string; mode?: SessionForkMode; rewindId?: string; threadId?: string; exactLeaf?: boolean };
         const tree = sessions.get(sessionId)!;
         let result: unknown = snapshot();
         if (failNext) {
           failNext = false;
           emit({ kind: "command.receipt", receipt: { status: "failed", commandName: request.commandName, requestId: request.requestId, observedAt: new Date().toISOString(), error: { code: "REWIND_CONFLICT", message: "Disk changed after the preview" } } });
         } else {
-          if (request.commandName === "session.fork" || request.commandName === "session.tree.branch") {
-            const mode = request.commandName === "session.tree.branch" ? "before-user" : input.mode ?? "head";
+          if (request.commandName === "session.fork") {
+            const mode = input.mode ?? "head";
             const clone = tree.fork(mode, input.targetId);
             const { tree: forkTree, ...editor } = clone;
             const id = `fork-${sessions.size}`; sessions.set(id, forkTree);
             const fill = mode === "before-user" && input.targetId === "user-first" ? { editorRichText: REWIND_RICH, editorImages: [REWIND_SVG] } : {};
             result = { snapshot: snapshot(), forked: true, sourceSessionId: sessionId, newSessionId: id, mode, hasMessages: clone.keptItemIds.length > 0, ...editor, ...fill };
-            if (options.legacy) { const old = sessionId; sessionId = id; streams.delete(old); result = { snapshot: snapshot(), forked: true, sessionId: id, ...editor, ...fill }; }
           } else if (request.commandName === "core.prompt") {
             const prompt = request.input as { text: string; richText?: import("@omp-studio/studio-protocol").RichTextPart[] };
             const turnId = `turn-${Date.now()}`;
@@ -123,7 +127,7 @@ export function createRewindForkHost(options: { paths?: boolean; legacy?: boolea
               ...(input.targetId === "user-first" ? { editorRichText: REWIND_RICH, editorImages: [REWIND_SVG] } : {}), fileRevert: { restoredPaths: (request.input as SessionRewindExecuteInput).selectedPaths ?? [], skippedPaths: [] } };
           } else if (request.commandName === "session.rewind.undo") { tree.undo(input.rewindId!); result = { snapshot: snapshot(), rewindId: input.rewindId, undone: true, previousLeafId: null, newLeafId: tree.page().items.at(-1)?.itemId }; }
           else if (request.commandName === "session.tree.navigate") {
-            if ((request.input as { exactLeaf?: boolean }).exactLeaf) tree.navigate(input.targetId!); else tree.rewind(input.targetId!);
+            if (input.exactLeaf) tree.navigate(input.targetId!); else tree.navigateBefore(input.targetId!);
             result = { snapshot: snapshot(), ...tree.editor(input.targetId!) };
           } else if (request.commandName === "session.resume") {
             sessionId = input.threadId!.replace("thread:", "");

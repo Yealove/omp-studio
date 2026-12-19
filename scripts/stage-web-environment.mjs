@@ -9,13 +9,21 @@ import {
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildWin32SnapLayout, WIN32_PROCESS_BINARY } from "./build-win32-snap-layout.mjs";
 import { assertExecutableTarget } from "./target-platform.mjs";
+import { copyHostBundle } from "./host-bundle.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 export async function stageWebEnvironment(payload, nodePath, platform) {
   payload = resolve(payload);
   const web = join(payload, "web");
-  await cp(join(root, "apps/desktop/dist/web-host"), web, { recursive: true });
+  if (platform.startsWith("win32-")) {
+    buildWin32SnapLayout({ arch: platform.split("-")[1] });
+    assertExecutableTarget(WIN32_PROCESS_BINARY, platform);
+    await mkdir(join(payload, "native"), { recursive: true });
+    await cp(WIN32_PROCESS_BINARY, join(payload, "native", "win32-process.node"));
+  }
+  await copyHostBundle(join(root, "apps/desktop/dist/web-host"), web);
   await cp(join(root, "apps/renderer/dist"), join(web, "renderer"), {
     recursive: true,
   });

@@ -1,6 +1,6 @@
 import type { StudioAgentSnapshot, StudioAgentUsage } from "@omp-studio/studio-protocol";
 import { useI18n } from "../i18n";
-import { isRealSubagentId, type SubagentHubTarget, type SubagentView } from "./toolMeta";
+import { isRealSubagentId, type SubagentHubTarget, type SubagentView } from "./subagentMeta";
 
 const REDACTED_METRIC = "[redacted]";
 
@@ -129,6 +129,7 @@ export function applyLiveSubagentRoster(
       name: agent.name,
       status: agent.status,
       toolCallId: agent.toolCallId,
+      ...(agent.itemId && { itemId: agent.itemId }),
       ...(agent.agentId === undefined ? {} : { agentId: agent.agentId }),
       ...(agent.task === undefined ? {} : { task: agent.task }),
       ...(agent.activity === undefined ? {} : { activity: agent.activity }),
@@ -153,6 +154,7 @@ export function applyLiveSubagentRoster(
     name: live.displayName || agent.name,
     status: live.status,
     toolCallId: agent.toolCallId,
+    ...(agent.itemId && { itemId: agent.itemId }),
     ...(agentId === undefined ? {} : { agentId }),
     ...(task === undefined ? {} : { task }),
     ...(agent.activity === undefined ? {} : { activity: agent.activity }),

@@ -1,21 +1,24 @@
-import { conversationDockScope, conversationDocumentMemoryKey, conversationKey, conversationVisible, type ConversationDocument, type ConversationRef, type ConversationView, type ConversationWorkspaceLayout, type MountedConversationView, type Rect } from "./model";
+import { conversationDockScope, conversationDocumentMemoryKey, conversationKey, conversationVisible, isCanvasView, type ConversationDocument, type ConversationRef, type ConversationView, type ConversationWorkspaceLayout, type MountedConversationView, type Rect } from "./model";
 import { conversationPanelId, type DockPinMode, type DockTarget } from "../dock/types";
 import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
 import type { SessionHistoryEntry, StudioClient, WorkspaceListReadModel } from "@omp-studio/client-contract";
-import { ProjectHistoryStore } from "../sidebar/useProjectHistories";
-import { ProvisionalThreadStore } from "../sidebar/provisionalThread";
+import { SessionArchiveCoordinator } from "../sidebar/sessionArchiveCoordinator";
 import { WorkbenchWindows, type WindowLayout, type WorkbenchWindow } from "../dock/windows";
 import { clampFloat } from "../dock/model";
 import { DocumentHosts } from "./hosts";
 import { WorkbenchShellBridge } from "./shellBridge";
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
-import { isZh } from "../i18n";
+import { activeLanguage, isZh, translate } from "../i18n";
 import { createDraftId, hasPersistableDraft, sessionComposerDraftBook } from "../composer/draftStore";
 import { snapTree, WINDOW_MINIMUM, type SnapRatios, type SnapNode, type SnapTemplate, type WindowSnapLayout } from "../dock/snap";
 import type { PathRequest } from "../workbench/types";
+import type { SidebarDirectory } from "./useDirectory";
+import type { ActionRow, RowAction } from "../sidebar/directory/view";
 
 type ConversationActionKind = "rename" | "fork" | "handoff" | "compact" | "export" | "archive" | "delete";
-export type ConversationAction = { id: string; kind: "path"; request: PathRequest } | { id: string; kind: ConversationActionKind; entry: SessionHistoryEntry; workspaceId: string };
+export type ConversationAction = { id: string; kind: "path"; request: PathRequest }
+  | { id: string; kind: "directory"; action: RowAction; target: ActionRow }
+  | { id: string; kind: ConversationActionKind; entry: SessionHistoryEntry; workspaceId: string };
 export const WORKSPACE_STORAGE_KEY = "omp.conversation-workspace.v1";
 type WorkspaceMetadata = Omit<ConversationWorkspaceLayout, "views" | "snap" | "snapAssistCell">;
 const initial = (): WorkspaceMetadata => ({ version: 4, coordinateVersion: 1, documents: [], activeViewId: null, activeDocumentId: null, sidebarWidth: 272, sidebarVisible: true, panelWidth: 480, bottomHeight: 240, railCollapsed: false });
@@ -62,16 +65,39 @@ export class ConversationWorkspaceStore {
   readonly windows = this.manager.focus;
   readonly hosts = new DocumentHosts();
   readonly shellBridge = new WorkbenchShellBridge();
+  private readonly directoryListeners = new Set<() => void>();
+  private source: SidebarDirectory | undefined;
+  get directory() { return this.source; }
+  getDirectory = () => this.source;
+  subscribeDirectory = (listener: () => void) => {
+    this.directoryListeners.add(listener);
+    return () => { this.directoryListeners.delete(listener); };
+  };
+  attachDirectory(directory: SidebarDirectory | undefined) {
+    this.source = directory;
+    for (const listener of this.directoryListeners) listener();
+  }
   private catalogs = new Map<string | null, WorkspaceListReadModel>();
-  private histories = new Map<string | null, ProjectHistoryStore>();
-  private provisionals = new Map<string | null, ProvisionalThreadStore>();
+  private archives = new Map<string | null, SessionArchiveCoordinator>();
   private documentClients = new Map<string, { client: StudioClient; prepared: boolean }>();
   deletedPreviewSessions: ReadonlySet<string> = new Set();
   deletionNotice: { readonly title: string; readonly cleanupWarning?: string | undefined; readonly preview?: boolean } | null = null;
   catalog(target: string | null) { return this.catalogs.get(target); }
   rememberCatalog(target: string | null, value: WorkspaceListReadModel) { this.catalogs.set(target, value); }
-  history(target: string | null) { let value = this.histories.get(target); if (!value) { value = new ProjectHistoryStore(target); this.histories.set(target, value); } return value; }
-  provisional(target: string | null) { let value = this.provisionals.get(target); if (!value) { value = new ProvisionalThreadStore(); this.provisionals.set(target, value); } return value; }
+  archive(target: string | null) {
+    let coordinator = this.archives.get(target);
+    if (!coordinator) {
+      coordinator = new SessionArchiveCoordinator(target, () => {
+        const active = this.state.activeDocumentId;
+        return (active && this.hosts.existing(active)?.surface) || document;
+      }, (workspaceId, ids) => {
+        // A document awaiting its catalog entry may have acquired its final identity while the move ran.
+        this.removeSessionViews(target, workspaceId, ids, translate(activeLanguage(), "menu.newThread"));
+      }, () => this.directory);
+      this.archives.set(target, coordinator);
+    }
+    return coordinator;
+  }
   cancelDrag?: (() => void) | undefined;
   private legacyCoordinates = false;
   get geometry() { return this.manager.geometry; }
@@ -125,7 +151,9 @@ export class ConversationWorkspaceStore {
       } catch {}
     }
     this.state = this.snapshot();
-    this.manager.visible = record => conversationVisible(asView(record), this.state);
+    this.manager.visible = record => record.content.kind === "conversation" && record.placement === "float" && record.maximized
+      ? this.frontCanvasView()?.id === record.id
+      : conversationVisible(asView(record), this.state);
     this.windows.resolveOwner = (id, ownerId) => {
       const record = this.manager.get(id);
       if (record?.content.kind !== "tools") return ownerId;
@@ -158,7 +186,9 @@ export class ConversationWorkspaceStore {
       }
     });
     if (!this.manager.getSnapshot().records.length) this.open({ targetId: null, draftId: "initial" }, "current");
-    else if (!this.windows.getSnapshot().activeId && this.state.activeViewId) this.activate(this.state.activeViewId);
+    else if (!this.windows.getSnapshot().activeId && this.state.activeViewId && !this.manager.get(this.state.activeViewId)?.minimized) {
+      this.activate(this.state.activeViewId);
+    }
   }
   private snapshot(): ConversationWorkspaceLayout {
     const layout = this.manager.getSnapshot();
@@ -304,8 +334,11 @@ export class ConversationWorkspaceStore {
     draftTitle: string,
     keepPageDocument?: string,
   ) {
-    const documents = this.metadata.documents.filter(({ ref }) => ref.targetId === targetId && (
-      this.demo ? identities.has(ref.previewThreadId ?? "") : identities.has(ref.sessionId ?? "") || identities.has(ref.historyId ?? "")
+    const documents = this.metadata.documents.filter(({ ref }) => ref.targetId === targetId
+      && (!workspaceId || !ref.workspaceId || ref.workspaceId === workspaceId) && (
+      this.demo ? identities.has(ref.previewThreadId ?? "")
+        : identities.has(ref.sessionId ?? "") || identities.has(ref.historyId ?? "") || identities.has(ref.threadId ?? "")
+          || (!ref.sessionId && identities.has(ref.draftId ?? ""))
     ));
     if (documents.length === 0) return;
     this.batch(() => {
@@ -351,12 +384,21 @@ export class ConversationWorkspaceStore {
   }
   requestPath(ref: ConversationRef, request: PathRequest, title?: string) {
     const view = this.openFromDirectory(ref, title);
+    if (!view) return null;
     const document = this.documentFor(view)!;
     this.actions.set(document.id, { id: createDraftId(), kind: "path", request });
     this.publish(false);
     return view;
   }
+  requestDirectoryAction(ref: ConversationRef, title: string, target: ActionRow, action: RowAction) {
+    const view = this.openFromDirectory(ref, title);
+    if (!view) return null;
+    this.actions.set(this.documentFor(view)!.id, { id: createDraftId(), kind: "directory", target, action });
+    this.publish(false);
+    return view;
+  }
   requestAction(ref: ConversationRef, entry: SessionHistoryEntry, kind: ConversationActionKind) {
+    if (this.isArchiving(ref)) return;
     const viewId = this.open(ref), document = this.documentFor(viewId)!;
     this.actions.set(document.id, { id: createDraftId(), kind, entry, workspaceId: ref.workspaceId! });
     this.publish(false);
@@ -414,14 +456,22 @@ export class ConversationWorkspaceStore {
     this.open(document.ref, this.isWindowed() ? "float" : "current", undefined, document.title);
     return true;
   }
-  isWindowed() { return this.manager.getSnapshot().records.some(record => record.placement !== "main"); }
+  isWindowed() { return this.manager.hasVisibleConversationFloat(); }
   /** The main area holds no conversation: every conversation is in a window. Tool windows do not count. */
   allWindowed = () => this.state.views.length > 0 && !this.state.views.some(view => view.placement === "main");
+  showsWindowTabs = () => this.allWindowed() || this.state.views.some(view =>
+    view.placement === "float" && view.maximized && conversationVisible(view, this.state));
+  /** A small window or a tool can take focus without changing the conversation underneath it. */
+  frontCanvasView() {
+    const layers = this.state.views.filter(view => isCanvasView(view) && conversationVisible(view, this.state));
+    if (layers.length < 2) return layers[0];
+    return this.recentViews(layers)[0];
+  }
   /** Conversation views, most recently focused first. */
-  recentViews() {
+  recentViews(views = this.state.views) {
     const recent = this.windows.recentIds();
     const rank = (view: ConversationView) => { const index = recent.indexOf(`conversation:${view.id}`); return index < 0 ? recent.length : index; };
-    return [...this.state.views].sort((first, second) => rank(first) - rank(second));
+    return [...views].sort((first, second) => rank(first) - rank(second));
   }
   /** A new draft window that keeps the owner's project and connection (the active conversation by default). */
   openNewWindow(owner = this.state.documents.find(doc => doc.id === this.state.activeDocumentId), options?: { noContextFiles?: boolean }) {
@@ -451,15 +501,18 @@ export class ConversationWorkspaceStore {
     const offset = count % 5 * 24;
     return clampFloat({ x: canvas.x - workbench.x + (canvas.width - width) / 2 + offset, y: canvas.y - workbench.y + Math.min(64, (canvas.height - height) / 2) + offset, width, height }, { width: workbench.width, height: workbench.height }, 280);
   }
-  openFromDirectory(ref: ConversationRef, title?: string): string {
+  isArchiving(ref: ConversationRef) {
+    return this.archives.get(ref.targetId)?.isPending(ref) ?? false;
+  }
+  openFromDirectory(ref: ConversationRef, title?: string): string | null {
+    if (this.isArchiving(ref)) return null;
     const finish = sessionSwitchPerformance.span("switch.dispatch");
     try {
-      const existing = this.viewFor(ref);
-      if (existing) return this.open(ref, "current", undefined, title);
-      return this.isWindowed() ? this.open(ref, "float", this.nextWindowRect(), title) : this.open(ref, "current", undefined, title);
+      if (this.isWindowed() && !this.viewFor(ref)) return this.open(ref, "float", this.nextWindowRect(), title);
+      return this.open(ref, "main", undefined, title);
     } finally { finish(); }
   }
-  open(ref: ConversationRef, placement: "current" | "float" = "current", rect?: Rect, title?: string): string {
+  open(ref: ConversationRef, placement: "current" | "main" | "float" = "current", rect?: Rect, title?: string): string {
     return this.batch(() => {
       if (ref.workspaceId === CHAT_WORKSPACE_ID) ref = { ...ref, sessionKind: "chat" };
       if (this.demo && ref.draftId && ref.draftId !== "initial") ref = { ...ref, previewThreadId: "t0", previewProjectId: ref.workspaceId ?? this.documentFor(this.state.activeViewId)?.ref.previewProjectId };
@@ -483,14 +536,15 @@ export class ConversationWorkspaceStore {
         if (this.evicted.get(document.ref.targetId) === document.id) this.evicted.delete(document.ref.targetId);
         if (title !== undefined) this.manager.patch(existing.id, { title: document.title });
         if (placement === "float" && existing.placement === "main") this.float(existing.id, rect);
-        if (placement === "current" && existing.placement === "main" && existing.id === this.state.activeViewId && !existing.minimized) this.activate(existing.id);
+        if (placement !== "float" && existing.placement === "main" && existing.id === this.state.activeViewId && !existing.minimized) this.activate(existing.id);
         else this.focus(existing.id);
         this.publish();
         return existing.id;
       }
       // A minimized view is not "current": reusing it would swap out a conversation the user only put away.
-      const current = this.state.views.find(view => view.id === this.state.activeViewId && !view.minimized);
-      if (placement === "current" && current) {
+      const current = placement === "main" ? this.state.views.find(view => view.placement === "main")
+        : placement === "current" ? this.state.views.find(view => view.id === this.state.activeViewId && !view.minimized) : undefined;
+      if (current) {
         const previous = this.documentFor(current.id);
         if (previous && previous.id !== document.id) this.evicted.set(previous.ref.targetId, previous.id);
         this.hosts.captureViewReading(current.id);
@@ -511,7 +565,17 @@ export class ConversationWorkspaceStore {
     if (!current || !documentPatchChanged(current, patch)) return;
     this.batch(() => {
       const next = { ...current, ...patch };
-      if (patch.ref && current.ref.sessionKind === patch.ref.sessionKind && current.initialWorkspaceId === undefined && current.ref.workspaceId !== undefined && current.ref.workspaceId !== patch.ref.workspaceId) {
+      // Reassigning a draft is distinct from selecting another document in the same view.
+      const { ref } = current;
+      if (patch.ref && ref.draftId && !ref.sessionId && !ref.historyId && (ref.targetId !== next.ref.targetId
+        || (ref.workspaceId !== undefined && ref.workspaceId !== next.ref.workspaceId)
+        || (ref.sessionKind !== "chat" && next.ref.sessionKind === "chat") || next.ref.sessionId || next.ref.historyId)) {
+        sessionComposerDraftBook(ref.targetId, this.demo).clearWorktreeIntent(ref.draftId === "initial" ? id : ref.draftId);
+      }
+      // A first submission can adopt a newly created worktree. Its in-flight
+      // prompt still belongs to this draft, including the original dispatcher.
+      const adoptingDraft = current.ref.draftId && !current.ref.sessionId && patch.ref?.sessionId && current.ref.draftId === patch.ref.draftId;
+      if (!adoptingDraft && patch.ref && current.ref.sessionKind === patch.ref.sessionKind && current.initialWorkspaceId === undefined && current.ref.workspaceId !== undefined && current.ref.workspaceId !== patch.ref.workspaceId) {
         next.initialWorkspaceId = current.ref.workspaceId;
       }
       const view = this.state.views.find(view => view.documentId === id);

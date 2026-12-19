@@ -3,7 +3,8 @@ import type { SessionHistoryEntry, SessionHistoryReadModel, StudioClient, TokenU
 import { CHAT_WORKSPACE_ID } from "@omp-studio/client-contract";
 import type { SessionKind } from "@omp-studio/studio-protocol";
 import { getPreviewChatProject } from "../preview/fixtures";
-import { getCachedUsage, readCachedUsage } from "../conversationWorkspace/projectReads";
+import { useOwnerState } from "../conversationWorkspace/SessionSurface";
+import { getCachedUsage, readCachedUsage, recentHistoryPage } from "../conversationWorkspace/projectReads";
 import { Icon } from "../icons";
 import { MOTION_EASE, MOTION_MS, MOTION_SLACK_MS, motionReduced } from "../motion";
 import { useI18n } from "../i18n";
@@ -37,7 +38,7 @@ type ConversationEmptyProps = {
   projectName?: string;
   runningSessionId?: string;
   waitingSessionId?: string;
-  hiddenPreviewThreadIds?: ReadonlySet<string>;
+  hiddenRecentIds?: ReadonlySet<string>;
   onSelectThread?: (entry: SessionHistoryEntry) => void;
   onSelectPreviewThread?: (threadId: string) => void;
   onOpenHistory: () => void;
@@ -245,10 +246,29 @@ function beat(n: number) {
   return { ["--beat" as string]: n };
 }
 
+const EMPTY_HISTORY: SessionHistoryReadModel = { entries: [], total: 0 };
+
+/** Share the shell's in-flight read. A replacement owner never paints the preceding page. */
+function useWelcomeHistory(client: StudioClient | undefined, workspaceId: WorkspaceId | undefined, supplied?: SessionHistoryReadModel) {
+  const { preview } = usePreviewMode();
+  const { resolvedLanguage } = useI18n();
+  const source = useMemo(() => !preview && client && !supplied
+    ? recentHistoryPage(client, workspaceId, resolvedLanguage) : undefined,
+  [client, workspaceId, resolvedLanguage, preview, supplied]);
+  const [page, setPage] = useOwnerState(source ?? EMPTY_HISTORY, () => source?.peek() ?? EMPTY_HISTORY);
+  useEffect(() => {
+    if (!source) return;
+    let current = true;
+    void source.refresh().then(result => { if (current) setPage(result); }, () => {});
+    return () => { current = false; };
+  }, [source, setPage]);
+  return (supplied ?? page).entries;
+}
+
 function ChatWelcome({
   client,
   runningSessionId,
-  hiddenPreviewThreadIds,
+  hiddenRecentIds,
   onSelectThread,
   onSelectPreviewThread,
   onOpenHistory,
@@ -258,23 +278,13 @@ function ChatWelcome({
   const { t, resolvedLanguage } = useI18n();
   const { preview, marks } = usePreviewMode();
   const headingId = useId();
-  const [history, setHistory] = useState<readonly SessionHistoryEntry[]>([]);
-
-  useEffect(() => {
-    if (preview || !client) return;
-    let active = true;
-    void client.query("history.list", { workspaceId: CHAT_WORKSPACE_ID, limit: 3, status: "active" }).then(
-      result => { if (active) setHistory(result.entries); },
-      () => { if (active) setHistory([]); },
-    );
-    return () => { active = false; };
-  }, [client, preview, resolvedLanguage]);
+  const history = useWelcomeHistory(client, CHAT_WORKSPACE_ID);
 
   const recents = preview
     ? getPreviewChatProject(resolvedLanguage === "zh").threads
-      .filter(thread => thread.status !== "archived" && !hiddenPreviewThreadIds?.has(thread.id))
+      .filter(thread => thread.status !== "archived" && !hiddenRecentIds?.has(thread.id))
       .slice(0, 3).map(thread => ({ id: thread.id, title: thread.title, time: thread.time, running: thread.status === "running", open: () => onSelectPreviewThread?.(thread.id) }))
-    : collectHistoryRecents({ entries: history, projectName: "", lang: resolvedLanguage, ...(runningSessionId ? { runningSessionId } : {}) })
+    : collectHistoryRecents({ entries: history, hiddenIds: hiddenRecentIds, projectName: "", lang: resolvedLanguage, ...(runningSessionId ? { runningSessionId } : {}) })
       .map(row => ({ id: row.id, title: row.title, time: row.time, running: row.status === "running", open: () => { if (row.entry) onSelectThread?.(row.entry); } }));
 
   const focusRecent = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -346,11 +356,10 @@ function AgentWelcome({
   projectName,
   runningSessionId,
   waitingSessionId,
-  hiddenPreviewThreadIds,
+  hiddenRecentIds,
   onSelectThread,
   onSelectPreviewThread,
   onOpenHistory,
-  runtimeConnected = true,
   sharedMark,
 }: ConversationEmptyProps) {
   const { t, resolvedLanguage } = useI18n();
@@ -360,7 +369,7 @@ function AgentWelcome({
   const previewUsage = useMemo(() => buildPreviewUsage(), []);
   const [liveUsage, setLiveUsage] = useState<TokenUsageReadModel | null>(() =>
     !preview && client ? getCachedUsage(client, resolvedLanguage) ?? null : null);
-  const [fetchedHistory, setFetchedHistory] = useState<SessionHistoryReadModel | undefined>(undefined);
+  const entries = useWelcomeHistory(client, workspaceId, history);
 
   useEffect(() => {
     if (preview || !client) {
@@ -396,19 +405,6 @@ function AgentWelcome({
     };
   }, [preview, client, resolvedLanguage]);
 
-  useEffect(() => {
-    if (preview || !client || history !== undefined) {
-      setFetchedHistory(undefined);
-      return;
-    }
-    let cancelled = false;
-    void client.query("history.list", { limit: 20, status: "active", ...(workspaceId === undefined ? {} : { workspaceId }) }).then(
-      (next) => { if (!cancelled) setFetchedHistory(next); },
-      () => { if (!cancelled) setFetchedHistory({ entries: [], total: 0 }); },
-    );
-    return () => { cancelled = true; };
-  }, [preview, client, history, workspaceId]);
-
   const usage = preview ? previewUsage : (liveUsage ?? EMPTY_USAGE);
   const heatmap = useMemo(
     () => buildActivityHeatmap(totalsByDayFromUsage(usage), Date.now(), resolvedLanguage),
@@ -424,16 +420,16 @@ function AgentWelcome({
     />
   )), [heatmap, resolvedLanguage]);
   const recents = useMemo((): EmptyRecentRow[] => {
-    if (preview) return collectPreviewRecents(hiddenPreviewThreadIds ?? new Set(), resolvedLanguage);
-    const entries = (history ?? fetchedHistory)?.entries ?? [];
+    if (preview) return collectPreviewRecents(hiddenRecentIds ?? new Set(), resolvedLanguage);
     return collectHistoryRecents({
       entries,
+      hiddenIds: hiddenRecentIds,
       projectName: effectiveProjectName,
       ...(runningSessionId === undefined ? {} : { runningSessionId }),
       ...(waitingSessionId === undefined ? {} : { waitingSessionId }),
       lang: resolvedLanguage,
     });
-  }, [effectiveProjectName, fetchedHistory, hiddenPreviewThreadIds, history, resolvedLanguage, preview, runningSessionId, waitingSessionId]);
+  }, [effectiveProjectName, entries, hiddenRecentIds, resolvedLanguage, preview, runningSessionId, waitingSessionId]);
 
   const greet = `${greetingPart(new Date(), resolvedLanguage)}，${profile.displayName}`;
   const usageReason = !preview && liveUsage?.unavailableReason ? liveUsage.unavailableReason : undefined;
@@ -446,9 +442,7 @@ function AgentWelcome({
         <p className="ce-sub ce-anim" style={{ ["--beat" as string]: 4 }}>
           {preview && marks
             ? t("home.previewSubtitle")
-            : runtimeConnected
-              ? t("home.readySubtitle")
-              : t("home.disconnectedSubtitle")}
+            : t("home.readySubtitle")}
         </p>
       </div>
 

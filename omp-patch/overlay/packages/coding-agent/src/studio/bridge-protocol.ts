@@ -6,7 +6,6 @@ import type {
 	SessionRewindUndoInput,
 } from "./generated/contracts/commands";
 import { isEvaluationOperationKind, validateEvaluationOperation } from "./evaluation-validation";
-import { type PredictionOperation, validatePredictionQuery } from "./prediction-protocol";
 import { validateChromeRelayHostOperation } from "./chrome-relay-host-protocol";
 import { isArchiveQueryKind, validateArchiveQuery } from "./archive-protocol";
 import {
@@ -26,11 +25,13 @@ import { isUpgradeOperationKind, validateUpgradeOperation, type UpgradeOperation
 import * as crypto from "node:crypto";
 import { isAbsolute } from "node:path";
 export * from "./bridge-capabilities";
-import type { OperatorStateSnapshot } from "./generated/contracts/state";
+import type { OperatorStateSnapshot, PlanState } from "./generated/contracts/state";
 import type { GenerationSpeedTelemetry } from "./generated/contracts/telemetry";
 import {
 	CONVERSATION_LIMITS,
 	type ConversationRuntimeEvent,
+	type SessionTranscriptReadBlockInput,
+	type TranscriptContentCursor,
 	SESSION_TRANSCRIPT_READ_KIND,
 } from "./conversation-protocol";
 import type { StudioBtwSnapshot } from "./services/btw-service";
@@ -97,7 +98,6 @@ export type StudioOperation =
 	| ContextViewOperation
 	| RuntimeViewOperation
 	| ModelServicesOperation
-	| PredictionOperation
 	| WorkbenchOperation
 	| UpgradeOperation
 	| EvaluationOperation
@@ -137,8 +137,10 @@ export type StudioOperation =
 	| { kind: "session.thinking.set"; level: string }
 	| { kind: "session.taskModel.set"; selector: string | null }
 	| { kind: "session.tree.get" }
+	| ({ kind: "session.transcript.readBlock" } & SessionTranscriptReadBlockInput)
 	| {
 			kind: "session.transcript.read";
+			contentCursor?: TranscriptContentCursor;
 			cursor?: string;
 			limit?: number;
 	  }
@@ -151,11 +153,23 @@ export type StudioOperation =
 			exactLeaf?: boolean;
 			restoreRoot?: boolean;
 	  }
-	| { kind: "session.tree.branch"; targetId: string }
 	| { kind: "turn.retry" }
 	| { kind: "core.continue" }
-	| { kind: "core.prompt"; text: string; images?: unknown[] }
-	| { kind: "core.steer"; text: string; images?: unknown[] }
+	| {
+			kind: "turn.submit";
+			clientSubmissionId?: string;
+			literal?: true;
+			sessionId: string;
+			text: string;
+			images?: unknown[];
+			richText?: readonly StudioRichTextPart[];
+			mode?: "plan" | "goal" | "vibe";
+			model?: string;
+			thinking?: string;
+			manual?: boolean;
+	  }
+	| { kind: "core.prompt"; clientSubmissionId?: string; text: string; images?: unknown[] }
+	| { kind: "core.steer"; clientSubmissionId?: string; text: string; images?: unknown[] }
 	| { kind: "core.followUp"; text: string; images?: unknown[] }
 	| { kind: "core.abort" }
 	| {
@@ -219,7 +233,13 @@ export type StudioOperation =
 	| { kind: "agent.revive"; agentId: string; expectedGeneration: number }
 	| { kind: "agent.release"; agentId: string; expectedGeneration: number }
 	| { kind: "agent.transcript.read"; agentId: string; cursor?: string; limit?: number }
-	| { kind: "agent.conversation.read"; agentId: string; cursor?: string; limit?: number }
+	| {
+			kind: "agent.conversation.read";
+			agentId: string;
+			cursor?: string;
+			contentCursor?: TranscriptContentCursor;
+			limit?: number;
+	  }
 	| { kind: "agent.subscribe"; level: "progress" | "events" }
 	| { kind: "job.list"; ownerAgentId?: string; includeRecent?: boolean }
 	| { kind: "job.get"; jobId: string }
@@ -504,7 +524,7 @@ export interface StudioOperatorStateSnapshot extends Pick<
 	hintCompression?: { skills: number; mcp: number };
 	activeMode: "normal" | "plan" | "goal" | "vibe";
 	approvalMode: "always-ask" | "always-ask-cached" | "write" | "yolo";
-	plan?: { status: "off" | "active" | "paused" | "review"; planReference?: string; title?: string; body?: string };
+	plan?: PlanState;
 	goal?: {
 		status: "off" | "active" | "paused" | "complete";
 		objective?: string;
@@ -740,6 +760,13 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 		}
 		return input as unknown as StudioRequest;
 	}
+	if (
+		"clientSubmissionId" in operation &&
+		operation.clientSubmissionId !== undefined &&
+		(typeof operation.clientSubmissionId !== "string" ||
+			!/^[a-zA-Z0-9:_-]{1,128}$/.test(operation.clientSubmissionId))
+	)
+		throw new StudioFrameError("Invalid client submission identity");
 	if (typeof operation.kind === "string" && isWorkbenchOperationKind(operation.kind)) {
 		try {
 			validateWorkbenchOperation(operation);
@@ -771,15 +798,6 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 					operation.maxTokens > 4096)
 			)
 				throw new StudioFrameError("Invalid text generation token budget");
-			break;
-		}
-		case "prediction.query": {
-			const { kind: _kind, ...query } = operation;
-			try {
-				validatePredictionQuery(query);
-			} catch (error) {
-				throw new StudioFrameError(error instanceof Error ? error.message : "Invalid prediction query");
-			}
 			break;
 		}
 		case "runtime.snapshot":
@@ -1172,7 +1190,7 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			}
 			break;
 		case "agent.conversation.read":
-			exactKeys(operation, ["kind", "agentId", "cursor", "limit"]);
+			exactKeys(operation, ["kind", "agentId", "cursor", "contentCursor", "limit"]);
 			if (!validAgentId(operation.agentId)) throw new StudioFrameError("Invalid agent id");
 			if (
 				operation.cursor !== undefined &&
@@ -1190,8 +1208,11 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 				throw new StudioFrameError("Invalid transcript limit");
 			}
 			break;
+		case "session.transcript.readBlock":
+			// The conversation dispatcher validates the operation before resolving any target.
+			break;
 		case SESSION_TRANSCRIPT_READ_KIND:
-			exactKeys(operation, ["kind", "cursor", "limit"]);
+			exactKeys(operation, ["kind", "cursor", "contentCursor", "limit"]);
 			if (
 				operation.cursor !== undefined &&
 				(!nonEmptyString(operation.cursor) ||
@@ -1316,10 +1337,6 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			if (operation.restoreRoot !== undefined && typeof operation.restoreRoot !== "boolean")
 				throw new StudioFrameError("Invalid root option");
 			break;
-		case "session.tree.branch":
-			exactKeys(operation, ["kind", "targetId"]);
-			if (!nonEmptyString(operation.targetId)) throw new StudioFrameError("Invalid tree target");
-			break;
 		case "operator.invoke":
 			exactKeys(operation, ["kind", "commandId", "arguments"]);
 			if (!nonEmptyString(operation.commandId)) throw new StudioFrameError("Invalid operator command id");
@@ -1377,10 +1394,48 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 			}
 			break;
 		}
+		case "turn.submit":
+			exactKeys(operation, [
+				"clientSubmissionId",
+				"kind",
+				"literal",
+				"sessionId",
+				"text",
+				"images",
+				"richText",
+				"mode",
+				"model",
+				"thinking",
+				"manual",
+			]);
+			if (operation.literal !== undefined && operation.literal !== true)
+				throw new StudioFrameError("Invalid literal prompt flag");
+			if (!nonEmptyString(operation.sessionId) || !nonEmptyString(operation.text))
+				throw new StudioFrameError("Invalid turn target or prompt");
+			if (operation.mode !== undefined && !["plan", "goal", "vibe"].includes(String(operation.mode)))
+				throw new StudioFrameError("Invalid turn mode");
+			if (
+				(operation.model !== undefined && !nonEmptyString(operation.model)) ||
+				(operation.thinking !== undefined && !nonEmptyString(operation.thinking)) ||
+				(operation.manual !== undefined && typeof operation.manual !== "boolean")
+			)
+				throw new StudioFrameError("Invalid turn model");
+			if (operation.richText !== undefined) {
+				if (!Array.isArray(operation.richText)) throw new StudioFrameError("Invalid rich text");
+				checkRichText(operation.richText);
+			}
+			if (operation.images !== undefined && !Array.isArray(operation.images))
+				throw new StudioFrameError("Invalid turn images");
+			break;
 		case "core.prompt":
 		case "core.steer":
 		case "core.followUp":
-			exactKeys(operation, ["kind", "text", "images"]);
+			exactKeys(
+				operation,
+				operation.kind === "core.followUp"
+					? ["kind", "text", "images"]
+					: ["kind", "text", "images", "clientSubmissionId"],
+			);
 			if (!nonEmptyString(operation.text)) throw new StudioFrameError("Invalid prompt text");
 			if (operation.images !== undefined) {
 				if (
@@ -1396,8 +1451,6 @@ export function parseStudioRequest(value: unknown): StudioRequest {
 	}
 	return input as unknown as StudioRequest;
 }
-
-export const parseStudioSnapshotRequest = parseStudioRequest;
 
 export function createChallengeProof(token: string, challenge: string, runtimeInstanceId: string): string {
 	return crypto

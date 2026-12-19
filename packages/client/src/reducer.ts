@@ -42,6 +42,7 @@ import type {
   ClientCommandAccepted,
   ClientError,
   ClientEvent,
+  ClientEventBase,
   ClientInteraction,
   ClientSelection,
   CommandName,
@@ -228,8 +229,8 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
  "models.auth.key.set": true, "models.auth.key.remove": true,
  "models.provider.roster.refresh": false, "models.accounts.resetPolicy.set": true,
  "session.compaction.enqueue": true, "session.compaction.cancel": false, "session.compaction.status": false,
- "session.history.rename": true, "session.history.pin": true, "session.lease.inspect": false,
- "btw.inject": true, "agent.spawn.options": false,
+ "session.history.rename": true, "session.history.pin": true,
+ "btw.inject": true,
  "evaluations.openWorkspace": false,
  "evaluations.prepare": false, "evaluations.start": true, "evaluations.control": true, "evaluations.export": false, "evaluations.respond": true,
  "evaluation.runtime.plan": false, "evaluation.runtime.start": true, "evaluation.runtime.read": false, "evaluation.runtime.rows": false, "evaluation.runtime.control": true, "evaluation.runtime.report": false, "evaluation.runtime.patch": false,
@@ -257,6 +258,8 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
  "worktrees.session.resume.prepare": false,
  "worktrees.session.startPolicy": false,
  "worktrees.session.create": true,
+ "worktrees.session.create.status": false,
+ "worktrees.session.create.cancel": false,
  "worktrees.session.continueHere": true,
  "worktrees.session.open": true,
  "worktrees.session.remove.prepare": false,
@@ -310,17 +313,6 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
  "session.queue.promote":true,
  "session.queue.edit":true,
  "session.queue.restore":true,
- "preferences.native.get":false,
- "preferences.native.set":true,
- "preferences.native.clearOverride":true,
-  "ratchet.list": false,
-  "ratchet.read": false,
-  "ratchet.create": true,
-  "ratchet.approve": true,
-  "ratchet.start": true,
-  "ratchet.stop": false,
-  "prediction.control":true,
-  "session.queue.list": false,
   "agent.btw.read": false,
   "disassembler.status": false,
   "disassembler.metadata.read": false,
@@ -331,10 +323,6 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "disassembler.cancel": true,
   "agent.btw.ask": true,
   "agent.btw.abort": true,
-  "session.queue.ack": true,
-  "session.queue.remove": true,
-  "session.queue.steer": true,
-  "session.queue.takeback": true,
   "session.tier.get": false,
   "session.tier.set": true,
   "session.skills.list": false,
@@ -361,17 +349,11 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "media.cancel": true,
   "media.resume": true,
   "media.close": true,
-  "benchmarks.list": false,
   "computer.observe.open": false,
   "computer.observe.close": false,
   "computer.frame.capture": false,
   "computer.control.stop": false,
   "computer.control.continue": true,
-  "computer.status": false,
-  "computer.configure": true,
-  "computer.capture": false,
-  "computer.stop": true,
-  "computer.observe.release": false,
   "browser.tabs.get": false,
   "browser.observe.prepare": false,
   "browser.managed.prepare": false,
@@ -389,10 +371,6 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "resource.local.ensureDir": true,
   "dictation.inspect": false,
   "dictation.open": false,
-  "dictation.status": false,
-  "dictation.prepare": false,
-  "dictation.start": false,
-  "dictation.stop": false,
   "dictation.cancel": false,
   "session.budget.get": false,
   "session.budget.set": true,
@@ -405,20 +383,10 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "models.presets.save": true,
   "models.presets.apply": true,
   "models.presets.delete": true,
-  "benchmarks.read": false,
-  "benchmarks.start": true,
-  "benchmarks.cancel": true,
-  "benchmarks.close": true,
   "templates.list": false,
   "templates.get": false,
   "templates.prepare": false,
   "mcp.runtime.status": false,
-  "judgments.list": false,
-  "judgments.create": true,
-  "judgments.read": false,
-  "judgments.cancel": true,
-  "judgments.close": true,
-  "judgments.retry": true,
   "approvals.forget": true,
   "jobs.inspect": false,
   "jobs.input": true,
@@ -427,6 +395,9 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "mcp.auth.reconnect": true,
   "artifacts.delete": true,
   "artifacts.saveText": true,
+  "conversation.submit": true,
+  "conversation.outbox.control": true,
+  "turn.submit": true,
   "core.prompt": true,
   "core.steer": true,
   "core.followUp": true,
@@ -533,7 +504,6 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "session.taskModel.set": true,
   "session.tree.get": true,
   "session.tree.navigate": true,
-  "session.tree.branch": true,
   "operator.invoke": true,
   "btw.ask": true,
   "btw.history.list": false,
@@ -684,7 +654,10 @@ function cursorRelation(last: EventCursor, current: EventCursor): CursorRelation
 }
 
 /** Advance cursor and state version (monotonic, never regresses) for a stream-valid event. */
-function advanceConnection(connection: ClientConnectionState, event: ClientEvent): ClientConnectionState {
+function advanceConnection(
+  connection: ClientConnectionState,
+  event: Pick<ClientEventBase, "cursor" | "stateVersion">,
+): ClientConnectionState {
   const current = connection.stateVersion;
   return {
     ...connection,
@@ -732,7 +705,9 @@ function markPendingOutcomeUnknown(
  * Some of them intentionally stop or replace a Runtime while still in flight,
  * so a Runtime identity change cannot make their outcome ambiguous. */
 function preserveHostOwnedCommand(command: CommandState): boolean {
-  return command.commandName.startsWith("canvas.project.")
+  return command.commandName === "conversation.submit"
+    || command.commandName === "conversation.outbox.control"
+    || command.commandName.startsWith("canvas.project.")
     || command.commandName === "timeTravel.restore"
     || command.commandName === "timeTravel.settings.set"
     || command.commandName === "timeTravel.cleanup"
@@ -905,6 +880,7 @@ function reduceEvent(state: ClientState, event: ClientEvent): ClientState {
       return reduceSnapshot(state, event);
     case "state.changed":
     case "diagnostics.changed":
+    case "conversation.outbox.changed":
     case "evaluations.changed":
     case "operation.progress":
     case "git.repository.changed":
@@ -955,11 +931,15 @@ function reduceEvent(state: ClientState, event: ClientEvent): ClientState {
       };
     case "computer.changed":
     case "conversation.changed":
-      // Conversation payloads are consumed by the bounded, target-scoped
-      // renderer store. The global client reducer advances transport identity
-      // only; retaining full transcripts here duplicated memory and woke every
-      // shell listener for each token.
+      // Conversation and computer payloads are consumed by bounded,
+      // target-scoped renderer stores. The global client reducer advances
+      // transport identity only without waking shell listeners.
       return { ...state, connection: advanceConnection(state.connection, event) };
+    case "history.changed":
+      // Authority-level catalog notifications carry no Runtime stateVersion;
+      // advance only the cursor so read-only (stateVersion === null) sessions
+      // stay at null and streamProgressOnly suppresses shell wakeups.
+      return { ...state, connection: { ...state.connection, cursor: event.cursor } };
     case "tan.changed": {
       const connection = advanceConnection(state.connection, event);
       if (state.connection.resyncRequired || state.entities.snapshot?.sessionId !== event.sessionId) {
@@ -986,6 +966,19 @@ function reduceEvent(state: ClientState, event: ClientEvent): ClientState {
     }
     default: {
       const _exhaustive: never = event;
+      void _exhaustive;
+      // Forward compatibility: consume the monotonic cursor of an unrecognized
+      // future event kind so the next known event does not trigger a cursor gap.
+      const unknownEvent = event as unknown as Partial<ClientEventBase>;
+      if (typeof unknownEvent.cursor === "string") {
+        return {
+          ...state,
+          connection: advanceConnection(state.connection, {
+            cursor: unknownEvent.cursor as EventCursor,
+            stateVersion: (typeof unknownEvent.stateVersion === "number" ? unknownEvent.stateVersion : 0) as StateVersion,
+          }),
+        };
+      }
       return state;
     }
   }
@@ -1284,6 +1277,9 @@ function reduceRuntimeChanged(state: ClientState, event: Extract<ClientEvent, { 
       "runtime changed; outcome unknown",
       event.occurredAt,
       (command) => preserveHostOwnedCommand(command)
+        // A fresh checkout starts a new worker. Its connecting event can
+        // temporarily clear the prior worker's identity before the receipt.
+        || (connection.status === "connecting" && command.commandName === "session.create")
         || (identityChanged && !lost && connection.status === "connected"
           && (command.commandName === "session.resume" || command.commandName === "session.create")),
     );

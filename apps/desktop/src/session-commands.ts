@@ -1,8 +1,7 @@
-import { type SessionWorktreeRow, type SessionResumePreparation } from "@omp-studio/studio-protocol";
+import type { SessionWorktreeResultMap, SessionResumePreparation } from "@omp-studio/studio-protocol";
 import { type PortableExport, type SessionPortabilityStatus } from "@omp-studio/studio-protocol";
 import { type SessionExportResult, type SessionExportStatus } from "@omp-studio/studio-protocol";
 import { type MediaDetail, isWorkbenchOperationKind, WORKBENCH_OPERATION_KINDS, isUpgradeOperationKind, UPGRADE_OPERATION_KINDS } from "@omp-studio/studio-protocol";
-import { type QueueTakeback } from "@omp-studio/studio-protocol";
 import type { RuntimeMediaFiles } from "./runtime-media-files.js";
 import { isEvaluationOperationKind, isModelServicesKind, MODEL_SERVICES_COMMAND_KINDS, type ModelServicesCommandResultMap } from "@omp-studio/studio-protocol";
 import type { ProcessCaptureResult, ProcessDiagnosticsStatus } from "@omp-studio/studio-protocol";
@@ -22,7 +21,7 @@ import type {
 import { threadIdFor, formatRuntimeMissingMessage, type HostRuntimeDisconnect, type HostRuntimeUnavailable } from "@omp-studio/host-client-api";
 import { boundSessionSnapshot } from "./runtime-session-shared.js";
 import { desktopText } from "./desktop-language-shared.js";
-import { sameWorkspacePath, scanSessionCatalog, SessionDeleteServiceError, StudioHostError, removeSessionPin, type StudioSessionArchiveService, type StudioSessionDeleteService } from "@omp-studio/studio-host";
+import { sameWorkspacePath, scanSessionCatalog, SessionDeleteServiceError, StudioHostError, removeSessionPin, type SessionCatalogIndex, type StudioSessionArchiveService, type StudioSessionDeleteService } from "@omp-studio/studio-host";
 import type { SessionCatalogEntry, StoredWorkspace } from "@omp-studio/studio-host";
 import { CHAT_WORKSPACE_ID, SESSION_THINKING_SELECTORS, type ApprovalMode, type RequestId, type SessionModelState, type SessionThinkingSelector, type StudioOperation, type SessionForkResult, type ThreadId } from "@omp-studio/studio-protocol";
 import type {
@@ -49,13 +48,13 @@ const LIVE_TURN_OPERATION_KINDS = new Set<StudioOperation["kind"]>([
   // and the first state projection can advance the version between the Host
   // snapshot read and dispatch, so fencing it creates a false first-send
   // conflict. Runtime epoch and its own busy/lease guards remain authoritative.
+  "turn.submit",
   "core.prompt",
   "core.abort",
   "core.steer",
   "core.followUp",
   "queue.enqueue",
   "session.fork",
-  "session.tree.branch",
   "runtime.pause",
   "runtime.resume",
   "session.model.set",
@@ -157,6 +156,7 @@ export function createWorkspaceSessionCatalog(
   getCwd: () => string | undefined,
   resolveWorkspaceCwd?: (workspaceId: WorkspaceId) => string | undefined | Promise<string | undefined>,
   listWorkspaces?: () => readonly StoredWorkspace[] | Promise<readonly StoredWorkspace[]>,
+  catalogIndex?: SessionCatalogIndex,
 ): HostSessionCatalogProvider {
   // Bootstrap, the expanded sidebar project and title reconciliation can ask
   // for the same workspace simultaneously. One scan already walks the global
@@ -174,6 +174,16 @@ export function createWorkspaceSessionCatalog(
     scans.set(key, pending);
     return pending;
   };
+  const resolveRequiredWorkspaceCwd = async (workspaceId: WorkspaceId): Promise<string> => {
+    if (resolveWorkspaceCwd === undefined) {
+      throw new StudioHostError("INVALID_ARGUMENT", "History workspace is not available on this Host");
+    }
+    const cwd = await resolveWorkspaceCwd(workspaceId);
+    if (cwd === undefined) {
+      throw new StudioHostError("INVALID_ARGUMENT", "Unknown workspace id");
+    }
+    return cwd;
+  };
   return {
     ...(listWorkspaces && { async locate(sessionId, input) {
       const workspaces = (await listWorkspaces()).filter(workspace => input?.workspaceId === undefined || workspace.workspaceId === input.workspaceId);
@@ -185,18 +195,9 @@ export function createWorkspaceSessionCatalog(
       });
     } }),
     async list(input?: { readonly workspaceId?: WorkspaceId }): Promise<HostCatalogEntry[]> {
-      let cwd: string | undefined;
-      if (input?.workspaceId !== undefined) {
-        if (resolveWorkspaceCwd === undefined) {
-          throw new StudioHostError("INVALID_ARGUMENT", "History workspace is not available on this Host");
-        }
-        cwd = await resolveWorkspaceCwd(input.workspaceId);
-        if (cwd === undefined) {
-          throw new StudioHostError("INVALID_ARGUMENT", "Unknown workspace id");
-        }
-      } else {
-        cwd = getCwd();
-      }
+      const cwd = input?.workspaceId !== undefined
+        ? await resolveRequiredWorkspaceCwd(input.workspaceId)
+        : getCwd();
       if (cwd === undefined) return [];
       return (await scan(cwd)).map((entry) => ({ ...entry }));
     },
@@ -210,6 +211,21 @@ export function createWorkspaceSessionCatalog(
       const result = await scanSessionCatalog({ allowedCwd: cwd, includeCliSessions: true, includeEmptySessions: true });
       return result.sessions.find((entry) => threadIdFor(entry.sessionId) === threadId);
     },
+    ...(catalogIndex === undefined
+      ? {}
+      : {
+          async directoryIndex(input) {
+            const cwd = await resolveRequiredWorkspaceCwd(input.workspaceId);
+            return await catalogIndex.queryDirectoryIndex({ ...input, cwd });
+          },
+          async directoryDetails(input) {
+            const cwd = await resolveRequiredWorkspaceCwd(input.workspaceId);
+            return await catalogIndex.queryDirectoryDetails({ ...input, cwd });
+          },
+          onChanged: (listener) => catalogIndex.onChanged(listener),
+          notifyMutated: (hint) => catalogIndex.notifyMutated(hint),
+          dispose: () => catalogIndex.dispose(),
+        }),
   };
 }
 
@@ -253,6 +269,7 @@ export function createDesktopSemanticCommands(options: {
   readonly synchronizeSessionIdentity?: DesktopRuntimeSessionPort["synchronizeSessionIdentity"];
   readonly stageForkSecretTransfer?: DesktopRuntimeSessionPort["stageForkSecretTransfer"];
   readonly discardForkSecretTransfer?: DesktopRuntimeSessionPort["discardForkSecretTransfer"];
+  readonly approvalRevision?: () => number;
   readonly applyApprovalMode?: DesktopRuntimeSessionPort["applyApprovalMode"];
   readonly evacuateResident?: DesktopRuntimeSessionPort["evacuateResident"];
   readonly supportsConcurrentSessions?: boolean;
@@ -332,7 +349,7 @@ export function createDesktopSemanticCommands(options: {
     }
     const service = options.deleteService();
     return await withSessionFileOperation(threadId, async () => {
-      const sessionId = await resolveCatalogSessionId(options, threadId);
+      const { sessionId } = await resolveCatalogSession(options, threadId);
       const { removed, artifactsWarning } = await deleteSessionFiles(service, sessionId, deleteManagedArtifacts, archivedOnly);
       const messages = [deleteManagedArtifacts
         ? desktopText("会话及托管产物已删除。", "Session and managed artifacts deleted.")
@@ -346,6 +363,7 @@ export function createDesktopSemanticCommands(options: {
       if (removed.artifactsCleanupFailed) messages.push(desktopText("会话产物目录清理失败。", "Could not remove the session artifacts directory."));
       if (artifactsWarning) messages.push(desktopText("托管产物清理失败，请检查产物库。", "Managed artifact cleanup failed. Review the artifact library."));
       const cleanup = removed.nativeCleanup.status === "partial" || removed.artifactsCleanupFailed || artifactsWarning ? "partial" : "complete";
+      options.catalog.notifyMutated?.({ sessionId, reason: "deleted" });
       return { applied: true, runtimeEffect: "immediate", message: messages.join(" "), cleanup };
     });
   };
@@ -368,6 +386,7 @@ export function createDesktopSemanticCommands(options: {
         warnings += 1;
       }
     }
+    if (deleted > 0) options.catalog.notifyMutated?.({ cwd, reason: "deleted" });
     return { deleted, warnings };
   };
   return {
@@ -375,23 +394,24 @@ export function createDesktopSemanticCommands(options: {
       ? {}
       : {
           archive: ({ threadId }: { readonly threadId: ThreadId }): Promise<ConfigWriteResult> => withSessionFileOperation(threadId, async () => {
-            const sessionId = await resolveCatalogSessionId(options, threadId);
+            const { sessionId, origin } = await resolveCatalogSession(options, threadId);
             const releasedWriter = await releaseResidentSession(options, sessionId);
             // Studio-origin sessions are written only by the managed Runtime
             // broker. CLI and unknown sessions keep the full crash-writer grace.
-            const discovered = (await options.catalog.list()).find((entry) => entry.sessionId === sessionId);
-            const skipWriteGrace = releasedWriter || discovered?.origin === "studio";
+            const skipWriteGrace = releasedWriter || origin === "studio";
             try {
               await archiveFactory().archive(sessionId, { skipWriteGrace });
             } catch (error) {
               // Replaying a completed move is idempotent at the command boundary.
               if ((error as { readonly code?: string })?.code !== "SESSION_ALREADY_ARCHIVED") throw error;
             }
+            options.catalog.notifyMutated?.({ sessionId, reason: "archived" });
             return { applied: true, runtimeEffect: "immediate", message: "Session archived to the OMP cold archive" };
           }),
           unarchive: ({ threadId }: { readonly threadId: ThreadId }): Promise<ConfigWriteResult> => withSessionFileOperation(threadId, async () => {
-            const sessionId = await resolveCatalogSessionId(options, threadId);
+            const { sessionId } = await resolveCatalogSession(options, threadId);
             await archiveFactory().unarchive(sessionId);
+            options.catalog.notifyMutated?.({ sessionId, reason: "unarchived" });
             return { applied: true, runtimeEffect: "immediate", message: "Session restored from the archive" };
           }),
         }),
@@ -404,6 +424,7 @@ export function createDesktopSemanticCommands(options: {
     },
     deleteWorkspaceSessions,
     create: async (input) => {
+      const approvalRevision = options.approvalRevision?.();
       const kind = input?.sessionKind === undefined ? "agent" : input.sessionKind;
       if (kind !== "agent" && kind !== "chat") {
         throw new StudioHostError("INVALID_ARGUMENT", desktopText("请选择受支持的会话类型。", "Choose a supported session type."));
@@ -462,7 +483,7 @@ export function createDesktopSemanticCommands(options: {
       }
       if (kind === "agent" && input?.approvalMode !== undefined) {
         if (options.applyApprovalMode) {
-          const applied = await options.applyApprovalMode(input.approvalMode, next);
+          const applied = await options.applyApprovalMode(input.approvalMode, next, approvalRevision);
           if (applied.syncStatus !== "complete") {
             throw new StudioHostError("COMMAND_BLOCKED", desktopText("无法将所选权限模式同步到全部 Runtime 会话。", "Unable to synchronize the selected approval mode across Runtime sessions."));
           }
@@ -479,6 +500,7 @@ export function createDesktopSemanticCommands(options: {
         }
         created = next.controller.publication()?.snapshot ?? created;
       }
+      options.catalog.notifyMutated?.({ sessionId: created.sessionId, reason: "created" });
       return created;
     },
     resume: async ({ threadId, model }) => {
@@ -498,6 +520,12 @@ export function createDesktopSemanticCommands(options: {
       const chatId = current === undefined && prepared === undefined ? await chatWorkspace?.resolveThreadId(threadId) : undefined;
       const target = prepared?.result.targetSessionId ?? current?.sessionId ?? chatId;
       if (target === undefined) throw new StudioHostError("INVALID_ARGUMENT", "Session is not available in this workspace");
+      // The archive may belong to another window and have already stopped the writer.
+      if (sessionFileOperations.has(threadIdFor(target))) {
+        throw new StudioHostError("COMMAND_BLOCKED", desktopText(
+          "正在处理该会话的文件，请稍后再恢复。", "Session files are busy. Try resuming again shortly.",
+        ));
+      }
       const isChat = chatId !== undefined || current?.sessionKind === "chat";
       if (isChat && chatWorkspace === undefined) {
         throw new StudioHostError("CAPABILITY_UNAVAILABLE", desktopText("此 Host 暂不支持纯对话。", "Chat is unavailable on this Host."));
@@ -553,7 +581,7 @@ export function createDesktopSemanticCommands(options: {
       if (snapshot === undefined || hello === undefined) {
         throw missingRuntime("Runtime snapshot is unavailable");
       }
-      const target = await resolveCatalogSessionId(options, threadId);
+      const { sessionId: target } = await resolveCatalogSession(options, threadId);
       if (snapshot.sessionId !== target) {
         throw new StudioHostError("INVALID_ARGUMENT", "session.drop only applies to the current session");
       }
@@ -565,6 +593,7 @@ export function createDesktopSemanticCommands(options: {
         operation: { kind: "session.drop" },
       });
       throwIfNotCompleted(receipt);
+      options.catalog.notifyMutated?.({ sessionId: target, reason: "deleted" });
       return session.controller.publication()?.snapshot ?? snapshot;
     },
     respond: async (input) => {
@@ -645,8 +674,10 @@ export function createDesktopSemanticCommands(options: {
             }
             const receipt = await invokeOperation({ ...fork, studioTargetCwd: cwd });
             throwIfNotCompleted(receipt);
+            const forked = receipt.result as SessionForkResult;
+            options.catalog.notifyMutated?.({ cwd, sessionId: forked.newSessionId ?? snapshot.sessionId, reason: "created" });
             return {
-              ...(receipt.result as SessionForkResult),
+              ...forked,
               newWorkspaceId: targetWorkspaceId,
               snapshot: session.controller.publication()?.snapshot ?? snapshot,
             };
@@ -722,13 +753,14 @@ export function createDesktopSemanticCommands(options: {
           // Clear the source branch before any asynchronous identity work or the
           // command receipt can let a consumer reopen/replay the conversation.
           session.controller.resetConversationReplay(snapshot.sessionId, requestId);
+          options.catalog.notifyMutated?.({ sessionId: snapshot.sessionId, reason: "branches" });
         }
       }
       // New fork receipts name a separate clone; the source Worker stays bound
       // and can keep streaming. Older Runtimes really change their identity and
       // still need the existing lease/resident hand-off.
       const fork = receipt.result as { sourceSessionId?: string; newSessionId?: string } | undefined;
-      const nonDestructiveFork = (operation.kind === "session.fork" || operation.kind === "session.tree.branch")
+      const nonDestructiveFork = operation.kind === "session.fork"
         && fork?.sourceSessionId === snapshot.sessionId && fork?.newSessionId !== undefined;
       if (nonDestructiveFork) await options.stageForkSecretTransfer?.(session, fork.newSessionId!);
       if (!nonDestructiveFork && session.controller.publication()?.snapshot.sessionId !== snapshot.sessionId) {
@@ -739,6 +771,7 @@ export function createDesktopSemanticCommands(options: {
         const result = receipt.result as import("@omp-studio/studio-protocol").SessionPortabilityResultMap["session.move"];
         const workspaceId = await options.registerImportedWorkspace!(result.cwd);
         await options.synchronizeSessionIdentity?.(session, { workspaceId, cwd: result.cwd });
+        options.catalog.notifyMutated?.({ sessionId: latest.sessionId, cwd: result.cwd, reason: "moved" });
         return { snapshot: latest, result };
       }
       if (operation.kind === "session.import.execute") {
@@ -746,6 +779,7 @@ export function createDesktopSemanticCommands(options: {
         if (imported?.imported !== true || typeof imported.sessionId !== "string" || typeof imported.cwd !== "string")
           throw new StudioHostError("INTERNAL_ERROR", "Invalid import result");
         const workspaceId = await options.registerImportedWorkspace!(imported.cwd);
+        options.catalog.notifyMutated?.({ sessionId: imported.sessionId, cwd: imported.cwd, reason: "created" });
         return { snapshot: latest, result: { imported: true, sessionId: imported.sessionId, workspaceId } };
       }
       if (operation.kind === "worktrees.session.resume.prepare") {
@@ -773,15 +807,18 @@ export function createDesktopSemanticCommands(options: {
         return { snapshot: latest, result: { ...result, ...(workspace ? { workspaceId: workspace.workspaceId, threadId: threadIdFor(result.targetSessionId) } : { requiresWorkspaceSelection: true }) } };
       }
       if (operation.kind === "worktrees.session.create" || operation.kind === "worktrees.session.open") {
-        const result = receipt.result as { cwd?: string; worktree?: SessionWorktreeRow };
-        if (!result.cwd || !options.registerImportedWorkspace) throw new StudioHostError("INTERNAL_ERROR", "Worktree registration unavailable");
-        const workspaceId = await options.registerImportedWorkspace(result.cwd);
-        return { snapshot: latest, result: { ...(result.worktree ? { worktree: result.worktree } : {}), workspaceId } };
+        const { cwd } = receipt.result as SessionWorktreeResultMap["worktrees.session.create" | "worktrees.session.open"];
+        if (!cwd || !options.registerImportedWorkspace) throw new StudioHostError("INTERNAL_ERROR", "Worktree registration unavailable");
+        const workspaceId = await options.registerImportedWorkspace(cwd);
+        if (operation.kind === "worktrees.session.open") return { snapshot: latest, result: { workspaceId } };
+        const { worktree, hook } = receipt.result as SessionWorktreeResultMap["worktrees.session.create"];
+        return { snapshot: latest, result: { worktree, workspaceId, ...(hook === undefined ? {} : { hook }) } };
       }
       if (operation.kind === "session.portability.import") {
         const imported = receipt.result as { sessionId: string; mode: "created" | "forked"; cwd?: string };
         if (!imported.cwd || !options.registerImportedWorkspace) throw new StudioHostError("INTERNAL_ERROR", "Imported workspace registration is unavailable");
         const workspaceId = await options.registerImportedWorkspace(imported.cwd);
+        options.catalog.notifyMutated?.({ sessionId: imported.sessionId, cwd: imported.cwd, reason: "created" });
         return { snapshot: latest, result: { sessionId: imported.sessionId, mode: imported.mode, workspaceId } };
       }
       if (operation.kind === "session.portability.pack" || operation.kind === "session.portability.anonymize" || operation.kind === "session.portability.status") {
@@ -827,19 +864,20 @@ export function createDesktopSemanticCommands(options: {
         }
         return { snapshot: latest, result: { ...detail, outputs } };
       }
-      if (operation.kind === "session.queue.takeback") {
-        const detail = receipt.result as QueueTakeback;
-        if (!detail.images.length) return { snapshot: latest, result: detail };
-        if (!mediaDirectory || !options.mediaFiles) throw missingRuntime("The private desktop media channel is unavailable");
-        const images = [];
-        for (const asset of detail.images) {
-          const record = await options.mediaFiles.promote(mediaDirectory, operation.sessionId, mediaWorkspaceId, operation.id, asset);
-          images.push({ artifactId: record.artifactId, kind: "image" as const, name: record.name, mimeType: record.mimeType, bytes: record.bytes, sha256: record.sha256 });
-        }
-        return { snapshot: latest, result: { ...detail, images } };
+      if (operation.kind === "session.history.rename") {
+        options.catalog.notifyMutated?.({ sessionId: operation.targetSessionId, reason: "title" });
+      } else if (operation.kind === "session.history.pin") {
+        options.catalog.notifyMutated?.({ sessionId: operation.targetSessionId, reason: "pinned" });
+      } else if (operation.kind === "session.handoff") {
+        options.catalog.notifyMutated?.({ sessionId: latest.sessionId, reason: "created" });
+      } else if (operation.kind === "turn.submit" || operation.kind === "core.prompt" || operation.kind === "core.steer") {
+        options.catalog.notifyMutated?.({ sessionId: snapshot.sessionId, reason: "updated" });
       }
       if (isModelServicesKind(operation.kind)) return receipt.result as ModelServicesCommandResultMap[keyof ModelServicesCommandResultMap];
       if (operation.kind === "core.continue") return receipt.result as ContinueTurnOutcome;
+      if ((operation.kind === "turn.submit" || operation.kind === "core.prompt" ||
+          operation.kind === "core.steer" || operation.kind === "richText.submit") && operation.clientSubmissionId)
+        return { ...latest, submission: receipt.result as import("@omp-studio/client-contract").SubmissionReceipt };
       if (isWorkbenchOperationKind(operation.kind) || isUpgradeOperationKind(operation.kind)) return { snapshot: latest, result: receipt.result };
       if (isEvaluationOperationKind(operation.kind)) return { snapshot: latest, result: receipt.result };
       if (operation.kind === "operator.invoke") {
@@ -854,8 +892,11 @@ export function createDesktopSemanticCommands(options: {
           result: carried.result ?? { consumed: true },
         };
       }
-      if (operation.kind === "session.tree.navigate" || operation.kind === "session.tree.branch"
+      if (operation.kind === "session.tree.navigate"
         || operation.kind === "session.fork" || operation.kind === "session.rewind.execute" || operation.kind === "session.rewind.undo") {
+        if (operation.kind === "session.fork") {
+          options.catalog.notifyMutated?.({ sessionId: fork?.newSessionId ?? latest.sessionId, reason: "created" });
+        }
         // Editor rich text/images and branch/undo identities exist only on the
         // receipt. Preserve the full Runtime outcome, including legacy fields.
         return {
@@ -888,6 +929,12 @@ export function createDesktopSemanticCommands(options: {
           newLeafId?: unknown;
           reason?: unknown;
         };
+        if (carried.branched === true) {
+          options.catalog.notifyMutated?.({
+            sessionId: typeof carried.newSessionId === "string" ? carried.newSessionId : latest.sessionId,
+            reason: "created",
+          });
+        }
         return {
           snapshot: latest,
           branched: carried.branched === true,
@@ -957,16 +1004,16 @@ async function releaseResidentSession(
   return true;
 }
 
-async function resolveCatalogSessionId(
+async function resolveCatalogSession(
   options: Parameters<typeof findCatalogSession>[0],
   threadId: ThreadId,
-): Promise<string> {
+): Promise<CatalogSessionIdentity> {
   const session = await findCatalogSession(options, threadId);
   if (session === undefined) throw new StudioHostError("INVALID_ARGUMENT", "Session is not available in this workspace");
-  return session.sessionId;
+  return session;
 }
 
-type CatalogSessionIdentity = Pick<HostCatalogEntry, "sessionId" | "sessionKind">;
+type CatalogSessionIdentity = Pick<HostCatalogEntry, "sessionId" | "sessionKind" | "origin">;
 
 function chatWorktreeError(): StudioHostError {
   return new StudioHostError("INVALID_ARGUMENT", desktopText(
@@ -985,6 +1032,8 @@ async function findCatalogSession(
 ): Promise<CatalogSessionIdentity | undefined> {
   const active = options.sessionRef?.current?.controller.publication()?.snapshot;
   if (active !== undefined && threadIdFor(active.sessionId) === threadId) {
+    // A Studio worker can also resume a CLI session. Residency says nothing
+    // about its origin if the worker disappears before evacuation.
     return active;
   }
   const resident = options.resolveResidentSession?.(threadId);

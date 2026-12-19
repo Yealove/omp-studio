@@ -1,3 +1,4 @@
+import type { UserMessageSubmission } from "@oh-my-pi/pi-ai";
 import { randomUUID } from "node:crypto";
 import { flattenRichText, type RichTextPart } from "@oh-my-pi/pi-wire";
 import { detectPastedSecrets, isUnsafeSecretName } from "../../secrets/detect";
@@ -48,7 +49,7 @@ export class StudioSecretsService {
 		return this.#atom(id)!;
 	}
 
-	async execute(operation: SecretsOperation): Promise<unknown> {
+	async execute(operation: SecretsOperation, submission?: UserMessageSubmission): Promise<unknown> {
 		const sensitive = takeSensitiveInput(operation);
 		const checkOwner = captureStudioSessionInput(this.session);
 		if (operation.sessionId !== this.session.sessionId)
@@ -180,8 +181,17 @@ export class StudioSecretsService {
 							runtimeText("会话输入控制不可用。", "Session input control is unavailable"),
 						);
 					if (operation.mode === "prompt")
-						return await control.prompt(operation.text, operation.images, undefined, operation.richText);
-					await control[operation.mode](operation.text, operation.images, undefined, operation.richText);
+						return await control.prompt(
+							operation.text,
+							operation.images,
+							undefined,
+							operation.richText,
+							operation.literal,
+							submission,
+						);
+					if (operation.mode === "steer")
+						await control.steer(operation.text, operation.images, undefined, operation.richText, submission);
+					else await control.followUp(operation.text, operation.images, undefined, operation.richText);
 					return { started: false };
 				}
 			}

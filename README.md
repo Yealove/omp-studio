@@ -63,9 +63,9 @@
 
 | 基线 | 当前值 |
 |---|---|
-| Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.16`（commit `17ea586`） |
+| Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19`（commit `c0167fb`） |
 | Runtime 上游 | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0`（commit `a5f826f`） |
-| 随应用分发 | Runtime `19.5.0-studio.20`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
+| 随应用分发 | Runtime `19.5.0-studio.40`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
 
 
 同步方式：能直接合入的上游改动走普通合并；Studio 对上游文件的新增改动只放在 `omp-patch/overlay/`，对上游已有文件的接缝改动只放在 `omp-patch/patches/*.patch`，由 `omp:overlay:apply` 与 `omp:patches:regen` 维护，`studio-*` 测试随 overlay 一起维护。

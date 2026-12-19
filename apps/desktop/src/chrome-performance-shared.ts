@@ -1,12 +1,6 @@
-import type { MemorySample } from "@omp-studio/studio-protocol";
+import { RENDERER_COUNTERS, type MemorySample } from "@omp-studio/studio-protocol";
 export const CHROME_PERFORMANCE_CHANNEL = "omp-studio:chrome:report-performance-sample";
-export const RENDERER_COUNTERS = [
-  "conversation.engines.active", "conversation.engines.rows", "conversation.engines.listeners", "conversation.engines.openBufferEvents", "conversation.engines.openBufferBytes",
-  "conversation.stores.active", "conversation.stores.rows", "conversation.stores.rowCache", "conversation.stores.listeners", "conversation.stores.published",
-  "conversationSwitch.pending", "conversationSwitch.openMs", "conversationSwitch.commitLagMs", "conversationSwitch.totalMs", "conversationSwitch.elapsedMs",
-  "highlight.workers", "highlight.started", "highlight.running", "highlight.queued", "highlight.queueBytes", "highlight.cacheEntries", "highlight.cacheBytes", "highlight.timeouts", "highlight.crashes", "highlight.slotListeners",
-  "mermaid.cacheEntries", "mermaid.cacheBytes", "mermaid.queued", "mermaid.running", "mermaid.slotListeners",
-] as const;
+export { RENDERER_COUNTERS };
 const allowed = new Set<string>(RENDERER_COUNTERS);
 const numeric = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 export function parseRendererPerformanceSample(value: unknown): MemorySample | undefined {

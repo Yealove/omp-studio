@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type PointerEvent as 
 import type { GitCommitChangesReadModel, GitCommitDiffReadModel, GitLogListReadModel, WorkspaceId } from "@omp-studio/client-contract";
 import { useI18n } from "../i18n";
 import { Icon } from "../icons";
+import { RollingText } from "../RollingText";
 import { fileTypeOf, iconNameFor, isNoiseDir, isSensitive } from "../explorer-types";
 import { FileRowMenu, type FileMenuAction, type FileMenuController, type FileMenuTarget } from "../menus";
 import { GitCommitGraph } from "../git/GitCommitGraph";
@@ -29,10 +30,8 @@ import {
   type PreviewFileNode,
 } from "./fixtures";
 import { ChangesPanel, DiffDisplayMode, DiffLine, FileStat, type ChangesDiffFile } from "../conversation/ChangesPanel";
-import { splitDisplayPath } from "../conversation/toolMeta";
-import { ConvoTranscript } from "../conversation/ConvoTranscript";
+import { splitDisplayPath } from "../conversation/filePathMeta";
 import { GIT_STATUS_META } from "../git/treeStatus";
-import { previewConversationRows } from "./conversationFixtures";
 import { getPreviewFileDiffs } from "./changeDiffsPreview";
 import { usePreviewMode } from "./PreviewContext";
 
@@ -239,19 +238,15 @@ function filterPreviewNodes(nodes: PreviewFileNode[], query: string): PreviewFil
   });
 }
 
-export function PreviewTranscript() {
-  return <ConvoTranscript rows={previewConversationRows()} demo />;
-}
-
 export function PreviewTokenTrigger() {
   const t = getPreviewTelemetry(useI18n().resolvedLanguage === "zh");
   return (
     <>
       <span className="t-tok-icon" data-tip={`Token ↑${t.inputTokens} ↓${t.outputTokens} · ${t.cacheTokens} cache`}><Icon name="chart" /></span>
-      <span className="t-item"><Icon name="arrow-u" extra="sm" /><b>{t.inputTokens}</b></span>
-      <span className="t-item"><Icon name="arrow-d" extra="sm" /><b>{t.outputTokens}</b></span>
+      <span className="t-item"><Icon name="arrow-u" extra="sm" /><b><RollingText text={t.inputTokens} /></b></span>
+      <span className="t-item"><Icon name="arrow-d" extra="sm" /><b><RollingText text={t.outputTokens} /></b></span>
       <span className="t-sep" aria-hidden="true" />
-      <span className="t-item"><b>{t.cacheTokens}</b>&nbsp;cache</span>
+      <span className="t-item"><b><RollingText text={t.cacheTokens} /></b>&nbsp;cache</span>
     </>
   );
 }
@@ -260,8 +255,8 @@ export function PreviewContextTrigger() {
   const t = getPreviewTelemetry(useI18n().resolvedLanguage === "zh");
   return (
     <>
-      <span className="ctx-ring" style={{ ["--p" as string]: t.ctxPct }} aria-hidden="true" data-tip={`Context ${t.ctxPct}%`} />
-      <span className="t-item"><b>{t.ctxPct}%</b></span>
+      <span className="ctx-ring" style={{ ["--ctx-p" as string]: t.ctxPct }} aria-hidden="true" data-tip={`Context ${t.ctxPct}%`} />
+      <span className="t-item"><b><RollingText text={`${t.ctxPct}%`} order={t.ctxPct} /></b></span>
     </>
   );
 }

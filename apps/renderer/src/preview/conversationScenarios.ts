@@ -12,14 +12,14 @@ export class PreviewConversationTree {
   private nodes = new Map<string, ConversationItem>();
   private leaf: string | null;
   private listeners = new Set<() => void>();
-  private undoLeaves = new Map<string, string | null>();
+  private undoHistory = new Map<string, { nodes: Map<string, ConversationItem>; leaf: string | null; landing: string | null }>();
   private serial = 0;
   private changed = false;
-  constructor(items: readonly ConversationItem[], public readonly id: string, readonly sourceId = id) {
+  constructor(items: readonly ConversationItem[], public readonly id: string, readonly sourceId = id, includeAlternative = true) {
     for (const item of items) this.nodes.set(item.itemId, item);
     this.leaf = items.at(-1)?.itemId ?? null;
     const user = [...items].reverse().find(item => item.kind === "message" && item.role === "user");
-    if (user?.kind === "message") {
+    if (includeAlternative && user?.kind === "message") {
       const { branchNav: _nav, richText: _rich, atomReferences: _atoms, ...base } = user;
       const alternate = { ...base, itemId: `${user.itemId}-alternative`, content: [text("Alternative approach")] };
       this.nodes.set(alternate.itemId, alternate);
@@ -85,10 +85,30 @@ export class PreviewConversationTree {
     const item = this.nodes.get(targetId);
     if (!item) throw new Error("Unknown preview message");
     const rewindId = `preview-undo-${++this.serial}`;
-    this.undoLeaves.set(rewindId, this.leaf); this.leaf = item.parentId; this.publish();
-    return { rewindId, ...this.editor(targetId) };
+    const fill = this.editor(targetId);
+    const branch = this.branch();
+    const start = branch.findIndex(entry => entry.itemId === targetId);
+    if (start < 0) throw new Error("Message is not on the current branch");
+    this.undoHistory.set(rewindId, { nodes: this.nodes, leaf: this.leaf, landing: item.parentId });
+    if (this.undoHistory.size > 10) this.undoHistory.delete(this.undoHistory.keys().next().value!);
+    this.nodes = new Map(this.nodes);
+    const parents = new Set<string | null>();
+    const dropped = new Set(branch.slice(start).map(entry => entry.itemId));
+    for (const entry of this.nodes.values()) if (!dropped.has(entry.itemId)) parents.add(entry.parentId);
+    for (let i = branch.length - 1; i >= start; i--) {
+      const id = branch[i]!.itemId;
+      if (parents.has(id)) break;
+      this.nodes.delete(id);
+    }
+    this.leaf = item.parentId; this.publish();
+    return { rewindId, ...fill };
   }
-  undo(rewindId: string) { if (this.undoLeaves.has(rewindId)) { this.leaf = this.undoLeaves.get(rewindId)!; this.undoLeaves.delete(rewindId); this.publish(); } }
+  undo(rewindId: string) {
+    const saved = this.undoHistory.get(rewindId);
+    if (!saved || saved.landing !== this.leaf) throw new Error(isZh() ? "会话已改变，无法撤销回退。" : "The conversation changed. This rewind can no longer be undone.");
+    this.nodes = saved.nodes; this.leaf = saved.leaf; this.undoHistory.delete(rewindId); this.publish();
+  }
+  navigateBefore(targetId: string) { const item = this.nodes.get(targetId); if (item) { this.leaf = item.parentId; this.publish(); } }
   navigate(leafId: string) { if (this.nodes.has(leafId)) { this.leaf = leafId; this.publish(); } }
   append(item: ConversationItem) { this.nodes.set(item.itemId, { ...item, parentId: this.leaf }); this.leaf = item.itemId; this.publish(); }
   fork(mode: SessionForkMode, targetId?: string) {
@@ -246,7 +266,7 @@ function buildCommands(zh: boolean): readonly ConversationItem[] {
         "先查看当前分支及工作区变更：",
         fence("bash", "git status --short --branch"),
         "多个检查切片放在同一行，窄列中应自然换行，复制后仍是一条命令：",
-        fence("bash", "npm run check -- --only renderer --suite CommandBlock --suite markdownWorker --suite markdownBlocks --suite TerminalPane --suite terminalSessions"),
+        fence("bash", "npm run check -- --only renderer --suite CommandBlock --suite highlight/ --suite blockScanner --suite blockParser --suite TerminalPane --suite terminalSessions"),
         "## Bash · 变量、管道与多行",
         fence("bash", '# 目录名包含空格，保留引号与换行\nreport_dir="docs/check reports"\nprintf \'Checking: %s\\n\' "$report_dir"\ngit diff --name-only | sort\n\nif [ -d "$report_dir" ]; then\n  find "$report_dir" -maxdepth 1 -type f\nfi'),
         "多行续行符也应随原文复制：",
@@ -279,7 +299,7 @@ function buildCommands(zh: boolean): readonly ConversationItem[] {
         "Inspect the current branch and working tree status first:",
         fence("bash", "git status --short --branch"),
         "Long single-line check invocations should wrap cleanly in narrow columns while copying as one command:",
-        fence("bash", "npm run check -- --only renderer --suite CommandBlock --suite markdownWorker --suite markdownBlocks --suite TerminalPane --suite terminalSessions"),
+        fence("bash", "npm run check -- --only renderer --suite CommandBlock --suite highlight/ --suite blockScanner --suite blockParser --suite TerminalPane --suite terminalSessions"),
         "## Bash · Variables, Pipes & Multi-line",
         fence("bash", '# Preserve quotes and newlines around spaced directory names\nreport_dir="docs/check reports"\nprintf \'Checking: %s\\n\' "$report_dir"\ngit diff --name-only | sort\n\nif [ -d "$report_dir" ]; then\n  find "$report_dir" -maxdepth 1 -type f\nfi'),
         "Line continuations should also be preserved when copied:",
@@ -535,5 +555,3 @@ export function getPreviewThreadItems(zh = isZh()): Readonly<Record<string, read
     t14: buildRecovery(zh),
   };
 }
-
-export const PREVIEW_THREAD_ITEMS: Readonly<Record<string, readonly ConversationItem[]>> = getPreviewThreadItems();

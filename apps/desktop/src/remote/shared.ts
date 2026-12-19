@@ -2,18 +2,44 @@ import type { ClientBootstrap, ClientCommandAccepted, ClientCommandRequest, Clie
 import { desktopText } from "../desktop-language-shared.js";
 
 export const REMOTE_CHANNELS = {
+  gatewayCandidates: "omp-studio:remote:gateway.candidates", gatewayDecide: "omp-studio:remote:gateway.decide",
   openContext: "omp-studio:remote:open-context", closeContext: "omp-studio:remote:close-context",
   installRuntime: "omp-studio:remote:install-runtime",
   approve: "omp-studio:remote:approve", retryNetwork: "omp-studio:remote:retry-network",
   wslDistributions: "omp-studio:remote:wsl-distributions", ensureWsl: "omp-studio:remote:ensure-wsl",
   containers: "omp-studio:remote:containers", ensureContainer: "omp-studio:remote:ensure-container",
   list: "omp-studio:remote:list", save: "omp-studio:remote:save", remove: "omp-studio:remote:remove", connect: "omp-studio:remote:connect", disconnect: "omp-studio:remote:disconnect", select: "omp-studio:remote:select",
-  bootstrap: "omp-studio:remote:bootstrap", query: "omp-studio:remote:query", command: "omp-studio:remote:command", directories: "omp-studio:remote:directories", register: "omp-studio:remote:register", event: "omp-studio:remote:event", changed: "omp-studio:remote:changed",
+  bootstrap: "omp-studio:remote:bootstrap", query: "omp-studio:remote:query", cancelQuery: "omp-studio:remote:cancel-query", command: "omp-studio:remote:command", directories: "omp-studio:remote:directories", register: "omp-studio:remote:register", event: "omp-studio:remote:event", changed: "omp-studio:remote:changed",
   forgetWorkspace: "omp-studio:remote:forget-workspace",
 } as const;
 export type RemoteNetworkMode = "remote-first" | "remote-only" | "local-only";
 export type RemotePreparationStage = "probe" | "confirmation" | "download" | "upload" | "install" | "verify" | "configure" | "connect";
 export type RemoteTargetKind = "ssh" | "wsl" | "container";
+export type GatewayChoice = "disabled" | "on-host" | "on-target";
+export type GatewayRestriction = "wildcard" | "unsafe-url" | "mixed" | "credentials" | "protocol" | "custom-compaction" | "source-disabled";
+export type GatewayFailure = "unreachable" | "credentials" | "unauthorized" | "rate-limit" | "upstream" | "interrupted" | "timeout" | "sync";
+export interface GatewayStatus {
+  providerId: string;
+  choice: GatewayChoice;
+  state: "pending" | "ready" | "disabled" | "unreachable";
+  error?: GatewayFailure;
+  destinations?: string[];
+}
+export interface GatewayCandidate extends GatewayStatus {
+  destinations: string[];
+  apis: string[];
+  restriction?: GatewayRestriction;
+  canUseTarget: boolean;
+}
+export interface GatewayReview {
+  version: string;
+  candidates: GatewayCandidate[];
+  migration: boolean;
+}
+export interface GatewaySelection {
+  version: string;
+  decisions: { providerId: string; choice: GatewayChoice }[];
+}
 export interface WslDistribution { name: string; version: 1 | 2; running: boolean; isDefault: boolean; }
 export interface WslInventory { available: boolean; distributions: WslDistribution[]; }
 export interface ContainerSummary { id: string; name: string; image: string; status: string; devcontainer: boolean; }
@@ -61,12 +87,17 @@ export interface RemoteConnectionStatus {
   receivedBytes?: number;
   totalBytes?: number;
   networkRoute?: "remote" | "local";
+  gateway?: GatewayStatus[];
+  gatewayPrompt?: boolean;
+  gatewayRefresh?: "applied" | "pending-verification" | "not-needed";
   networkMessage?: string;
   timeTravelSync?: "pending" | "synced" | "unsupported" | "error";
 }
 export interface RemoteInventory { profiles: RemoteConnectionProfile[]; statuses: RemoteConnectionStatus[]; activeId?: string | null; }
 export interface RemoteDirectoryList { path: string; parent: string; directories: { name: string; path: string }[]; }
 export interface RemoteApi {
+  gatewayCandidates?(id: string): Promise<GatewayReview>;
+  gatewayDecide?(id: string, selection: GatewaySelection): Promise<GatewayReview>;
   wslDistributions?(): Promise<WslInventory>;
   ensureWsl?(distro: string): Promise<RemoteConnectionProfile>;
   containers?(): Promise<ContainerInventory>;
@@ -83,7 +114,8 @@ export interface RemoteApi {
   openContext?(id: string, scope: import("@omp-studio/client-contract").ClientContextScope): Promise<string>;
   closeContext?(id: string, contextId: string): Promise<void>;
   bootstrap(id: string, contextId?: string): Promise<ClientBootstrap>;
-  query<T extends QueryName>(id: string, request: ClientQueryRequest<T>, contextId?: string): Promise<ClientQueryResponse<T>>;
+  query<T extends QueryName>(id: string, request: ClientQueryRequest<T>, contextId?: string, readId?: string): Promise<ClientQueryResponse<T>>;
+  cancelQuery?(readId: string): Promise<void>;
   command<T extends CommandName>(id: string, request: ClientCommandRequest<T>, contextId?: string): Promise<ClientCommandAccepted<T>>;
   directories(id: string, path?: string): Promise<RemoteDirectoryList>;
   register(id: string, path: string, name?: string): Promise<WorkspaceListReadModel>;

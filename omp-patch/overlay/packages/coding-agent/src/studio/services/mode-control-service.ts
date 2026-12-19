@@ -12,7 +12,8 @@ import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { cfgCycleOrder, cfgModelRoles } from "../../config/model-settings";
 import type { PlanReviewChoice, PlanReviewRequestedEvent } from "../../extensibility/extensions/types";
 import type { NativePlanReview, NativePlanReviewOperation } from "../plan-review-protocol";
-import { resolvePlanFilePath } from "../../plan-mode/plan-files";
+import type { DeferredContentRef } from "../conversation-protocol";
+import { readPlanFile, resolvePlanFilePath } from "../../plan-mode/plan-files";
 import { sessionLocalProtocolOptions } from "../../internal-urls/context";
 import { writeFileAtomically } from "../../utils/atomic-file";
 import { runtimeText } from "../locale";
@@ -41,7 +42,13 @@ export class StudioModeError extends StudioDomainError {
 }
 
 export interface StudioModeState {
-	plan?: { status: "active" | "paused" | "off" | "review"; planFilePath?: string; title?: string; body?: string };
+	plan?: {
+		status: "active" | "paused" | "off" | "review";
+		planFilePath?: string;
+		title?: string;
+		body?: string;
+		reviewHidden?: true;
+	};
 	goal?: {
 		status: "active" | "paused" | "complete" | "off";
 		objective?: string;
@@ -129,6 +136,7 @@ export async function resolveStudioPlanSavePath(
 /** Runtime-owned Plan/Goal/Vibe transitions shared by Bridge and presentation adapters. */
 interface NativeReviewRecord {
 	request: PlanReviewRequestedEvent;
+	bodyRef?: DeferredContentRef & { reviewId: string };
 	claimed: boolean;
 	announced: boolean;
 	emitted: Promise<void>;
@@ -143,16 +151,27 @@ export class StudioModeControlService {
 	#goalPreviousTools: string[] | undefined;
 	#vibePreviousTools: string[] | undefined;
 	#vibeOwnerScope: VibeOwnerScope | undefined;
-	#pendingPlan: { planFilePath: string; title: string; body: string } | undefined;
+	// Closing the deck retains only the exact file identity. Refining or leaving
+	// plan mode retires the proposal, even if the next draft uses the same path.
+	#proposal:
+		| ({ sessionId: string; planFilePath: string; title: string } & (
+				| { hidden: true }
+				| { hidden?: false; body: string }
+		  ))
+		| undefined;
 	#pendingSession: PendingSessionMode | undefined;
 	#committing = false;
 	#planReviewAbortPending = false;
+	#turnOwnsModel = false;
 	#planPreviousModelState: { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined;
 	#pendingModelSwitch: { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined;
 	readonly #unsubscribeSession: () => void;
 	#unsubscribeModelRoles: () => void = () => {};
 
-	constructor(readonly session: AgentSession) {
+	constructor(
+		readonly session: AgentSession,
+		readonly referencePlan?: (reviewId: string, body: string) => DeferredContentRef,
+	) {
 		this.#unsubscribeSession = session.subscribe(event => {
 			if (event.type === "goal_updated") this.#notify();
 			if (event.type === "tool_execution_end" && this.#planReviewAbortPending && !event.isError) {
@@ -191,8 +210,23 @@ export class StudioModeControlService {
 		this.#bindReviewActions();
 		this.#unsubscribeModelRoles();
 		this.#unsubscribeModelRoles = cfgModelRoles.listen(this.session.settings, () => {
-			if (this.session.getPlanModeState()?.enabled) void this.#applyPlanModel();
+			if (!this.#turnOwnsModel && this.session.getPlanModeState()?.enabled) void this.#applyPlanModel();
 		});
+	}
+
+	get #pendingPlan() {
+		const plan = this.#proposal;
+		return plan && !plan.hidden && plan.sessionId === this.session.sessionId ? plan : undefined;
+	}
+
+	/** The approval owns its text. Only its signed handle is retained, until save or resolution. */
+	get reviewDocument() {
+		const pending = this.#pendingPlan;
+		const review = this.#review;
+		if (!pending || !review || !this.referencePlan) return;
+		const { reviewId } = review.request;
+		const ref = (review.bodyRef ??= { ...this.referencePlan(reviewId, pending.body), reviewId });
+		return { ref, text: pending.body };
 	}
 
 	state(): StudioModeState {
@@ -291,6 +325,7 @@ export class StudioModeControlService {
 			if (this.#review === review) {
 				plan.body = markdown;
 				review.request.planContent = markdown;
+				delete review.bodyRef;
 				this.#notify();
 			}
 			return { saved: true };
@@ -437,7 +472,32 @@ export class StudioModeControlService {
 		}
 	}
 
-	async enterPlan(initialPrompt?: string): Promise<StudioModeState> {
+	/** Resolve the frozen selection at the user-turn boundary, never on menu interaction. */
+	async prepareTurn(
+		mode: "plan" | "goal" | "vibe" | undefined,
+		text: string,
+		applyModel: (configured?: string) => Promise<void>,
+		manual: boolean,
+	) {
+		const active = this.#committedKind();
+		if (mode && mode !== active) this.#assertNoOtherMode(mode);
+		const previous = this.session.model;
+		const thinkingLevel = this.session.configuredThinkingLevel();
+		// A cold Composer may send before the model catalog arrives. Read only an explicit role.
+		const role = mode ?? active;
+		const configured = !manual && role === "plan" ? cfgModelRoles.get(this.session.settings).plan?.trim() : undefined;
+		await applyModel(configured || undefined);
+		this.#turnOwnsModel = true;
+		this.#clearPendingModelSwitch();
+		if (mode === "plan" && active !== "plan") {
+			await this.enterPlan(undefined, true);
+			if (!manual && previous) this.#planPreviousModelState = { model: previous, thinkingLevel };
+		} else if (mode === "goal" && active !== "goal") await this.createGoal(text);
+		else if (mode === "vibe" && active !== "vibe") await this.enterVibe();
+		if (manual && this.session.getPlanModeState()?.enabled) this.#planPreviousModelState = undefined;
+	}
+
+	async enterPlan(initialPrompt?: string, turnOwnsModel = false): Promise<StudioModeState> {
 		this.#assertAgentMode();
 		if (!cfgPlanEnabled.get(this.session.settings)) {
 			throw new StudioModeError("COMMAND_BLOCKED", "Plan mode is disabled in settings");
@@ -460,6 +520,7 @@ export class StudioModeControlService {
 		const planFilePath = this.session.getPlanReferencePath() || DEFAULT_PLAN_FILE;
 		await this.session.setActiveToolsByName(tools);
 		this.#planPreviousTools = previousTools;
+		this.#proposal = undefined;
 		this.session.setPlanModeState({ enabled: true, planFilePath, workflow: "parallel" });
 		this.session.setPlanProposalHandler(async title => {
 			const result = await this.session.preparePlanForReview(title);
@@ -469,7 +530,8 @@ export class StudioModeControlService {
 			}
 			return result;
 		});
-		await this.#applyPlanModel();
+		this.#turnOwnsModel = turnOwnsModel;
+		if (!turnOwnsModel) await this.#applyPlanModel();
 		this.session.sessionManager.appendModeChange("plan", { planFilePath });
 		if (this.session.isStreaming) await this.session.sendPlanModeContext({ deliverAs: "steer" });
 		this.#notify();
@@ -523,7 +585,7 @@ export class StudioModeControlService {
 		this.session.setPlanProposalHandler(null);
 		this.#planPreviousTools = undefined;
 		if (options?.deferModelRestore !== true) this.#planPreviousModelState = undefined;
-		this.#pendingPlan = undefined;
+		this.#proposal = undefined;
 		this.#planReviewAbortPending = false;
 		if (this.#review && options?.claimedReviewId === undefined) {
 			this.#finishReview(this.#review, undefined, "local");
@@ -541,8 +603,26 @@ export class StudioModeControlService {
 		if (!this.session.getPlanModeState()?.enabled) {
 			throw new StudioModeError("COMMAND_BLOCKED", "Plan mode is not active");
 		}
-		const result = await this.session.preparePlanForReview("");
-		const details = result.details;
+		const previous = this.#proposal;
+		const sessionId = this.session.sessionId;
+		let details: PlanApprovalDetails | undefined;
+		if (previous?.hidden && previous.sessionId === sessionId) {
+			const { title, planFilePath } = previous;
+			const planContent = await readPlanFile(planFilePath, {
+				cwd: this.session.sessionManager.getCwd(),
+				localProtocolOptions: sessionLocalProtocolOptions(this.session.sessionManager),
+			});
+			if (planContent !== null) details = { title, planFilePath, planContent, planExists: true };
+		} else {
+			details = (await this.session.preparePlanForReview("")).details;
+		}
+		if (
+			previous !== this.#proposal ||
+			sessionId !== this.session.sessionId ||
+			!this.session.getPlanModeState()?.enabled
+		) {
+			throw new StudioModeError("COMMAND_BLOCKED", "Plan review changed while opening");
+		}
 		if (details === undefined) throw new StudioModeError("COMMAND_BLOCKED", "Plan review details are unavailable");
 		this.#armPendingPlan(details);
 		return { planFilePath: details.planFilePath, title: details.title, planExists: details.planExists };
@@ -614,18 +694,19 @@ export class StudioModeControlService {
 		const pending = this.#pendingPlan;
 		if (!pending) throw new StudioModeError("COMMAND_BLOCKED", "No plan review is open");
 		if (decision === "dismiss") {
-			this.#pendingPlan = undefined;
+			const { sessionId, planFilePath, title } = pending;
+			this.#proposal = { hidden: true, sessionId, planFilePath, title };
 			this.#planReviewAbortPending = false;
 			this.#notify();
 			return { decision };
 		}
 		if (decision === "refine") {
 			const normalized = feedback?.trim();
-			if (!normalized) throw new StudioModeError("INVALID_ARGUMENT", "Plan refinement feedback is required");
-			this.#pendingPlan = undefined;
+			// With no inline annotations the user will write feedback in the composer.
+			this.#proposal = undefined;
 			this.#planReviewAbortPending = false;
 			this.#notify();
-			await this.#submit(normalized);
+			if (normalized) await this.#submit(normalized);
 			return { decision };
 		}
 		if (this.session.isStreaming || this.session.isCompacting) {
@@ -854,16 +935,24 @@ export class StudioModeControlService {
 		const plan = this.session.getPlanModeState();
 		const goal = this.session.getGoalModeState();
 		const vibe = this.session.getVibeModeState();
-		const pending = this.#pendingPlan;
+		const proposal = this.#proposal?.sessionId === this.session.sessionId ? this.#proposal : undefined;
 		return {
 			...(plan === undefined
 				? {}
 				: {
 						plan: {
-							status: pending ? ("review" as const) : plan.enabled ? ("active" as const) : ("paused" as const),
-							planFilePath: pending?.planFilePath ?? plan.planFilePath,
-							...(pending?.title ? { title: pending.title } : {}),
-							...(pending?.body ? { body: pending.body } : {}),
+							status: this.#pendingPlan
+								? ("review" as const)
+								: plan.enabled
+									? ("active" as const)
+									: ("paused" as const),
+							planFilePath: proposal?.planFilePath ?? plan.planFilePath,
+							...(proposal?.title ? { title: proposal.title } : {}),
+							...(proposal?.hidden
+								? { reviewHidden: true as const }
+								: proposal?.body
+									? { body: proposal.body }
+									: {}),
 						},
 					}),
 			...(goal === undefined
@@ -1098,7 +1187,8 @@ export class StudioModeControlService {
 	}
 
 	#armPendingPlan(details: PlanApprovalDetails): void {
-		this.#pendingPlan = {
+		this.#proposal = {
+			sessionId: this.session.sessionId,
 			planFilePath: details.planFilePath,
 			title: details.title,
 			body: details.planContent ?? "",

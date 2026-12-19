@@ -1,6 +1,6 @@
 import type { ClientEvent, ConversationItem, ConversationRuntimeEvent, ConversationTranscriptReadPage } from "@omp-studio/client-contract";
 import { CONVERSATION_LIMITS, utf8ByteLength } from "@omp-studio/client-contract";
-import type { ConversationTarget } from "@omp-studio/studio-protocol";
+import type { ConversationTarget, TranscriptContentCursor } from "@omp-studio/studio-protocol";
 import type { PreviewConversationTree } from "../preview/conversationScenarios";
 import { getPreviewConversationTree, getPreviewConvoLive, PREVIEW_CONVO_IDENTITY, previewConversationItems } from "../preview/conversationFixtures";
 import { asClientError, identityKey, isStaleCursorError, type ConversationClient, type ConversationIdentity } from "./conversationHost";
@@ -36,6 +36,7 @@ export type ConversationEngine = {
   getSnapshot(): ConversationSnapshot; subscribe(listener: () => void): () => void;
   getMetadataSnapshot(): ConversationSnapshot; subscribeMetadata(listener: () => void): () => void;
   start(): void; dispose(): void; loadOlder(): Promise<void>; reload(): Promise<void>;
+  loadContent(cursor: TranscriptContentCursor, signal: AbortSignal): Promise<void>;
   restoreFromUser(itemId: string): boolean; trackPending(pending: PendingUser): void; failPending(requestId: string, error: string): void; dropPending(requestId: string): void;
   settleOpenTurns(stoppedTurnId?: string): boolean;
   getDiagnostics(): ConversationEngineDiagnostics;
@@ -52,7 +53,11 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
   beginConversationSwitch();
   const generation = nextGeneration++;
   const identity: ConversationIdentity | null = input.preview ? PREVIEW_CONVO_IDENTITY : input.identity;
-  const store = new ConversationStore({ target: { sessionId: identity?.sessionId ?? ("unavailable" as ConversationIdentity["sessionId"]) }, identity, generation }, "on-start");
+  const thumbStore = input.thumbStore ?? getDefaultThumbStore();
+  const store = new ConversationStore({
+    target: { sessionId: identity?.sessionId ?? ("unavailable" as ConversationIdentity["sessionId"]) }, identity, generation,
+    ...(!input.preview && identity && { thumbStore }),
+  }, "on-start");
   const listeners = new Set<() => void>();
   const metadataListeners = new Set<() => void>();
   let transportUnsubscribe: (() => void) | undefined;
@@ -105,7 +110,8 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
   async function loadThumbs(token: number, sessionId: string): Promise<void> {
     const current = ++thumbRead;
     const itemIds = store.getSnapshot().state.items.filter(item => item.kind === "message" && item.role === "user").map(item => item.itemId);
-    try { const thumbs = await (input.thumbStore ?? getDefaultThumbStore()).load(sessionId, itemIds); if (!disposed && token === run && current === thumbRead) store.setUserThumbs(thumbs); } catch { /* local decoration never blocks transcript */ }
+    const thumbs = await thumbStore.load(sessionId, itemIds).catch(() => ({}));
+    if (!disposed && token === run && current === thumbRead) store.finishThumbRead(thumbs);
   }
   function displayCachedPage(page: ConversationTranscriptReadPage): void {
     store.hydrate(page);
@@ -127,7 +133,10 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
     }
     if (input.deferHydrate) {
       if (cachedDisplay) await cachedDisplay;
-      if (current()) store.setLoading(false);
+      if (current()) {
+        store.setLoading(false);
+        if (cached) void loadThumbs(token, identity.sessionId);
+      }
       return;
     }
     if (input.preview) {
@@ -187,8 +196,13 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
         const work = store.preparePage(page, current);
         if (work) await work;
         if (!current()) return;
-        conversationSessionId = identity.sessionId; store.hydrate(page); void loadThumbs(token, identity.sessionId);
-      } catch (fallbackCause) { if (!disposed && token === run) store.setError(asClientError(fallbackCause ?? cause)); }
+        liveTarget = undefined; conversationSessionId = identity.sessionId; store.hydrate(page); void loadThumbs(token, identity.sessionId);
+      } catch (fallbackCause) {
+        if (current()) {
+          store.setError(asClientError(fallbackCause ?? cause));
+          if (cached) void loadThumbs(token, identity.sessionId);
+        }
+      }
     }
   }
   async function loadOlder(): Promise<void> {
@@ -257,6 +271,18 @@ export function createConversationEngine(input: ConversationEngineInput): Conver
     },
     getDiagnostics: () => ({ disposed: disposed ? 1 : 0, rows: snapshot.rows.length, listeners: listeners.size, metadataListeners: metadataListeners.size, openBufferEvents: buffer.length, openBufferBytes: bufferBytes }),
     loadOlder,
+    async loadContent(cursor, signal) {
+      if (input.preview || !input.client || !identity || disposed) return;
+      const token = run;
+      try {
+        const page = await createConversationSource(input.client).readContent(liveTarget, identity.sessionId, undefined, cursor, signal);
+        if (!disposed && !signal.aborted && token === run) store.mergeContent(cursor, page);
+      } catch (cause) {
+        if (disposed || signal.aborted || token !== run) return;
+        if (!isStaleCursorError(asClientError(cause))) throw cause;
+        await hydrate(true);
+      }
+    },
     reload: () => hydrate(true),
     restoreFromUser: (itemId) => input.preview && store.restoreFromUser(itemId),
     trackPending: (pending) => store.trackPending(pending),

@@ -33,7 +33,7 @@ import type {
   ThreadId,
 } from "./ids.js";
 import type { GitRepositoryChanged, OperationProgress } from "./git.js";
-import type { ResidentsReadModel, RuntimeConnection } from "./read-models.js";
+import type { HistoryCatalogChange, ResidentsReadModel, RuntimeConnection } from "./read-models.js";
 import type {
   ClientCommandAccepted,
   ClientError,
@@ -222,6 +222,7 @@ export interface ClientEventBase {
 export type ClientEvent =
   /** Computer metadata only; consumers keep target-local state outside the global reducer. */
   | (ClientEventBase & { readonly kind: "computer.changed"; readonly change: ComputerWorkspaceChange })
+  | (ClientEventBase & { readonly kind: "conversation.outbox.changed"; readonly entry: import("./operations.js").OutboxEntry })
   | (ClientEventBase & { readonly kind: "evaluations.changed" })
   | (ClientEventBase & { readonly kind: "snapshot"; readonly snapshot: OperatorStateSnapshot })
   | (ClientEventBase & { readonly kind: "state.changed" })
@@ -242,6 +243,7 @@ export type ClientEvent =
   | (ClientEventBase & { readonly kind: "runtime.changed"; readonly connection: RuntimeConnection })
   | (ClientEventBase & { readonly kind: "resync.required"; readonly reason: string })
   | (ClientEventBase & { readonly kind: "diagnostics.changed" })
+  | (ClientEventBase & { readonly kind: "history.changed"; readonly change: HistoryCatalogChange })
   | (ClientEventBase & { readonly kind: "residents.changed"; readonly residents: ResidentsReadModel })
   | (ClientEventBase & { readonly kind: "operation.progress"; readonly progress: OperationProgress })
   | (ClientEventBase & { readonly kind: "git.repository.changed"; readonly repository: GitRepositoryChanged })

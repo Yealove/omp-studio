@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./icons";
 import { useSurfaceDocument } from "./dock/SurfaceContext";
+import { useI18n, type I18nContextValue } from "./i18n";
 import { MOTION_MS, MOTION_SLACK_MS, motionReduced } from "./motion";
 
 /** 提示停留时长（ms）。 */
@@ -9,21 +10,25 @@ const SHOW_MS = 2800;
 /** 浮出动画（--motion-toast-out，--dur-slow）播完后再清空宿主状态。 */
 const OUT_MS = MOTION_MS.slow + MOTION_SLACK_MS;
 const MAX_VISIBLE_TOASTS = 3;
+const DEFAULT_PLACEMENT = "top";
 
 export interface ToastAction {
   readonly label: string;
   readonly onClick: () => void;
 }
 
+type ToastText = string | ((t: I18nContextValue["t"], language: I18nContextValue["resolvedLanguage"]) => string);
+type GlobalToastAction = { readonly label: ToastText; readonly onClick: () => void };
+
 interface QueuedToast {
   readonly id: string;
-  readonly message: string;
+  readonly message: ToastText;
   readonly icon: IconName;
   readonly placement: "top" | "bottom";
   readonly sticky: boolean;
   readonly variant: "default" | "capsule";
   readonly leaving: boolean;
-  readonly action?: ToastAction;
+  readonly action?: GlobalToastAction;
   readonly onDismiss?: () => void;
   readonly order: number;
 }
@@ -88,20 +93,20 @@ class DocumentToastQueue {
   }
 
   pushTransient(input: {
-    readonly message: string;
+    readonly message: ToastText;
     readonly icon?: IconName;
     readonly placement?: "top" | "bottom";
     readonly variant?: "default" | "capsule";
-    readonly action?: ToastAction;
+    readonly action?: GlobalToastAction;
     readonly durationMs?: number;
   }): void {
     const id = `global-toast:${++this.#seq}`;
-    const duration = input.durationMs ?? SHOW_MS;
+    const duration = input.durationMs ?? (input.action ? 10000 : SHOW_MS);
     const entry: Omit<QueuedToast, "order"> = {
       id,
       message: input.message,
       icon: input.icon ?? "info",
-      placement: input.placement ?? "bottom",
+      placement: input.placement ?? DEFAULT_PLACEMENT,
       sticky: false,
       variant: input.variant ?? "default",
       leaving: false,
@@ -129,7 +134,7 @@ class DocumentToastQueue {
     const ordered = [...this.#items.values()].sort((a, b) => a.order - b.order);
     const byKey = new Map<string, QueuedToast>();
     for (const item of ordered) {
-      const key = `${item.placement}:${item.message}`;
+      const key = typeof item.message === "string" ? `${item.placement}:${item.message}` : item.id;
       byKey.delete(key);
       byKey.set(key, item);
     }
@@ -152,11 +157,11 @@ function queueFor(doc: Document): DocumentToastQueue {
 /** Imperatively push a transient toast into the active document's global queue. */
 export function pushGlobalToast(
   input: {
-    readonly message: string;
+    readonly message: ToastText;
     readonly icon?: IconName;
     readonly placement?: "top" | "bottom";
     readonly variant?: "default" | "capsule";
-    readonly action?: ToastAction;
+    readonly action?: GlobalToastAction;
     readonly durationMs?: number;
   },
   doc: Document = globalThis.document,
@@ -166,13 +171,15 @@ export function pushGlobalToast(
 }
 
 function ToastItemView({ item, onActionDone }: { item: QueuedToast; onActionDone?: () => void }) {
+  const { t, resolvedLanguage } = useI18n();
+  const text = (value: ToastText) => typeof value === "string" ? value : value(t, resolvedLanguage);
   return (
     <div
-      key={`${item.id}:${item.message}`}
+      key={item.id}
       className={`toast${item.sticky ? " is-busy" : ""}${item.leaving ? " leaving" : ""}${item.variant === "capsule" ? " is-capsule" : ""}${item.action ? " has-action" : ""}`}
     >
       {item.sticky ? <span className="spinner" aria-hidden="true" /> : <Icon name={item.icon} extra="sm" />}
-      <span>{item.message}</span>
+      <span>{text(item.message)}</span>
       {item.action ? (
         <button
           type="button"
@@ -182,7 +189,7 @@ function ToastItemView({ item, onActionDone }: { item: QueuedToast; onActionDone
             onActionDone?.();
           }}
         >
-          {item.action.label}
+          {text(item.action.label)}
         </button>
       ) : null}
     </div>
@@ -238,7 +245,7 @@ export function GlobalToastStack() {
 export function ToastHost({
   message,
   icon = "info",
-  placement = "bottom",
+  placement = DEFAULT_PLACEMENT,
   sticky = false,
   variant = "default",
   action,

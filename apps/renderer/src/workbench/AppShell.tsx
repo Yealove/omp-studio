@@ -1,3 +1,4 @@
+import { NEXT_MODE_KEY } from "../composer/turnSettings";
 import { supportsWorkbenchReads } from "../workbenchRead";
 import { CHAT_WORKSPACE_ID, type ChatSystemPromptConfig, type SessionKind } from "@omp-studio/client-contract";
 import { revealWorkspaceFile } from "../fileBrowser/fileBrowserLinks";
@@ -10,9 +11,9 @@ import { openReadyConversation } from "../conversationWorkspace/client";
 import { pickProject as chooseHostProject } from "../web/chooseProject";
 import { useWorkspaceFileActions } from "../files/useWorkspaceFileActions";
 import { ConversationTitleSurface, SharedSurface, useConversationView, useConversationDom } from "../conversationWorkspace/Context";
-import { invalidateProjectHistoryReads, secondaryRead } from "../conversationWorkspace/projectReads";
+import { invalidateProjectHistoryReads, recentHistoryPage, secondaryRead } from "../conversationWorkspace/projectReads";
 import { useShellProps } from "../conversationWorkspace/shellBridge";
-import { conversationDockScope, isUnboundDraftRef, type ConversationRef, type DraftSessionPreset } from "../conversationWorkspace/model";
+import { conversationDockScope, isUnboundDraftRef, withoutDraftWorktree, type ConversationRef, type DraftSessionPreset } from "../conversationWorkspace/model";
 import { useTerminalStore } from "../terminalSessions";
 import { EvaluationActivity } from "../evaluation/EvaluationActivity";
 import { agentSwarmScope } from "../agents/deck/swarmScope";
@@ -43,7 +44,7 @@ import { useWorkbenchLayout } from "../layout/useWorkbenchLayout";
 import { beforeConversationLayoutChange } from "../conversation/conversationReflow";
 import { layoutPanelForRegion, type DockRegion } from "../layout/workbenchLayout";
 import { CLIENT_CONTRACT_VERSION } from "@omp-studio/client-contract";
-import type { CommandName, CommandInput, CommandResult, OperatorInvokeOutcome, SessionHistoryBranchSummary, SessionHistoryEntry, SessionHistoryReadModel, SessionId, StudioClient, ThreadId, StudioRuntimeSettingKey, StudioRuntimeSettingValue, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
+import type { CommandName, CommandInput, CommandResult, OperatorInvokeOutcome, OutboxEntry, SessionHistoryBranchSummary, SessionHistoryEntry, SessionHistoryReadModel, SessionId, StudioClient, ThreadId, StudioRuntimeSettingKey, StudioRuntimeSettingValue, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import type { ApprovalMode, OperatorStateSnapshot } from "@omp-studio/studio-protocol";
 import { AppIcon, Icon, type IconName } from "../icons";
 import { translate, useI18n } from "../i18n";
@@ -56,9 +57,8 @@ import { executeSlashCommand } from "../composer/executeSlash";
 import { snapshotIsEmpty } from "../composer/serialize";
 import { composerOwnerSessionId } from "../composer/dispatch";
 import { createWorkspaceFileIndex, followWorkspaceFileIndex, loadMentions, previewMentions, workspaceDirectoryLister } from "../composer/mentions";
-import { createComposerDraftBook, createDraftId, sessionComposerDraftBook, type ComposerDraftRecord, type NewChatDraftSummary } from "../composer/draftStore";
+import { createDraftId, sessionComposerDraftBook, type ComposerDraftRecord, type NewChatDraftSummary } from "../composer/draftStore";
 import { draftTitlePreview, hasPersistableDraft as snapshotHasPersistableDraft, sanitizeDraftSnapshot } from "../composer/draftSanitize";
-import { mergeRescueIntoPersistence } from "../composer/draftPersistence";
 import { snapshotFromEditorFill } from "../conversation/userMessageRestore";
 import type { ForkDestination } from "../conversation/useConversationTreeActions";
 import type { ForkOpenMode } from "../conversation/ForkDialog";
@@ -66,7 +66,7 @@ import { showConversationActionNotice } from "../conversation/ConversationAction
 import { emptySnapshot, type ComposerSnapshot } from "../composer/types";
 import type { FileViewerActions } from "../files/fileActions";
 import { mergeUsedSkills } from "../skills/skillUsage";
-import { RuntimeLossBanner } from "../RuntimeLossBanner";
+import { HeaderRuntimeNotice } from "../StartupProgressNotice";
 import { StatusNotice } from "../StatusNotice";
 import { ToastHost } from "../ToastHost";
 import { SessionReferencesProvider } from "../composer/SessionReferences";
@@ -84,9 +84,12 @@ import { usePreviewMode } from "../preview/PreviewContext";
 import { BackgroundProvider } from "../background/BackgroundProvider";
 import { AppBackgroundLayer } from "../background/AppBackgroundLayer";
 import { getAppSettings, useAppSettings } from "../settings/appSettings";
+import { useSurfaceDocument } from "../dock/SurfaceContext";
+import { SessionArchiveCoordinator, archiveIds, isArchiving } from "../sidebar/sessionArchiveCoordinator";
 import { shouldConfirmArchive, suppressArchiveConfirmation } from "../settings/archiveConfirmation";
 import { getPreviewArchiveConfirmation } from "../preview/archiveConfirmationPreview";
 import { applyLightLevel } from "../lux/lightLevel";
+import { LightLevelContext } from "../lux/LuxRise";
 import { LuxAmbient } from "../lux/LuxAmbient";
 import { LuxSpotlight } from "../lux/LuxSpotlight";
 import { applyTheme } from "../themeTransition";
@@ -104,35 +107,37 @@ import { toUpdateBadge, useAppUpdate } from "../settings/appUpdate";
 import { usePreviewUpdate } from "../preview/updatePreview";
 import { useOperatorProfile } from "../settings/operatorProfile";
 import { getPreviewAppUpdate, defaultPreviewSelection, findPreviewProject, findPreviewThread, PREVIEW_HISTORY_THREADS } from "../preview/fixtures";
-import { getPreviewBtwQuestion, PREVIEW_BTW_SNAPSHOTS, previewBtwSnapshot } from "../preview/btwPreview";
+import { getPreviewBtwQuestion, previewBtwSnapshot } from "../preview/btwPreview";
 import { useBtwSession } from "../btw/useBtwSession";
 import { usableCapabilityManifest } from "../deck/interactionGate";
 import { residentForSession } from "../sidebar/threadRunning";
-import { SidebarProjectList } from "../sidebar/expandMemory";
+import { useDocumentCatalog, useDocumentDirectory, useSidebarProjectList } from "../conversationWorkspace/useDirectory";
+import { ConversationDirectoryHub } from "../sidebar/directory/directoryHub";
+import { PreviewDirectorySource } from "../preview/directoryPreview";
+import { useDirectoryActions } from "../sidebar/directory/useDirectoryActions";
+import type { SessionMutationEntry, UnifiedConversationRow } from "../sidebar/directory/types";
 import { forkTreeMemory } from "../sidebar/forkTree";
-import { isPlaceholderSessionTitle, ProvisionalThreadStore, provisionalThreadForHistoryEntry, reconcileProvisionalProjectThread, resolveProvisionalHistoryTitle, sidebarThreadTitle, type ProvisionalProjectThread, type ProvisionalProjectThreadCache } from "../sidebar/provisionalThread";
-import { workspaceForSession } from "../sidebar/sessionTitle";
+import { isPlaceholderSessionTitle, sidebarThreadTitle, workspaceForSession } from "../sidebar/sessionTitle";
 import { type ThreadWaitKind } from "../sidebar/threadWait";
-import { ProjectHistoryStore, streamingProjectHistoryRefreshKey, useProjectHistories, withoutDeletedSessions } from "../sidebar/useProjectHistories";
-import { createResumeGenerationGate, ensureSelectedSessionActive, type NewSessionWaitResult } from "../sessionLifecycle";
+import { createResumeGenerationGate, ensureSelectedSessionActive, locateHistoryEntry, type NewSessionWaitResult } from "../sessionLifecycle";
 import { createSerialTaskQueue } from "../workspaceActionQueue";
 import { applyDraftPreset, draftSessionInput, DRAFT_PRESET_MEMORY_KEY } from "./draftSession";
 import { type ArchivePending, type ClientStateSource, type ProjectShellActionResult, type Route, type SecondaryRoute, type ShellChrome, type ShellDialog, type PathAction, type PathRequest, type ThreadRowActionKind, type ViewState } from "./types";
-import { CURRENT_PROJECT, PROJECT_THREADS_INITIAL, PROJECT_THREADS_PAGE, PROJECT_THREADS_QUERY_MAX, type SelectedProject } from "./sessionSelection";
+import { CURRENT_PROJECT, HISTORY_QUERY_LIMIT, type SelectedProject } from "./sessionSelection";
 import { SECONDARY_META, isSecondary, parseRoute, snapshotFrom } from "./shellState";
-import { archiveConfirmIsStreaming, partialSessionDeletionNotice, resumePreparedHistoryEntry, runtimeSettingsPropsOf, shouldOpenLiveProvisional } from "./sessionActions";
+import { archiveConfirmIsStreaming, partialSessionDeletionNotice, resumePreparedHistoryEntry, runtimeSettingsPropsOf } from "./sessionActions";
 import { TitleMenu, execEditCommand, type EditCommand } from "./menus";
 import { setSlashUiIntent } from "./slashUiIntent";
 import { Titlebar } from "./Titlebar";
 import { AppSidebar, SidebarFilesPanels } from "../sidebar/AppSidebar";
-import type { SidebarHistoryTargets } from "../sidebar/TargetProjectHistory";
 import { AppTopbar } from "./AppTopbar";
 import { WorkbenchCanvas } from "./WorkbenchCanvas";
+import { launchDraftWorktree, WorktreeCancelled, type DraftWorktreeChoice } from "../workspaces/draftWorktreeLaunch";
 import { clampBottomHeight } from "./BottomPanelChrome";
 import { useSessionRename } from "../history/useSessionRename";
 import { bestSessionHistoryEntry, sessionHistoryEntryWithPatch, type SessionHistoryMetadataPatch } from "./historyMetadataSync";
 import { DeleteSessionDialog } from "../history/DeleteSessionDialog";
-import { type ArchivedDeleteOutcome, type DeleteArchivedSessions } from "../history/sessionDeletion";
+import { withoutDeletedSessions, type ArchivedDeleteOutcome, type DeleteArchivedSessions } from "../history/sessionDeletion";
 
 import { preloadPage, HomePage, HistoryPage, StatisticsPage, EvaluationPage, CanvasWorkspace, MediaPage,
   AgentHubPage, CapabilitiesPage, ModelConfigPage, SettingsPage, DiagnosticsPage } from "../secondaryPanels";
@@ -151,9 +156,9 @@ class SessionSwitchCancelledError extends Error {
 }
 
 type SidebarDelete =
+  | { readonly kind: "directory"; readonly row: UnifiedConversationRow }
   | { readonly kind: "preview"; readonly threadId: string }
-  | { readonly kind: "real"; readonly entry: SessionHistoryEntry; readonly workspaceId?: WorkspaceId | undefined }
-  | { readonly kind: "provisional"; readonly thread: ProvisionalProjectThread };
+  | { readonly kind: "real"; readonly entry: SessionHistoryEntry; readonly workspaceId?: WorkspaceId | undefined };
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const emptyIds = () => EMPTY_IDS;
@@ -166,7 +171,6 @@ function pathRequestFor(entry: SessionHistoryEntry, branch?: SessionHistoryBranc
 
 function isSnapshotStarted(
   snapshot: OperatorStateSnapshot | undefined,
-  provisionalThreadsBySession: ProvisionalProjectThreadCache | undefined,
   history: SessionHistoryReadModel | undefined,
 ): boolean {
   return snapshot !== undefined && (
@@ -177,12 +181,9 @@ function isSnapshotStarted(
     || snapshot.sessionTitle !== undefined
     || snapshot.resumedFromSessionId !== undefined
     || snapshot.continuationOf !== undefined
-    || provisionalThreadsBySession?.[String(snapshot.sessionId)]?.submitted === true
     || history?.entries.some((entry) => entry.sessionId === snapshot.sessionId) === true
   );
 }
-
-const COMPOSER_DRAFTS_MEMORY_KEY = "composer-drafts";
 
 export function AppShell({ state, client, healthReady, confirmRouteChange, onRoute, selectedHistoryId, onSelectThread, onNewThread, projectsLoading, onWorkspacesChange, onHistoryChange }: {
   state: ViewState;
@@ -213,14 +214,11 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const previewMode = usePreviewMode();
   const chatAvailable = !!mdi && executionTarget.id === null && (previewMode.preview || !!state.model.workspaces?.chatWorkspaceId);
   const pureChat = mdi?.document.ref.sessionKind === "chat" || mdi?.document.ref.workspaceId === CHAT_WORKSPACE_ID;
-  // Root Host views in context mode own no Runtime session, so session-scoped
-  // native model auth must read the local conversation context. Remote targets
-  // still keep the local Host client for local model configuration.
-  const modelClient = (executionTarget.id === null ? client : executionTarget.localClient ?? client) as ClientStateSource;
-  const modelConnection = useModelConnection(modelClient);
+  const modelConnection = useModelConnection(client, executionTarget);
+  const modelClient = modelConnection.client;
   // Voice settings follow the Runtime that transcribes: the local one, even while a remote conversation is open.
   const localVoice = executionTarget.id !== null && executionTarget.localClient !== undefined;
-  const localVoiceCapabilities = modelClient.getState?.()?.connection?.capabilityManifest ?? undefined;
+  const localVoiceCapabilities = modelConnection.capabilities;
   const appUpdate = useAppUpdate();
   const { profile } = useOperatorProfile();
   const previewUpdate = usePreviewUpdate();
@@ -247,6 +245,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const collapsed = mdi ? !mdi.store.getSnapshot().sidebarVisible : !dockLayout.left.visible;
   const setCollapsed = (value: boolean) => { if (mdi) mdi.store.shared({ sidebarVisible: !value }); dock.store.dispatch({ type: "region", region: "left", visible: !value }); };
   const [skillsOpen, setSkillsOpen] = useOwnerState(scope, false);
+  const [skillRequest, setSkillRequest] = useOwnerState<{ name: string }>(scope);
   const [skillsEnabledCount, setSkillsEnabledCount] = useState(() => previewOn() ? countEnabledDrawerItems(createPreviewDrawerItems(zh)) : 0);
   const [explorerOpen, setExplorerOpen] = useState(() => previewOn());
   /** Explorer opens once for the first loaded project; later workspace reloads
@@ -255,7 +254,9 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   /** Real projects may be expanded together; preview keeps its fixture selection below.
       启动时按本地记忆恢复各项目展开状态；从未写过记忆时保持旧行为（首启展开活动项目）。 */
   const targetShellMemory = fileTargets.scope(executionTarget.id, "app-shell").memory;
-  const sharedSidebarMemory = fileTargets.scope(null, "app-shell").memory;
+  const directory = useDocumentDirectory(mdi?.store);
+  const realDirectory = directory instanceof ConversationDirectoryHub ? directory : undefined;
+  const previewDirectory = directory instanceof PreviewDirectorySource ? directory : undefined;
   const pendingForkFills = useMemo(() => {
     const existing = targetShellMemory.get("composer-fork-fills") as WeakSet<ComposerSnapshot> | undefined;
     if (existing) return existing;
@@ -263,17 +264,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     targetShellMemory.set("composer-fork-fills", fills);
     return fills;
   }, [targetShellMemory]);
-  const projectList = useMemo(() => {
-    const key = previewMode.preview ? "previewProjectList" : "projectList";
-    const existing = sharedSidebarMemory.get(key) as SidebarProjectList | undefined;
-    if (existing) return existing;
-    // Expansion is shared across execution targets: project ids carry the target prefix.
-    const created = new SidebarProjectList(null, { persist: !previewMode.preview });
-    if (previewMode.preview) created.expand(defaultPreviewSelection().projectId);
-    sharedSidebarMemory.set(key, created);
-    return created;
-  }, [sharedSidebarMemory, previewMode.preview]);
-  const { expanded: expandedProjects, limits: projectThreadLimits } = useSyncExternalStore(projectList.subscribe, projectList.snapshot);
+  const projectList = useSidebarProjectList();
   const sidebarProjectKey = useCallback((workspaceId: string) => previewMode.preview || workspaceId === CHAT_WORKSPACE_ID ? workspaceId : unifiedProjectKey(executionTarget.id, workspaceId), [executionTarget.id, previewMode.preview]);
   const [selectedProject, setSelectedProject] = useOwnerState<SelectedProject | null>(scope, () => previewOn() ? CURRENT_PROJECT : null);
   const [projectRename, setProjectRename] = useState<SelectedProject | null>(null);
@@ -284,18 +275,17 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const openNewChatDraftRef = useRef<(draft: NewChatDraftSummary) => void>(() => {});
   const composerFocusPending = useOwnerRef(scope, false);
   const composerDraftBook = sessionComposerDraftBook(executionTarget.id, previewMode.preview);
-  executionTarget.memory.set(COMPOSER_DRAFTS_MEMORY_KEY, composerDraftBook);
   const [draftPreset, setDraftPreset] = useTargetMemory<DraftSessionPreset | undefined>(DRAFT_PRESET_MEMORY_KEY, () => undefined);
   const draftPresetRef = useRef(draftPreset);
   draftPresetRef.current = draftPreset;
   const pendingPresetRestore = useOwnerRef<string | undefined>(scope, undefined);
   const [composerInsertion, setComposerInsertion] = useOwnerState<{ owner: string | undefined; text: string }>(scope);
   const clearComposerInsertion = useCallback(() => setComposerInsertion(undefined), [scope]);
-  const [selectedProvisionalSessionId, setSelectedProvisionalSessionId] = useTargetMemory<string | undefined>("provisional-session", () => undefined);
+  const [selectedBoundSessionId, setSelectedBoundSessionId] = useTargetMemory<string | undefined>("bound-session", () => undefined);
   const [dockSelection, setDockSelection] = useTargetMemory<DockScope>("dock-selection", () => {
     if (mdi && mdi.document.ref.draftId !== "initial") return conversationDockScope(mdi.document.ref, mdi.document.id, mdi.store.demo);
     const initialSnapshot = snapshotFrom(state);
-    const started = isSnapshotStarted(initialSnapshot, undefined, state.model.history);
+    const started = isSnapshotStarted(initialSnapshot, state.model.history);
     const initialSelected = mdi?.document.ref.sessionId ? mdi.document.ref : started ? state.bootstrap?.selected : undefined;
     const project = initialSelected?.workspaceId ?? state.bootstrap?.selected?.workspaceId ?? mdi?.document.ref.workspaceId ?? state.model.workspaces?.activeWorkspaceId ?? null;
     return {
@@ -390,12 +380,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setDockSelection(scope);
     return scope;
   }, [scope, dock.store, executionTarget.id, setDockSelection]);
-  // Exact drafts stay outside React; sidebar subscriptions belong to AppSidebar.
+  // Exact drafts stay in the draft book. The directory observes only summaries and presence.
   const [draftSkills, setDraftSkills] = useOwnerState<ReadonlySet<string>>(scope, () => new Set());
+  const [draftSkillSessionId, setDraftSkillSessionId] = useOwnerState<string | undefined>(scope, undefined);
   const [usedSkills, setUsedSkills] = useOwnerState<ReadonlySet<string>>(scope, () => new Set());
   const usedSkillsIdentityRef = useOwnerRef(scope, "");
-  const onDraftSkillsChange = useCallback((names: ReadonlySet<string>) => {
+  const onDraftSkillsChange = useCallback((names: ReadonlySet<string>, sessionId?: string) => {
     setDraftSkills(names);
+    setDraftSkillSessionId(sessionId);
   }, [scope]);
   const onUsedSkillsChange = useCallback((identityKey: string, names: ReadonlySet<string>) => {
     if (usedSkillsIdentityRef.current !== identityKey) {
@@ -423,7 +415,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       return;
     }
     let key = current ? current.ref.draftId === "initial" ? current.id : current.ref.draftId! : prior?.key ?? dockScope.session.replace(/^draft:/u, "");
-    if ((current?.ref.draftId === "initial" || key === "initial") && snapshotHasPersistableDraft(draft)) {
+    if ((current?.ref.draftId === "initial" || key === "initial") && (snapshotHasPersistableDraft(draft) || draftPresetRef.current?.worktree)) {
       const previousKey = key;
       key = createDraftId();
       composerDraftBook.deleteDraft(previousKey);
@@ -446,7 +438,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     const owner = current ? current.ref.draftId === "initial" ? current.id : current.ref.draftId ?? current.ref.sessionId
       : dockSelectionRef.current.session.replace(/^draft:/u, "");
     const snapshot = composerRef.current?.getSnapshot() ?? composerDraftBook.get(owner) ?? emptySnapshot();
-    if (owner && !snapshotIsEmpty(snapshot)) {
+    if (owner && (!snapshotIsEmpty(snapshot) || (preset.worktree && (composerDraftBook.hydrated || current?.ref.draftId === "initial")))) {
       pendingPresetRestore.current = undefined;
       onComposerDraftChange(owner, snapshot);
     } else if (owner && !composerDraftBook.hydrated) pendingPresetRestore.current = owner;
@@ -456,17 +448,24 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!current?.ref.draftId || (previewRef.current && current.ref.draftId === "initial" && current.ref.previewThreadId !== "t0")) return;
     if (!composerDraftBook.hydrated && current.ref.draftId !== "initial") return;
     const owner = current.ref.draftId === "initial" ? current.id : current.ref.draftId;
-    const title = composerDraftBook.getRecord(owner)?.titlePreview ?? t("conversation.newChat");
+    // The first prompt still owns the title when clearing the
+    // composer. Avoid rebinding every dock panel to an empty draft in between.
+    const title = composerDraftBook.getRecord(owner)?.titlePreview
+      ?? composerDraftBook.getNewChatsSnapshot().find(row => row.key === owner)?.titlePreview
+      ?? t("conversation.newChat");
+    if (current.title === title) return;
     dock.store.setConversationTitle(title);
     mdi!.store.updateDocument(current.id, { title });
   }, [composerDraftBook, dock.store, mdi?.store, mdi?.document.id, t]);
   const onComposerDraftRestored = useCallback((record: ComposerDraftRecord) => {
+    const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
     if (record.preset) {
-      const preset = { ...record.preset, ...draftPresetRef.current };
+      const sameDraft = current ? !current.ref.sessionId && current.ref.sessionKind !== "chat" && current.ref.workspaceId === record.workspaceId && current.ref.draftId === record.key
+        : dockSelectionRef.current.draft && dockSelectionRef.current.project === record.workspaceId;
+      const preset = { ...(sameDraft ? record.preset : withoutDraftWorktree(record.preset)), ...draftPresetRef.current };
       draftPresetRef.current = preset;
       setDraftPreset(preset);
     }
-    const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
     if (current?.ref.draftId && (current.ref.noContextFiles !== record.noContextFiles ||
         (!current.ref.sessionKind && record.sessionKind) || (!current.ref.chatSystemPrompt && record.chatSystemPrompt))) {
       mdi!.store.updateDocument(current.id, { ref: { ...current.ref, noContextFiles: record.noContextFiles,
@@ -484,79 +483,94 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     }
   }, [composerDraftBook, mdi?.store, mdi?.document.id, onComposerDraftChange, pendingForkFills, setDraftPreset]);
   useEffect(() => {
-    if (selectedHistoryId !== null) setSelectedProvisionalSessionId(undefined);
+    if (selectedHistoryId !== null) setSelectedBoundSessionId(undefined);
   }, [selectedHistoryId]);
-  const historyStoreForTarget = useCallback((targetId: string | null) => {
-    if (mdi) return mdi.store.history(targetId);
+  const surface = useSurfaceDocument();
+  const directoryRef = useRef(directory);
+  useLayoutEffect(() => { directoryRef.current = directory; }, [directory]);
+  const archiveStoreForTarget = useCallback((targetId: string | null) => {
+    if (mdi) return mdi.store.archive(targetId);
     const memory = fileTargets.scope(targetId, "app-shell").memory;
-    const existing = memory.get("sidebarProjectHistory") as ProjectHistoryStore | undefined;
+    const preview = previewMode.preview;
+    const key = preview ? "previewSessionArchive" : "sessionArchive";
+    const existing = memory.get(key) as SessionArchiveCoordinator | undefined;
     if (existing) return existing;
-    const created = new ProjectHistoryStore(targetId);
-    memory.set("sidebarProjectHistory", created);
-    return created;
-  }, [fileTargets, mdi?.store]);
-  const targetStatus = executionTarget.inventory.statuses.find(status => status.id === executionTarget.id);
-  const sidebarTargetConnected = executionTarget.id === null || targetStatus?.state === "connected";
-  const projectHistories = useProjectHistories({
-    client, preview: previewMode.preview, shared: historyStoreForTarget(executionTarget.id),
-    generation: executionTarget.id === null ? undefined : targetStatus?.generation ?? 0,
-  });
-  const {
-    cache: projectHistoryCache,
-    load: loadProjectHistory,
-    refresh: refreshProjectHistory,
-    patchSession: patchProjectHistorySession,
-    deletedSessions,
-    evictSessions: evictProjectHistorySessions,
-    removeSessions: removeHistorySessions,
-    clear: clearProjectHistory,
-  } = projectHistories;
-  const observedHistorySessions = useRef<ReadonlySet<string>>(new Set());
-  observedHistorySessions.current = new Set([
-    ...(state.model.history?.entries ?? []),
-    ...Object.values(projectHistoryCache).flatMap(bucket => bucket.model?.entries ?? []),
-  ].flatMap(entry => entry.sessionId ? [entry.sessionId] : []));
+    const coordinator = new SessionArchiveCoordinator(targetId, () => surface, undefined, () => {
+      // The old single-document shell may have switched modes while the
+      // receipt or undo was pending. Never apply it to the other source.
+      const current = directoryRef.current;
+      return (current instanceof PreviewDirectorySource) === preview ? current : undefined;
+    });
+    memory.set(key, coordinator);
+    return coordinator;
+  }, [fileTargets, mdi?.store, surface, previewMode.preview]);
+  const archiveStore = archiveStoreForTarget(executionTarget.id);
+  const [historyGroup, setHistoryGroup] = useOwnerState<WorkspaceId | undefined>(scope);
+  const contextWorkspaceId = (mdi?.document.ref.workspaceId as WorkspaceId | undefined) ?? state.model.workspaces?.activeWorkspaceId ?? state.bootstrap?.selected.workspaceId;
+  const historyWorkspaceId = historyGroup ?? contextWorkspaceId;
+  const { archivingIds, deletedSessions, archivedIds, archivedPreviewThreads } =
+    useSyncExternalStore(archiveStore.subscribe, () => archiveStore.getSnapshot(previewMode.preview ? undefined : contextWorkspaceId));
+  const historyArchive = useSyncExternalStore(archiveStore.subscribe, () =>
+    archiveStore.getSnapshot(previewMode.preview ? undefined : historyWorkspaceId));
   const expandProject = useCallback((workspaceId: string) => projectList.expand(sidebarProjectKey(workspaceId)), [projectList, sidebarProjectKey]);
   const collapseProject = useCallback((workspaceId: string) => projectList.collapse(sidebarProjectKey(workspaceId)), [projectList, sidebarProjectKey]);
-  /** 预览模式「归档」演示隐藏的会话 id（仅本地，不碰 Host）。 */
-  const [hiddenPreviewThreads, setHiddenPreviewThreads] = useState<ReadonlySet<string>>(() => new Set());
   const [localPreviewDeletes, setLocalPreviewDeletes] = useState<ReadonlySet<string>>(EMPTY_IDS);
   const sharedPreviewDeletes = useSyncExternalStore(mdi?.store.subscribe ?? noSubscription, mdi ? () => mdi.store.deletedPreviewSessions : emptyIds);
   const previewDeletes = mdi ? sharedPreviewDeletes : localPreviewDeletes;
   const previewHiddenThreads = useMemo(() => new Set([
-    ...hiddenPreviewThreads, ...[...previewDeletes].filter(id => !id.startsWith("ph")),
-  ]), [hiddenPreviewThreads, previewDeletes]);
+    ...archivedPreviewThreads, ...[...previewDeletes].filter(id => !id.startsWith("ph")),
+  ]), [archivedPreviewThreads, previewDeletes]);
+  const hiddenRecentIds = useMemo(() => new Set([
+    ...archivingIds, ...deletedSessions, ...(previewMode.preview ? previewHiddenThreads : archivedIds),
+  ]), [archivingIds, archivedIds, deletedSessions, previewHiddenThreads, previewMode.preview]);
+  const excludedHistoryIds = useMemo(() => historyArchive.archivingIds.size
+    ? new Set([...historyArchive.deletedSessions, ...historyArchive.archivingIds]) : historyArchive.deletedSessions, [historyArchive]);
   const previewDeletedHistoryIds = useMemo(() => new Set([
     ...previewDeletes,
-    ...Object.keys(PREVIEW_HISTORY_THREADS).filter(id => previewDeletes.has(PREVIEW_HISTORY_THREADS[id]!)),
-  ]), [previewDeletes]);
+    ...Object.keys(PREVIEW_HISTORY_THREADS).filter(id => {
+      const threadId = PREVIEW_HISTORY_THREADS[id]!;
+      return previewDeletes.has(threadId) || archivingIds.has(threadId);
+    }),
+  ]), [previewDeletes, archivingIds]);
   const previewRenameId = useOwnerRef<string | undefined>(scope, undefined);
   const [continueChat, setContinueChat] = useOwnerState<{ sessionId: string; title: string } | null>(scope, null);
   const [sidebarDelete, setSidebarDelete] = useOwnerState<SidebarDelete | null>(scope, null);
   const [sidebarDeleting, setSidebarDeleting] = useOwnerState(scope, false);
   const sidebarDeleteBusy = useOwnerRef(scope, false);
   const [sidebarDeleteError, setSidebarDeleteError] = useOwnerState<unknown>(scope);
-  const [archiveRevision, setArchiveRevision] = useOwnerState(scope, 0);
-  const [historyGroup, setHistoryGroup] = useOwnerState<WorkspaceId | undefined>(scope);
-  const contextWorkspaceId = (mdi?.document.ref.workspaceId as WorkspaceId | undefined) ?? state.model.workspaces?.activeWorkspaceId ?? state.bootstrap?.selected.workspaceId;
-  const historyWorkspaceId = historyGroup ?? contextWorkspaceId;
+  const [localArchiveRevision, setArchiveRevision] = useOwnerState(scope, 0);
+  const archiveRevision = localArchiveRevision + historyArchive.archiveRevision;
+  const contextWorkspaceRef = useOwnerRef(scope, contextWorkspaceId);
+  contextWorkspaceRef.current = contextWorkspaceId;
   const historyWorkspaceRef = useOwnerRef(scope, historyWorkspaceId);
   historyWorkspaceRef.current = historyWorkspaceId;
   /** 历史页的全量会话模型（含已归档）；进入历史页时懒加载，归档动作后刷新。 */
   const historySessionId = snapshotFrom(state)?.sessionId;
+  const { project: documentProject, entry: indexedEntry, title: directoryTitle } = useDocumentCatalog(
+    realDirectory, executionTarget.id, contextWorkspaceId,
+    (selectedBoundSessionId ?? mdi?.document.ref.sessionId ?? historySessionId) as SessionId | undefined, selectedHistoryId,
+  );
   const historyAuthority = state.clientState?.connection.authorityEpoch;
   const historyOwner = useMemo(() => ({ scope }), [scope, client, historySessionId, historyAuthority, resolvedLanguage, previewMode.preview]);
   const [historyCatalog, setHistoryCatalog] = useOwnerState<{ workspaceId: WorkspaceId | undefined; model: SessionHistoryReadModel }>(historyOwner);
   const historyRead = useMemo(() => secondaryRead(client, "history.list", {
     workspaceId: historyWorkspaceId, sessionId: historySessionId, locale: resolvedLanguage,
-  }, { limit: PROJECT_THREADS_QUERY_MAX, ...(historyWorkspaceId === undefined ? {} : { workspaceId: historyWorkspaceId }) }),
+  }, { limit: HISTORY_QUERY_LIMIT, ...(historyWorkspaceId === undefined ? {} : { workspaceId: historyWorkspaceId }) }),
   [client, historyWorkspaceId, historySessionId, resolvedLanguage, historyAuthority]);
-  const historyAll = previewMode.preview ? undefined : historyCatalog?.workspaceId === historyWorkspaceId && historyCatalog
+  const catalogModel = previewMode.preview ? undefined : historyCatalog?.workspaceId === historyWorkspaceId && historyCatalog
     ? historyCatalog.model : historyRead.peek();
+  const historyAll = useMemo(() => {
+    if (!catalogModel || !historyArchive.archivedIds.size) return catalogModel;
+    return { ...catalogModel, entries: catalogModel.entries.map(entry =>
+      isArchiving(historyArchive.archivedIds, entry) ? { ...entry, status: "archived" as const } : entry) };
+  }, [catalogModel, historyArchive.archivedIds]);
   const initialPreview = defaultPreviewSelection();
   const [previewProjectId, setPreviewProjectId] = useOwnerState(scope, mdi?.document.ref.previewProjectId ?? initialPreview.projectId);
   const [previewThreadId, setPreviewThreadId] = useOwnerState(scope, mdi?.document.ref.previewThreadId ?? initialPreview.threadId);
   const [previewDeckWait, setPreviewDeckWait] = useOwnerState<ThreadWaitKind | undefined>(scope, "plan");
+  useLayoutEffect(() => {
+    if (previewThreadId === "t3" && mdi?.active !== false) previewDirectory?.setDeckWait(previewDeckWait);
+  }, [previewDirectory, previewDeckWait, previewThreadId, mdi?.active]);
   const { settings: appSettings, update: updateAppSettings } = useAppSettings();
   const theme = appSettings.theme;
   useLayoutEffect(() => { if (!mdi || mdi.active) applyTypography(appSettings); }, [mdi?.active, appSettings.uiFontFamily, appSettings.uiFontSize, appSettings.terminalFontFamily, appSettings.terminalFontSize, appSettings.outputFontFamily, appSettings.outputFontSize]);
@@ -586,16 +600,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const [sessionActionError, setSessionActionError] = useOwnerState<string | undefined>(scope, undefined);
   /** 后台 session.create 进行中：欢迎区先出现，composer 可输入；发送时再等这条 Promise。 */
   const [creatingSession, setCreatingSession] = useOwnerState(scope, false);
-  const [ownProvisionalStore] = useState(() => new ProvisionalThreadStore());
-  const provisionalStore = mdi?.store.provisional(executionTarget.id) ?? ownProvisionalStore;
-  const provisionalThreadsBySession = useSyncExternalStore(provisionalStore.subscribe, provisionalStore.getSnapshot);
-  const setProvisionalThreadsBySession = provisionalStore.setCache;
-  const onComposerSubmitted = useCallback((sessionId: string, title?: string) => {
+  const [draftWorktree, setDraftWorktree] = useOwnerState<DraftWorktreeChoice>(scope);
+  const worktreeController = useOwnerRef<AbortController | undefined>(scope, undefined);
+  useLayoutEffect(() => () => worktreeController.current?.abort(), [scope]);
+  const promoteDraft = useCallback((sessionId: string) => {
     const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
     const ownsSession = current ? current.ref.sessionId === sessionId : dockSelectionRef.current.session === sessionId;
     const stored = composerDraftBook.getRecord(sessionId);
     const owner = current?.ref.draftId === "initial" ? current.id : current?.ref.draftId ?? (stored?.kind === "new-chat" ? stored.key : undefined);
-    const newChat = owner !== undefined;
     if (ownsSession && owner) {
       const nextDraft = composerRef.current?.getSnapshot() ?? emptySnapshot();
       composerDraftBook.set(owner, nextDraft, {
@@ -611,29 +623,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       setDraftPreset(undefined);
       if (current?.ref.draftId) mdi!.store.updateDocument(current.id, { ref: { ...current.ref, draftId: undefined, noContextFiles: undefined } });
     }
-    const workspaceId = current?.ref.workspaceId ?? dockSelectionRef.current.project;
-    if (newChat && ownsSession && title && workspaceId) {
-      provisionalStore.setCache(previous => ({ ...previous, [sessionId]: {
-        ...previous[sessionId], workspaceId: workspaceId as WorkspaceId, sessionId: sessionId as SessionId,
-        title: previous[sessionId]?.submitted ? previous[sessionId]!.title : title,
-        titleState: previous[sessionId]?.titleState ?? "missing", running: true, submitted: true,
-      } }));
-    }
-  }, [composerDraftBook, mdi?.store, mdi?.document.id, provisionalStore, setDraftPreset]);
-  const promoteObservedDrafts = useCallback(() => {
-    for (const draft of composerDraftBook.getNewChatsSnapshot()) {
-      if (draft.boundSessionId && observedHistorySessions.current.has(draft.boundSessionId)) onComposerSubmitted(draft.boundSessionId);
-    }
-  }, [composerDraftBook, onComposerSubmitted]);
+  }, [composerDraftBook, mdi?.store, mdi?.document.id, setDraftPreset]);
+  const onComposerSubmitted = useCallback((entry: OutboxEntry, title?: string) => {
+    if (!entry.sessionId) return;
+    // The local acknowledgement may precede the Host event. The directory
+    // deduplicates by submission revision before the protected copy disappears.
+    realDirectory?.getTarget(executionTarget.id)?.observeOutbox(entry, title);
+    promoteDraft(entry.sessionId);
+  }, [realDirectory, executionTarget.id, promoteDraft]);
   useEffect(() => {
+    if (previewMode.preview) return;
     let cancelled = false;
-    const rescued = previewMode.preview ? Promise.resolve() : mergeRescueIntoPersistence();
-    void rescued.then(() => composerDraftBook.hydrateMetadata(zhRef.current)).then(() => {
-      if (!cancelled) promoteObservedDrafts();
-    }).catch(() => { void composerDraftBook.hydrateMetadata(zhRef.current); });
-    return () => { cancelled = true; };
-  }, [composerDraftBook, previewMode.preview, promoteObservedDrafts]);
-  useEffect(() => { promoteObservedDrafts(); }, [projectHistoryCache, state.model.history, promoteObservedDrafts]);
+    const promote = () => {
+      if (cancelled) return;
+      for (const draft of composerDraftBook.getNewChatsSnapshot()) {
+        if (!draft.boundSessionId || draft.workspaceId !== contextWorkspaceId) continue;
+        const id = draft.boundSessionId as SessionId;
+        if (documentProject?.getEntry(id) || state.model.history?.entries.some(entry => entry.sessionId === id)) promoteDraft(id);
+      }
+    };
+    const off = documentProject?.subscribeCatalog(promote);
+    // The draft book merges its rescue slot once, inside hydrateMetadata().
+    void composerDraftBook.hydrateMetadata(zhRef.current).then(promote);
+    return () => { cancelled = true; off?.(); };
+  }, [composerDraftBook, contextWorkspaceId, documentProject, previewMode.preview, promoteDraft, state.model.history]);
   /** In-flight unarchive commands; a second click on the same row is a no-op. */
   const unarchiveBusyThreadIdsRef = useOwnerRef<ReadonlySet<string>>(scope, new Set());
   /** 左上菜单「新建项目」：递增后 WorkbenchCanvas 打开已有创建项目对话框。 */
@@ -692,10 +705,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   /** 归档确认仅在偏好开启且不处于共享免提示期时显示。 */
   const [archivePending, setArchivePending] = useOwnerState<ArchivePending | null>(scope, null);
   const [archiveSuppressChecked, setArchiveSuppressChecked] = useOwnerState(scope, true);
-  const archiveSuppressionStarted = useOwnerRef(scope, false);
-  const [archiveBusy, setArchiveBusy] = useOwnerState(scope, false);
-  const archiveBusyRef = useOwnerRef(scope, false);
-  const [archiveError, setArchiveError] = useOwnerState<string | undefined>(scope, undefined);
+
   const [trail, setTrail] = useOwnerState<Route[]>(scope, [state.route]);
   const lastPageRoute = useOwnerRef<SecondaryRoute>(scope, "home");
   const workspaceActionQueue = useMemo(() => createSerialTaskQueue(), [scope]);
@@ -715,8 +725,9 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const workbenchHidden = showPage && (!mdi || mdi.view?.placement === "main");
   const focusPendingComposer = useCallback(() => {
     if (!composerFocusPending.current || workbenchHidden || (mdi && (!mdi.active || !mdi.visible))) return;
-    composerRef.current?.focus();
-    if (document.activeElement === document.getElementById("composerInput")) composerFocusPending.current = false;
+    if (!composerRef.current) return;
+    composerRef.current.focus({ preventScroll: true });
+    composerFocusPending.current = false;
   }, [scope, workbenchHidden, mdi?.active, mdi?.visible, state.route]);
   useLayoutEffect(() => { if (mdi) mdi.store.updateDocument(mdi.document.id, { page: showPage, pagePhase: shellPhase }); }, [mdi?.store, mdi?.document.id, showPage, shellPhase]);
   const pageRoute = isSecondary(state.route) ? state.route : lastPageRoute.current;
@@ -853,18 +864,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (selectedHistoryId && deletedSessions.has(selectedHistoryId)) return undefined;
     const fromModel = state.model.history?.entries.find((entry) => entry.historyId === selectedHistoryId);
     const fromAll = historyAll?.entries.find((entry) => entry.historyId === selectedHistoryId);
-    const fromProject = Object.values(projectHistoryCache)
-      .flatMap((historyState) => historyState.model?.entries ?? [])
-      .find((entry) => entry.historyId === selectedHistoryId);
-    const base = fromProject ?? fromModel ?? fromAll;
-    return base?.sessionId === undefined
-      ? base
-      : bestSessionHistoryEntry([fromProject, fromModel, fromAll], base.sessionId);
+    const base = fromModel ?? fromAll;
+    const full = base?.sessionId ? bestSessionHistoryEntry([fromModel, fromAll], base.sessionId) : base;
+    if (indexedEntry && indexedEntry.historyId === selectedHistoryId && !isPlaceholderSessionTitle(indexedEntry.title)) return indexedEntry;
+    return full ?? (indexedEntry?.historyId === selectedHistoryId ? indexedEntry : undefined);
   })();
   const viewedSessionId = selected?.sessionId ?? snapshot?.sessionId;
   const deletionView = useOwnerRef(scope, { historyId: selectedHistoryId, sessionId: dockSelection.draft ? undefined : dockSelection.session });
-  deletionView.current = { historyId: selectedHistoryId, sessionId: selectedProvisionalSessionId ?? (dockSelection.draft ? undefined : dockSelection.session) };
-  const btwTargetId = selectedProvisionalSessionId ?? viewedSessionId;
+  deletionView.current = { historyId: selectedHistoryId, sessionId: selectedBoundSessionId ?? (dockSelection.draft ? undefined : dockSelection.session) };
+  const btwTargetId = selectedBoundSessionId ?? viewedSessionId;
   const btwTargetRef = useOwnerRef(scope, { sessionId: btwTargetId, threadId: selected?.threadId });
   btwTargetRef.current = { sessionId: btwTargetId, threadId: selected?.threadId };
   const prepareBtwTarget = useCallback(async () => {
@@ -948,7 +956,11 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     await sessionWait(() => waitReceipt(client, handle.requestId));
   }, [client]);
   const runtimeSettings = runtimeSettingsPropsOf(snapshot, runtimeSettingsCanSet, setRuntimeSetting);
-  const snapshotStarted = isSnapshotStarted(snapshot, provisionalThreadsBySession, state.model.history);
+  const snapshotStarted = isSnapshotStarted(snapshot, state.model.history)
+    || (!!snapshot?.sessionId && indexedEntry?.sessionId === snapshot.sessionId);
+  useEffect(() => {
+    if (draftWorktree && "state" in draftWorktree && draftWorktree.state.phase === "ready" && (snapshot?.isStreaming || snapshotStarted)) setDraftWorktree(undefined);
+  }, [draftWorktree, snapshot?.isStreaming, snapshotStarted, setDraftWorktree]);
   useLayoutEffect(() => {
     if (state.loading && !previewMode.preview) return;
     if (previewMode.preview) {
@@ -963,7 +975,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         : (scope.draft && mdi?.document.ref.draftId && snapshotStarted ? snapshot?.sessionId : undefined);
       const session = candidateSession && !deletedSessions.has(candidateSession) ? candidateSession : undefined;
       const project = mdi?.document.ref.workspaceId ?? state.model.workspaces?.activeWorkspaceId ?? state.bootstrap?.selected.workspaceId ?? scope.project;
-      const canPromote = initialDockSelection.current ? (!scope.draft || snapshotStarted) : snapshotStarted;
+      // A root client may still publish another resident while a new draft is opening.
+      // Only an explicit create/submit receipt can bind a named draft.
+      const namedDraft = mdi?.document.ref.draftId && mdi.document.ref.draftId !== "initial" && isUnboundDraftRef(mdi.document.ref);
+      const canPromote = !namedDraft && (initialDockSelection.current ? (!scope.draft || snapshotStarted) : snapshotStarted);
       if (session && canPromote && (scope.session !== session || scope.project !== project)) {
         const formal: DockScope = { target: executionTarget.id ?? scope.target, project, session };
         if (scope.draft) {
@@ -1037,6 +1052,9 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!hubRuntimeConnected) return false;
     return true;
   })();
+  // Keep the last successful page intact so Undo can reveal it immediately.
+  const recentHistory = useMemo(() => state.model.history && withoutDeletedSessions(state.model.history, hiddenRecentIds),
+    [state.model.history, hiddenRecentIds]);
   const wantHistoryAll = state.route === "history" && !previewMode.preview;
   useEffect(() => {
     if (!wantHistoryAll) return;
@@ -1051,28 +1069,32 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return () => {
       cancelled = true;
     };
-  }, [wantHistoryAll, historyRead, historyWorkspaceId]);
-  const previewThread = findPreviewThread(previewThreadId, zh);
+  }, [wantHistoryAll, historyRead, historyWorkspaceId, historyArchive.archiveRevision]);
+  const previewThread = findPreviewThread(previewThreadId, zh, previewProjectId);
   /** 顶栏「归档」目标：当前选中的历史会话，或驻留 Runtime 上的会话。
       进行中的会话也可以归档：Host 会先停止再移走文件。 */
   const residentSessionId = snapshot?.sessionId;
-  const archiveTargetBase = selected
+  const standaloneDraft = !mdi && !previewMode.preview && dockSelection.draft === true && freshView > 0
+    && selectedHistoryId === null && selectedBoundSessionId === undefined;
+  const archiveTargetBase = standaloneDraft ? undefined : selected
+    ?? (indexedEntry?.sessionId === residentSessionId ? indexedEntry : undefined)
     ?? state.model.history?.entries.find((entry) => entry.sessionId !== undefined && entry.sessionId === residentSessionId);
   const archiveTargetReason = archiveTargetBase === undefined
     ? t("shell.archiveUnavailable")
     : archiveTargetBase.status === "archived"
       ? t("shell.archiveAlreadyArchived")
       : undefined;
-  const archiveTarget = archiveTargetReason === undefined ? archiveTargetBase : undefined;
+  const archiveTarget = archiveTargetReason === undefined && archiveTargetBase && !isArchiving(archivingIds, archiveTargetBase)
+    ? archiveTargetBase : undefined;
   // Same owner truth the workbench composer uses (`composer/dispatch.ts`): while
   // a new conversation's `session.create` is in flight the live snapshot still
   // describes the session just left, so its title, stored drafts, and sidebar
   // row must not be presented as this surface's own.
-  const localDraft = !previewMode.preview && mdi && selectedProvisionalSessionId === undefined && selected?.sessionId === undefined
+  const localDraft = !previewMode.preview && mdi && selectedBoundSessionId === undefined && selected?.sessionId === undefined
     && isUnboundDraftRef(mdi.document.ref) ? mdi.document : undefined;
   const activeComposerOwner = previewMode.preview ? previewThreadId : composerOwnerSessionId({
-    selectedSessionId: selectedProvisionalSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId,
-    sessionCreating: creatingSession || localDraft !== undefined,
+    selectedSessionId: selectedBoundSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId,
+    sessionCreating: creatingSession || standaloneDraft || localDraft !== undefined,
     liveSessionId: snapshot?.sessionId,
   }) ?? localDraft?.id;
   const activeDraftId = !previewMode.preview || mdi?.document.ref.draftId !== "initial" || previewThreadId === "t0" ? mdi?.document.ref.draftId : undefined;
@@ -1095,20 +1117,46 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (composerInsertion && composerInsertion.owner !== activeComposerOwner) setComposerInsertion(undefined);
   }, [scope, composerInsertion, activeComposerOwner]);
   const activeComposerOwnsSnapshot = snapshot?.sessionId !== undefined && activeComposerOwner === snapshot.sessionId;
-  const viewedTitleSessionId = selectedProvisionalSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId ?? (activeComposerOwnsSnapshot ? snapshot?.sessionId : undefined);
+  const viewedTitleSessionId = selectedBoundSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId ?? (activeComposerOwnsSnapshot ? snapshot?.sessionId : undefined);
+  const directoryWorkspaceId = (previewMode.preview ? previewProjectId : mdi?.document.ref.workspaceId
+    ?? selectedProject?.id ?? contextWorkspaceId) as WorkspaceId | undefined;
+  const directorySessionId = (previewMode.preview ? previewThreadId === "t0" ? undefined : previewSessionId(previewThreadId)
+    : mdi?.document.ref.sessionId ?? viewedTitleSessionId) as SessionId | undefined;
+  const directoryTarget = previewMode.preview
+    ? (previewThread?.project ?? findPreviewProject(previewProjectId, zh))?.remote?.targetId ?? null : executionTarget.id;
+  const directoryDraftId = activeDraftId || activeDraftRecord?.kind === "new-chat" ? composerDraftOwner : undefined;
+  useLayoutEffect(() => {
+    if (!realDirectory || mdi?.active === false) return;
+    const focus = () => realDirectory.setWindowFocused(true);
+    const blur = () => realDirectory.setWindowFocused(false);
+    realDirectory.setWindowFocused(document.hasFocus());
+    window.addEventListener("focus", focus);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("blur", blur);
+    };
+  }, [realDirectory, mdi?.active, document, window]);
+  useLayoutEffect(() => {
+    if (!directory || mdi?.active === false) return;
+    const ref = directoryWorkspaceId && state.route === "workbench" ? {
+      targetId: directoryTarget, workspaceId: directoryWorkspaceId,
+      ...(directorySessionId && { sessionId: directorySessionId }),
+      ...(directoryDraftId && { draftId: directoryDraftId }),
+    } : undefined;
+    directory.setFocused(ref);
+  }, [directory, mdi?.active, mdi?.document.id, state.route, directoryTarget, directoryWorkspaceId, directorySessionId, directoryDraftId]);
+  useLayoutEffect(() => {
+    if (mdi?.active === false || !directoryWorkspaceId || !directorySessionId || directorySessionId !== snapshot?.sessionId) return;
+    const title = !isPlaceholderSessionTitle(snapshot.sessionTitle) ? snapshot.sessionTitle : undefined;
+    realDirectory?.getProject(directoryTarget, directoryWorkspaceId)?.setLiveTitle(directorySessionId, title);
+  }, [realDirectory, mdi?.active, directoryTarget, directoryWorkspaceId, directorySessionId, snapshot?.sessionId, snapshot?.sessionTitle]);
   const snapshotTitleIsCurrent = snapshot?.sessionId !== undefined
     && snapshot.sessionTitle !== undefined
     && (snapshot.sessionTitleSource === "user" || !isPlaceholderSessionTitle(snapshot.sessionTitle))
     && (activeComposerOwnsSnapshot || snapshot.sessionId === viewedTitleSessionId);
-  const provisionalCurrentTitle = viewedTitleSessionId !== undefined
-    ? provisionalThreadsBySession[String(viewedTitleSessionId)]?.title
-    : undefined;
-  const selectedOrProvisionalTitle = isPlaceholderSessionTitle(selected?.title)
-    ? provisionalCurrentTitle ?? selected?.title
-    : selected?.title;
-  const currentThreadTitle = snapshotTitleIsCurrent
-    ? snapshot?.sessionTitle
-    : selectedOrProvisionalTitle ?? provisionalCurrentTitle;
+  const currentThreadTitle = snapshotTitleIsCurrent ? snapshot?.sessionTitle
+    : !isPlaceholderSessionTitle(selected?.title) ? selected?.title : directoryTitle ?? selected?.title;
   const untitledThreadTitle = selectedHistoryId === null
     ? t("conversation.newChat")
     : t("conversation.untitledSession");
@@ -1116,112 +1164,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     : activeDraftId !== undefined ? activeDraftRecord?.titlePreview ?? t("conversation.newChat") : previewMode.preview
     ? (previewThread?.thread.title ?? (zh ? "跟踪上游 pi-web 更新到 omp-web" : "Track upstream pi-web updates to omp-web"))
     : currentThreadTitle ?? (state.route === "history" ? t("menu.history") : state.route === "home" ? t("menu.home") : state.route === "agent-hub" ? "Agent Hub" : state.route === "capabilities" ? t("menu.capabilities") : state.route === "model-config" ? t("menu.modelConfig") : untitledThreadTitle);
-  const selectedTitleIsPlaceholder = isPlaceholderSessionTitle(selected?.title);
-  /** Final hides deferred while the Runtime snapshot still describes the session. */
-  const pendingFinalHidesRef = useOwnerRef<Set<string>>(scope, new Set());
-  const onProvisionalSessionChange = useCallback((change: {
-    readonly sessionId?: SessionId;
-    readonly workspaceId?: WorkspaceId;
-    readonly visible: boolean;
-    readonly title?: string;
-    readonly running: boolean;
-    readonly submitted: boolean;
-    readonly final?: boolean;
-  }) => {
-    if (change.sessionId === undefined) return;
-    const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
-    if (current?.ref.draftId && !change.submitted && (!previewMode.preview || current.ref.draftId !== "initial" || current.ref.previewThreadId === "t0")) {
-      return;
-    }
-    if (change.submitted && current?.ref.draftId) onComposerSubmitted(String(change.sessionId), change.title);
-    // The surface owner moved away, but the snapshot still describes this
-    // session (the selection/resume switch is in flight). Applying the hide
-    // now would remove the live session's row and the transition already
-    // happened, so defer it until the snapshot actually moves on.
-    if (change.final === true) {
-      const key = String(change.sessionId);
-      // A never-sent draft with text stays in the sidebar instead of being
-      // hidden: clicking the row back restores the per-session composer draft
-      // (the session itself resolves through the single-session query), and
-      // the row menu lets the user delete it. Only empty drafts are dropped,
-      // so abandoned fresh chats without any text still do not accumulate.
-      const draftText = composerDraftBook.get(key)?.text ?? "";
-      if (draftText.trim() !== "") {
-        pendingFinalHidesRef.current.delete(key);
-        // Keep the row exactly as stored: it stays selectable (the composer
-        // draft comes back on click) and deletable from the row menu.
-        return;
-      }
-      if (key === String(snapshot?.sessionId ?? "")) {
-        pendingFinalHidesRef.current.add(key);
-        return;
-      }
-      pendingFinalHidesRef.current.delete(key);
-    }
-    // The Runtime's resident binding is the authority for which project a
-    // live session belongs to; the surface report only says which project is
-    // selected. Passing both through keeps a row from sticking under the
-    // wrong project when it is first reported mid-switch.
-    const authoritativeWorkspaceId = residentForSession(residentModel, String(change.sessionId))?.workspaceId;
-    setProvisionalThreadsBySession((current) =>
-      reconcileProvisionalProjectThread(current, {
-        ...change,
-        ...(authoritativeWorkspaceId !== undefined ? { authoritativeWorkspaceId } : {}),
-        ...(mdi ? { documentId: mdi.document.id, ...(mdi.document.ref.draftId ? { draftId: mdi.document.ref.draftId } : {}) } : {}),
-      }, {
-        preview: previewMode.preview,
-        sessionCreating: creatingSession,
-        selectedHistoryId,
-        selectedTitleIsPlaceholder,
-        untitledTitle: t("conversation.untitledSession"),
-        excludedSessionIds: provisionalStore.excludedSessionIds,
-      }),
-    );
-  }, [composerDraftBook, creatingSession, mdi?.store, mdi?.document.id, mdi?.document.ref.draftId, onComposerSubmitted, previewMode.preview, provisionalStore, residentModel, selectedHistoryId, selectedTitleIsPlaceholder, setProvisionalThreadsBySession, snapshot?.sessionId, t]);
-  useEffect(() => {
-    if (pendingFinalHidesRef.current.size === 0) return;
-    for (const id of [...pendingFinalHidesRef.current]) {
-      if (id === String(snapshot?.sessionId ?? "")) continue;
-      pendingFinalHidesRef.current.delete(id);
-      onProvisionalSessionChange({ sessionId: id as SessionId, visible: false, running: false, submitted: false, final: true });
-    }
-  }, [scope, onProvisionalSessionChange, snapshot?.sessionId]);
-  useEffect(() => {
-    const untitledTitle = t("conversation.untitledSession");
-    setProvisionalThreadsBySession((current) => {
-      let next: Record<string, ProvisionalProjectThread> | undefined;
-      for (const [key, thread] of Object.entries(current)) {
-        const bucket = projectHistoryCache[String(thread.workspaceId)];
-        const persisted = bucket?.model?.entries.find(
-          (entry) => entry.sessionId === thread.sessionId,
-        );
-        if (persisted !== undefined && !isPlaceholderSessionTitle(persisted.title)) {
-          next ??= { ...current };
-          delete next[key];
-          continue;
-        }
-        if (persisted === undefined && thread.persistedSeen === true && bucket?.status === "ready" && bucket.model !== undefined) {
-          next ??= { ...current };
-          delete next[key];
-          continue;
-        }
-        const nextSeen = persisted !== undefined ? true : thread.persistedSeen;
-        const nextTitle = thread.titleState === "missing" && isPlaceholderSessionTitle(thread.title)
-          ? untitledTitle
-          : thread.title;
-        if (nextSeen !== thread.persistedSeen || nextTitle !== thread.title) {
-          next ??= { ...current };
-          next[key] = {
-            ...thread,
-            title: nextTitle,
-            ...(nextSeen ? { persistedSeen: true } : {}),
-          };
-        }
-      }
-      return next ?? current;
-    });
-  }, [projectHistoryCache, t]);
-
   useEffect(() => {
     const active = state.model.workspaces?.workspaces.find(workspace => workspace.active);
     const project = previewMode.preview ? findPreviewProject(previewProjectId, zh) : undefined;
@@ -1235,16 +1177,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!previewMode.preview && active && (!mdi || mdi.active)) projectList.expandInitially(sidebarProjectKey(active.workspaceId));
   }, [scope, mdi?.active, projectList, sidebarProjectKey, previewMode.preview, previewProjectId, state.model.workspaces, zh, setSelectedProject]);
 
-  useEffect(() => {
-    if (previewMode.preview || !sidebarTargetConnected || (mdi && !mdi.active)) return;
-    if (chatAvailable && expandedProjects.has(CHAT_WORKSPACE_ID)) {
-      void sessionAction(() => loadProjectHistory(CHAT_WORKSPACE_ID, projectThreadLimits[CHAT_WORKSPACE_ID]));
-    }
-    for (const workspace of state.model.workspaces?.workspaces ?? []) {
-      const key = sidebarProjectKey(workspace.workspaceId);
-      if (expandedProjects.has(key)) void sessionAction(() => loadProjectHistory(workspace.workspaceId, projectThreadLimits[key]));
-    }
-  }, [chatAvailable, expandedProjects, loadProjectHistory, mdi?.active, previewMode.preview, projectThreadLimits, sessionAction, sidebarProjectKey, sidebarTargetConnected, state.model.workspaces]);
   const embed = isEmbedMode();
   const prevEmbedThemeRef = useRef(appSettings.theme);
   useEffect(() => {
@@ -1273,10 +1205,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     ? mdi.store.mountedDocuments().find((doc) => doc.ref.targetId === executionTarget.id)?.id
     : undefined;
   useActivityCoordinator({
-    isFocusedWindow: !mdi || mdi.active,
     isTargetOwner: !mdi || targetOwnerDocId === mdi.document.id,
     ownerId: mdi?.document.id ?? "root",
-    route: state.route,
     preview: previewMode.preview,
     zh,
     targetId: executionTarget.id,
@@ -1285,9 +1215,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     residentModel,
     residentRows,
     workspaces: state.model.workspaces,
-    selectedWorkspaceId: selectedProject?.id ? String(selectedProject.id) : undefined,
-    focusedSessionId: (selected?.sessionId ?? snapshot?.sessionId) ? String(selected?.sessionId ?? snapshot?.sessionId) : undefined,
-    projectHistories: projectHistories.cache,
+    selectedWorkspaceId: directoryWorkspaceId,
+    directory: realDirectory,
     notifyLongTasks: appSettings.notifyLongTasks,
     notifyLongTaskMinutes: appSettings.notifyLongTaskMinutes,
   });
@@ -1323,7 +1252,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!navigationGate.isCurrent(generation)) return;
     const active = residents.residents.find(row => row.sessionId === residents.activeSessionId && row.workspaceId === project);
     onNewThread();
-    setSelectedProvisionalSessionId(undefined);
+    setSelectedBoundSessionId(undefined);
     if (active) commitDockSelection({ target: executionTarget.id ?? "local", project, session: active.sessionId });
     else beginDockDraft(project);
   };
@@ -1345,14 +1274,12 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       setSelectedProject(project);
       setExplorerOpen(true);
       expandProject(project.id);
-      void sessionAction(() => loadProjectHistory(project.id as WorkspaceId));
       return true;
     }
     const generation = navigationGate.next();
     setSelectedProject(project);
     setExplorerOpen(true);
     expandProject(project.id);
-    void sessionAction(() => loadProjectHistory(project.id as WorkspaceId));
     return workspaceActionQueue.enqueue(async () => {
       const handle = await sessionWait(() => client.command("workspace.open", { workspaceId: project.id as WorkspaceId }));
       const workspaces = await sessionWait(() => waitReceipt<WorkspaceListReadModel>(client, handle.requestId));
@@ -1421,7 +1348,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         setSelectedProject({ id: active.workspaceId, name: active.name });
         setExplorerOpen(true);
         expandProject(active.workspaceId);
-        void sessionAction(() => loadProjectHistory(active.workspaceId));
         go("workbench");
       }
     } catch (error) {
@@ -1552,81 +1478,67 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setPaletteOpen(true);
   }, [scope, paletteOpen]);
 
-  /** 「展开更多」：该项目已展开条数 +10；已加载条目不够且总数未到时，
-   * 用更大的 limit 重查 history.list（model 是部分合并，只覆盖 history）。 */
-  const loadMoreThreads = (projectId: string) => {
-    const next = showMoreProjectThreads(sidebarProjectKey(projectId));
-    if (previewMode.preview) return;
-    const cached = projectHistoryCache[projectId];
-    if (cached?.model !== undefined && (next <= cached.requestedLimit || cached.model.entries.length >= cached.model.total)) return;
-    void sessionAction(() => loadProjectHistory(projectId as WorkspaceId, next).then((refreshed) => {
-      // Keep the legacy global model useful to Home/History consumers, but
-      // only mirror the currently active workspace; other cache keys stay
-      // independent and are rendered directly from projectHistories.
-      const active = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
-      if (refreshed !== undefined && active?.workspaceId === projectId) onHistoryChange(refreshed);
-    }));
-  };
+  const executeArchive = (pending: ArchivePending) => {
+    setArchivePending(null);
+    if ((pending.kind === "preview") !== previewMode.preview) return;
+    const owner = pending.target ? pending.target.targetId : executionTarget.id;
+    if (pending.target && realDirectory && !realDirectory.owns(pending.target)) return;
+    if (!archiveStoreForTarget(owner).start(pending, {
+      readyClient: fileTargets.readyClient,
+      activeWorkspaceId: owner === executionTarget.id ? state.model.workspaces?.activeWorkspaceId ?? contextWorkspaceId : undefined,
+      marks: previewMode.marks,
+    })) return;
 
-  const showMoreProjectThreads = (key: string) => {
-    const next = Math.min(PROJECT_THREADS_QUERY_MAX, (projectList.snapshot().limits[key] ?? PROJECT_THREADS_INITIAL) + PROJECT_THREADS_PAGE);
-    projectList.setLimit(key, next);
-    return next;
-  };
-
-  /** 预览模式「归档」演示：本地隐藏该行；若隐藏的是当前选中会话则回到新对话。 */
-  const archivePreviewThread = (threadId: string) => {
-    setHiddenPreviewThreads((current) => {
-      const next = new Set(current);
-      next.add(threadId);
-      return next;
-    });
-    if (previewThreadId === threadId) {
-      setPreviewThreadId("t0");
+    const ids = new Set(archiveIds(pending));
+    if (mdi) {
+      if (pending.kind === "bound" && pending.target?.draftId) ids.add(pending.target.draftId);
+      mdi.store.removeSessionViews(pending.kind === "preview" ? executionTarget.id : owner, pending.kind === "preview" ? pending.target?.workspaceId ?? previewProjectId : pending.workspaceId,
+        ids, t("menu.newThread"), state.route === "history" ? mdi.document.id : undefined);
+    } else if (pending.kind === "preview") {
+      if (pending.threadId === previewThreadId && (!pending.target || pending.target.workspaceId === previewProjectId)) setPreviewThreadId("t0");
+    } else {
+      const view = deletionView.current;
+      if ((!pending.workspaceId || pending.workspaceId === contextWorkspaceId)
+        && (ids.has(view.historyId ?? "") || ids.has(view.sessionId ?? ""))) {
+        onNewThread();
+        setSelectedBoundSessionId(undefined);
+        beginDockDraft(pending.workspaceId ?? null);
+      }
     }
-  };
-
-  /** 归档进行中时再次点击归档入口：给出提示而不是静默吞掉。 */
-  const notifyArchiveBusy = () => {
-    setShellNotice({ text: zh ? "正在归档中，请稍候" : "Archiving in progress, please wait", icon: "archive" });
   };
 
   const requestArchive = (target: ArchivePending) => {
-    if (archiveBusyRef.current) {
-      notifyArchiveBusy();
-      return;
-    }
-    setArchiveError(undefined);
+    const owner = target.target ? target.target.targetId : executionTarget.id;
+    const snapshot = archiveStoreForTarget(owner).getSnapshot(target.kind === "preview" ? undefined : target.workspaceId);
+    if (archiveIds(target).some(id => snapshot.archivingIds.has(id))) return;
     setSessionActionError(undefined);
     const enabled = target.kind === "preview" ? getPreviewArchiveConfirmation() : getAppSettings().confirmBeforeArchive;
-    if (shouldConfirmArchive(enabled, target.kind)) {
-      archiveSuppressionStarted.current = false;
+    if (shouldConfirmArchive(enabled, target.kind === "preview" ? "preview" : "real")) {
       setArchiveSuppressChecked(true);
       setArchivePending(target);
-    } else {
-      setArchivePending(null);
-      void executeArchive(target, false);
-    }
+    } else executeArchive(target);
   };
 
   const requestArchivePreview = (threadId: string) => {
-    const hit = findPreviewThread(threadId, zh);
+    const hit = findPreviewThread(threadId, zh, previewProjectId) ?? findPreviewThread(threadId, zh);
+    const project = hit?.project;
+    const target = project && previewDirectory?.getProject(project.remote?.targetId ?? null, project.id as WorkspaceId)
+      ?.getSnapshot().bodyRows.find(row => row.kind === "thread" && row.threadId === threadId);
     requestArchive({
       kind: "preview",
       threadId,
+      ...(target && { target }),
       title: hit?.thread.title ?? (zh ? "该会话" : "This session"),
       streaming: hit?.thread.status === "running",
     });
   };
 
-  const requestArchiveThread = (entry: SessionHistoryEntry, workspaceId?: WorkspaceId) => {
-    const cachedWorkspaceId = Object.entries(projectHistoryCache).find(([, value]) =>
-      value.model?.entries.some((candidate) => candidate.historyId === entry.historyId),
-    )?.[0] as WorkspaceId | undefined;
+  const requestArchiveThread = (entry: SessionMutationEntry, workspaceId?: WorkspaceId) => {
+    const cachedWorkspaceId = entry.sessionId ? realDirectory?.getTarget(executionTarget.id)?.findWorkspace(entry.sessionId, contextWorkspaceId) : undefined;
     const inferredWorkspaceId = (entry.sessionKind === "chat" ? CHAT_WORKSPACE_ID : undefined) ?? workspaceId
       ?? residentForSession(residentModel, entry.sessionId)?.workspaceId
       ?? cachedWorkspaceId
-      ?? (selectedProject?.id as WorkspaceId | undefined);
+      ?? (selectedProject?.id as WorkspaceId | undefined) ?? contextWorkspaceId;
     const resident = residentForSession(residentModel, entry.sessionId);
     requestArchive({
       kind: "real",
@@ -1638,69 +1550,37 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     });
   };
 
-  /** Refresh one sidebar workspace without replacing other project caches.
-      Calls without a workspace retain the legacy global/history-page refresh. */
+  // Home, the command palette and History still consume the full history DTO.
+  // The directory has its own event stream and never depends on these reads.
+  const refreshLegacyDirectory = useCallback(async (workspaceId = contextWorkspaceId) => {
+    const target = realDirectory?.getTarget(executionTarget.id);
+    if (workspaceId && target && !target.supportsDirectory) return target.reconcile(workspaceId);
+  }, [realDirectory, executionTarget.id, contextWorkspaceId]);
   const refreshHistoryModels = useCallback(async (workspaceId?: WorkspaceId): Promise<SessionHistoryReadModel | undefined> => {
-    if (workspaceId !== undefined) {
-      let refreshed: SessionHistoryReadModel | undefined;
-      try {
-        refreshed = await sessionWait(() => refreshProjectHistory(workspaceId));
-      } catch {
-        return undefined;
-      }
-      const active = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
-      if (refreshed !== undefined && active?.workspaceId === workspaceId) onHistoryChange(refreshed);
-      return refreshed;
-    }
-    const loaded = state.model.history?.entries.length ?? 20;
-    const workspaceAtRead = historyWorkspaceRef.current;
-    const scope = workspaceAtRead === undefined ? {} : { workspaceId: workspaceAtRead };
-    invalidateProjectHistoryReads(client);
+    if (previewMode.preview) return;
+    const project = workspaceId ?? contextWorkspaceRef.current;
+    const group = historyWorkspaceRef.current;
+    void refreshLegacyDirectory(project);
+    invalidateProjectHistoryReads(client, project);
     try {
-      const [active, all] = await sessionWait(() => Promise.all([
-        client.query("history.list", { ...scope, limit: Math.min(Math.max(loaded, 20), PROJECT_THREADS_QUERY_MAX), status: "active" }),
-        client.query("history.list", { ...scope, limit: PROJECT_THREADS_QUERY_MAX }),
-      ]));
-      if (historyWorkspaceRef.current !== workspaceAtRead) return undefined;
-      onHistoryChange(active);
-      setHistoryCatalog({ workspaceId: workspaceAtRead, model: all });
+      const active = await sessionWait(() => recentHistoryPage(client, project, resolvedLanguage).refresh());
+      if (contextWorkspaceRef.current === project) onHistoryChange(active);
+      if (wantHistoryAll && historyWorkspaceRef.current === group) {
+        const all = await sessionWait(() => historyRead.refresh());
+        if (historyWorkspaceRef.current === group) setHistoryCatalog({ workspaceId: group, model: all });
+      }
       return active;
     } catch {
-      // 刷新失败保留现有条目；下次进入历史页会重查。
+      // A failed revalidation leaves the last successful page in place.
       return undefined;
     }
-  }, [client, onHistoryChange, setHistoryCatalog, refreshProjectHistory, state.model.history?.entries.length, state.model.workspaces]);
+  }, [client, contextWorkspaceRef, historyRead, historyWorkspaceRef, onHistoryChange, previewMode.preview,
+    refreshLegacyDirectory, resolvedLanguage, sessionWait, setHistoryCatalog, wantHistoryAll]);
+  const refreshPinnedHistory = useCallback(async () => {
+    await refreshHistoryModels(pureChat ? CHAT_WORKSPACE_ID : contextWorkspaceId);
+  }, [contextWorkspaceId, pureChat, refreshHistoryModels]);
 
-  /** Semantic title updates are authoritative; refresh the owning project and
-   * reconcile the legacy global/history-page models in the same turn. */
-  const refreshHistoryAfterTitle = useCallback(async (workspaceId?: WorkspaceId): Promise<SessionHistoryReadModel | undefined> => {
-    if (workspaceId === undefined) {
-      return await sessionWait(() => refreshHistoryModels());
-    }
-    const [workspaceHistory] = await sessionWait(() => Promise.all([
-      refreshHistoryModels(workspaceId),
-      refreshHistoryModels(),
-    ]));
-    return workspaceHistory;
-  }, [scope, refreshHistoryModels]);
-
-  const refreshPinnedHistory = useCallback(async (): Promise<void> => {
-    await sessionWait(() => refreshHistoryModels());
-    const activeWorkspace = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
-    if (activeWorkspace !== undefined) await sessionWait(() => refreshProjectHistory(activeWorkspace.workspaceId));
-  }, [scope, refreshHistoryModels, refreshProjectHistory, state.model.workspaces]);
-
-  const recoveryHistoryRefresh = useOwnerRef(scope, () => {});
-  recoveryHistoryRefresh.current = () => {
-    if (previewMode.preview) return;
-    void sessionAction(() => refreshHistoryModels());
-    for (const workspaceId of Object.keys(projectHistoryCache)) void sessionAction(() => refreshProjectHistory(workspaceId as WorkspaceId));
-  };
-  useEffect(() => { if (executionTarget.syncRevision > 0) recoveryHistoryRefresh.current(); }, [scope, executionTarget.syncRevision]);
-
-  /** Mutating a session is routed through the active workspace's Runtime.
-      Switch and wait for the authoritative receipt before archive/unarchive so
-      an inactive project's command cannot land on the current worker. */
+  /** Wait for workspace.open before dispatching actions on the active Runtime. */
   const ensureWorkspaceActive = async (workspaceId?: WorkspaceId): Promise<void> => {
     if (workspaceId === undefined || workspaceId === CHAT_WORKSPACE_ID) return;
     const handle = await sessionWait(() => client.command("workspace.open", { workspaceId }));
@@ -1708,43 +1588,44 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onWorkspacesChange(workspaces);
   };
 
-  /** Runtime title changes arrive through state.changed snapshots. The timed
-   * history refresh below remains only as an older-Runtime fallback. */
+  /** Snapshot titles patch the current document without starting a catalog scan. */
   const semanticTitleKey = snapshot?.sessionId !== undefined
     && snapshot.sessionTitle !== undefined
     ? JSON.stringify([snapshot.sessionId, snapshot.sessionTitle, snapshot.sessionTitleSource])
     : undefined;
+  const previousTitle = useOwnerRef(scope, semanticTitleKey);
   const currentResidentWorkspaceId = residentForSession(residentModel, snapshot?.sessionId)?.workspaceId;
-  const currentActiveWorkspaceId = state.model.workspaces?.workspaces.find((workspace) => workspace.active)?.workspaceId;
-  const currentSessionWorkspaceId = workspaceForSession({
-    ...(snapshot?.sessionId === undefined ? {} : { sessionId: snapshot.sessionId }),
-    ...(currentResidentWorkspaceId === undefined
-      ? {}
-      : { residentWorkspaceId: currentResidentWorkspaceId }),
-    projectHistoryCache,
-    ...(selectedProject?.id === undefined ? {} : { selectedWorkspaceId: selectedProject.id as WorkspaceId }),
-    ...(currentActiveWorkspaceId === undefined
-      ? {}
-      : { activeWorkspaceId: currentActiveWorkspaceId }),
+  useLayoutEffect(() => {
+    // A move keeps the session ID. Only follow the live Worker owned by this
+    // document, never a same-ID resident seen from a cold history view.
+    const destination = currentResidentWorkspaceId;
+    if (!mdi || previewMode.preview || !destination || !snapshot?.sessionId || creatingSession) return;
+    const document = mdi.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
+    if (!document || document.ref.sessionId !== snapshot.sessionId || document.ref.targetId !== executionTarget.id) return;
+    const source = document.ref.workspaceId;
+    if (!source || source === destination) return;
+    composerDraftBook.attachWorkspace(snapshot.sessionId, destination);
+    void refreshLegacyDirectory(source as WorkspaceId);
+    void refreshLegacyDirectory(destination);
+    mdi.store.updateDocument(document.id, {
+      ref: { ...document.ref, workspaceId: destination, agentWorkspaceId: destination },
+      projectName: undefined,
+    });
+  }, [mdi?.store, mdi?.document.id, mdi?.document.ref, previewMode.preview, currentResidentWorkspaceId, snapshot?.sessionId, creatingSession, executionTarget.id, composerDraftBook, refreshLegacyDirectory]);
+  const targetController = realDirectory?.getTarget(executionTarget.id);
+  const workspaceOf = (sessionId?: SessionId) => workspaceForSession({
+    residentWorkspaceId: residentForSession(residentModel, sessionId)?.workspaceId,
+    catalogWorkspaceId: sessionId && targetController?.findWorkspace(sessionId, contextWorkspaceId),
+    selectedWorkspaceId: selectedProject?.id as WorkspaceId | undefined,
+    activeWorkspaceId: contextWorkspaceId,
   });
+  const currentSessionWorkspaceId = workspaceOf(snapshot?.sessionId);
   const renameTargetSessionId = selected?.sessionId ?? snapshot?.sessionId;
-  const renameTargetResidentWorkspaceId = residentForSession(residentModel, renameTargetSessionId)?.workspaceId;
-  const renameTargetWorkspaceId = pureChat ? CHAT_WORKSPACE_ID : workspaceForSession({
-    ...(renameTargetSessionId === undefined ? {} : { sessionId: renameTargetSessionId }),
-    ...(renameTargetResidentWorkspaceId === undefined
-      ? {}
-      : { residentWorkspaceId: renameTargetResidentWorkspaceId }),
-    projectHistoryCache,
-    ...(selectedProject?.id === undefined ? {} : { selectedWorkspaceId: selectedProject.id as WorkspaceId }),
-    ...(currentActiveWorkspaceId === undefined ? {} : { activeWorkspaceId: currentActiveWorkspaceId }),
-  });
-  const titleRefresh = useOwnerRef(scope, refreshHistoryAfterTitle);
-  titleRefresh.current = refreshHistoryAfterTitle;
+  const renameTargetWorkspaceId = pureChat ? CHAT_WORKSPACE_ID : workspaceOf(renameTargetSessionId);
   const historyModelRef = useOwnerRef(scope, state.model.history);
   historyModelRef.current = state.model.history;
   const patchSessionHistoryMetadata = useCallback((sessionId: SessionId, patch: SessionHistoryMetadataPatch) => {
     if (patch.title !== undefined && patch.title.trim().length === 0) return;
-    patchProjectHistorySession(sessionId, patch);
     const current = historyModelRef.current;
     const next = sessionHistoryEntryWithPatch(current, sessionId, patch);
     if (next !== undefined && current !== next) {
@@ -1756,158 +1637,24 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       const model = sessionHistoryEntryWithPatch(previous.model, sessionId, patch);
       return model === undefined || model === previous.model ? previous : { ...previous, model };
     });
-    if (patch.title !== undefined) {
-      setProvisionalThreadsBySession(currentThreads => {
-        const key = String(sessionId);
-        const thread = currentThreads[key];
-        if (thread === undefined) return currentThreads;
-        const nextThread = resolveProvisionalHistoryTitle(thread, patch.title!);
-        return nextThread === thread ? currentThreads : { ...currentThreads, [key]: nextThread };
-      });
-    }
-  }, [scope, onHistoryChange, patchProjectHistorySession, setProvisionalThreadsBySession, setHistoryCatalog]);
+  }, [scope, onHistoryChange, setHistoryCatalog]);
   useEffect(() => {
+    const changed = previousTitle.current !== semanticTitleKey;
+    previousTitle.current = semanticTitleKey;
     if (previewMode.preview || semanticTitleKey === undefined || snapshot?.sessionId === undefined || snapshot.sessionTitle === undefined) return;
     const title = snapshot.sessionTitle.trim();
     if (title.length === 0 || (snapshot.sessionTitleSource !== "user" && isPlaceholderSessionTitle(title))) return;
     const sessionId = snapshot.sessionId;
     patchSessionHistoryMetadata(sessionId, { title });
-    void sessionAction(() => titleRefresh.current(currentSessionWorkspaceId));
-  }, [scope, currentSessionWorkspaceId, patchSessionHistoryMetadata, previewMode.preview, semanticTitleKey, snapshot?.sessionId, snapshot?.sessionTitle, snapshot?.sessionTitleSource]);
+    if (changed && !state.bootstrap?.historyDirectory) void sessionAction(() => refreshHistoryModels(currentSessionWorkspaceId));
+  }, [scope, patchSessionHistoryMetadata, previewMode.preview, semanticTitleKey, snapshot?.sessionId, snapshot?.sessionTitle,
+    state.bootstrap?.historyDirectory, refreshHistoryModels, currentSessionWorkspaceId, sessionAction, previousTitle]);
 
-  const sessionTitleRefreshTimers = useOwnerRef<number[]>(scope, []);
-  const refreshSessionTitles = useCallback((workspaceId?: WorkspaceId) => {
-    if (previewMode.preview) return;
-    const targetWorkspaceId = workspaceId
-      ?? state.model.workspaces?.workspaces.find((workspace) => workspace.active)?.workspaceId;
-    for (const id of sessionTitleRefreshTimers.current) window.clearTimeout(id);
-    sessionTitleRefreshTimers.current = [0, 2_000, 8_000].map((delay) =>
-      window.setTimeout(() => {
-        void sessionAction(() => refreshHistoryModels());
-        if (targetWorkspaceId !== undefined) void sessionAction(() => refreshProjectHistory(targetWorkspaceId));
-      }, delay),
-    );
-  }, [scope, previewMode.preview, refreshHistoryModels, refreshProjectHistory, state.model.workspaces]);
-  const streamingHistoryWorkspaceId = residentForSession(residentModel, snapshot?.sessionId)?.workspaceId
-    ?? (selectedProject?.id as WorkspaceId | undefined)
-    ?? state.model.workspaces?.workspaces.find((workspace) => workspace.active)?.workspaceId;
-  const streamingHistoryKey = streamingProjectHistoryRefreshKey({
-    preview: previewMode.preview,
-    isStreaming: snapshot?.isStreaming,
-    sessionId: snapshot?.sessionId,
-    workspaceId: streamingHistoryWorkspaceId,
-  });
-  const refreshSessionTitlesRef = useOwnerRef(scope, refreshSessionTitles);
-  useEffect(() => {
-    refreshSessionTitlesRef.current = refreshSessionTitles;
-  }, [scope, refreshSessionTitles]);
-  useEffect(() => {
-    if (streamingHistoryKey === undefined || streamingHistoryWorkspaceId === undefined) return;
-    refreshSessionTitlesRef.current(streamingHistoryWorkspaceId);
-  }, [scope, streamingHistoryKey, streamingHistoryWorkspaceId]);
-  // Older Runtime binaries do not emit `lastTurnError` on snapshots/residents.
-  // When such a resident settles from running/compacting to idle, refresh its
-  // workspace history once so the Host catalog's JSONL scan surfaces API errors.
-  const previousResidentPhasesRef = useOwnerRef(scope, new Map<SessionId, string>());
-  useEffect(() => {
-    const previous = previousResidentPhasesRef.current;
-    if (previewMode.preview) {
-      previous.clear();
-      return;
-    }
-    const refreshWorkspaces = new Set<WorkspaceId>();
-    for (const row of residentRows) {
-      const prior = previous.get(row.sessionId);
-      if (row.phase === "idle" && row.lastTurnError === undefined && (prior === "running" || prior === "compacting")) {
-        refreshWorkspaces.add(row.workspaceId);
-      }
-    }
-    previousResidentPhasesRef.current = new Map(residentRows.map((row) => [row.sessionId, row.phase]));
-    for (const workspaceId of refreshWorkspaces) void sessionAction(() => refreshProjectHistory(workspaceId));
-  }, [scope, previewMode.preview, refreshProjectHistory, residentRows]);
-  useEffect(() => () => {
-    for (const id of sessionTitleRefreshTimers.current) window.clearTimeout(id);
-  }, [scope]);
-
-  /** 真实模式「归档」：session.archive 把会话移入 OMP 冷归档（gzip）。
-      进行中的会话由 Host 先 abort / 切走 Runtime，再移文件。
-      归档的是当前选中会话时回到新对话视图。确认与免提示共用此链路。 */
-  const archiveThread = async (entry: SessionHistoryEntry, workspaceId?: WorkspaceId): Promise<void> => {
-    return await sessionWait(() => workspaceActionQueue.enqueue(async () => {
-      await withWorkspaceClient(workspaceId, async scoped => {
-        const handle = await scoped.command("session.archive", { threadId: entry.threadId });
-        await waitReceipt(scoped, handle.requestId);
-      });
-      const archivedIds = new Set<string>([entry.historyId, ...(entry.sessionId ? [entry.sessionId] : [])]);
-      evictProjectHistorySessions([entry]);
-      const currentHistory = historyModelRef.current;
-      if (currentHistory !== undefined) {
-        const nextHistory = withoutDeletedSessions(currentHistory, archivedIds);
-        if (nextHistory !== currentHistory) {
-          historyModelRef.current = nextHistory;
-          onHistoryChange(nextHistory);
-        }
-      }
-      if (entry.sessionId) {
-        setHistoryCatalog(previous => {
-          if (!previous) return previous;
-          const model = sessionHistoryEntryWithPatch(previous.model, entry.sessionId!, { status: "archived" });
-          return model === undefined || model === previous.model ? previous : { ...previous, model };
-        });
-      }
-      setArchiveRevision(revision => revision + 1);
-      if (entry.sessionId !== undefined) {
-        provisionalStore.exclude(String(entry.sessionId));
-        setProvisionalThreadsBySession((current) => {
-          const key = String(entry.sessionId);
-          if (current[key] === undefined) return current;
-          const next = { ...current };
-          delete next[key];
-          return next;
-        });
-      }
-      // Archiving releases the Runtime. Discard cached views bound to that lease, but keep drafts.
-      if (selectedHistoryId === entry.historyId) onNewThread();
-      mdi?.store.removeSessionViews(executionTarget.id, workspaceId, archivedIds, t("menu.newThread"),
-        state.route === "history" ? mdi.document.id : undefined);
-      await sessionWait(() => refreshHistoryModels(workspaceId));
-      setShellNotice({ text: zhRef.current ? `已归档「${entry.title}」，可在会话历史页查看` : `Archived "${entry.title}"; view it in History`, icon: "archive" });
-    }));
-  };
-
-  const executeArchive = async (target: ArchivePending, fromDialog: boolean): Promise<void> => {
-    if (archiveBusyRef.current) return;
-    archiveBusyRef.current = true;
-    setArchiveBusy(true);
-    setArchiveError(undefined);
-    setSessionActionError(undefined);
-    try {
-      if (target.kind === "preview") archivePreviewThread(target.threadId);
-      else await archiveThread(target.entry, target.workspaceId);
-      if (fromDialog) setArchivePending(null);
-    } catch (error) {
-      const message = hostErrorMessage(error, zhRef.current ? "归档失败" : "Failed to archive");
-      if (fromDialog) setArchiveError(message);
-      else setSessionActionError(message);
-    } finally {
-      archiveBusyRef.current = false;
-      setArchiveBusy(false);
-    }
-  };
-
-  const closeArchiveConfirm = () => {
-    if (archiveBusyRef.current) return;
-    setArchivePending(null);
-    setArchiveError(undefined);
-  };
-
+  const closeArchiveConfirm = () => setArchivePending(null);
   const confirmArchive = () => {
-    if (archivePending === null || archiveBusyRef.current) return;
-    if (archiveSuppressChecked && !archiveSuppressionStarted.current) {
-      suppressArchiveConfirmation(archivePending.kind);
-      archiveSuppressionStarted.current = true;
-    }
-    void sessionAction(() => executeArchive(archivePending, true));
+    if (!archivePending) return;
+    if (archiveSuppressChecked) suppressArchiveConfirmation(archivePending.kind === "preview" ? "preview" : "real");
+    executeArchive(archivePending);
   };
 
   /** 真实模式「取消归档」：session.unarchive 恢复到进行中列表，回执结果供批量操作汇总。 */
@@ -1918,21 +1665,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     unarchiveBusyThreadIdsRef.current = busy;
     return await sessionWait(() => workspaceActionQueue.enqueue(async () => {
       try {
-        const cachedWorkspaceId = Object.entries(projectHistoryCache).find(([, value]) =>
-          value.model?.entries.some((candidate) => candidate.historyId === entry.historyId),
-        )?.[0] as WorkspaceId | undefined;
-        const targetWorkspaceId = (entry.sessionKind === "chat" ? CHAT_WORKSPACE_ID : undefined) ?? cachedWorkspaceId
-          ?? residentForSession(residentModel, entry.sessionId)?.workspaceId
-          ?? historyWorkspaceRef.current;
+        const targetWorkspaceId = entry.sessionKind === "chat" ? CHAT_WORKSPACE_ID : historyWorkspaceId;
         await withWorkspaceClient(targetWorkspaceId, async scoped => {
           const handle = await scoped.command("session.unarchive", { threadId: entry.threadId });
           await waitReceipt(scoped, handle.requestId);
         });
         if (entry.sessionId) patchSessionHistoryMetadata(entry.sessionId, { status: "active" });
         setArchiveRevision(revision => revision + 1);
-        if (entry.sessionId !== undefined) {
-          provisionalStore.unexclude(String(entry.sessionId));
-        }
+        archiveStore.restored(entry, targetWorkspaceId);
         await sessionWait(() => refreshHistoryModels(targetWorkspaceId));
         setShellNotice({ text: zhRef.current ? `已恢复「${entry.title}」` : `Restored "${entry.title}"`, icon: "check" });
         return true;
@@ -1954,27 +1694,32 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       || (sessionId === snapshot?.sessionId && (snapshot.isStreaming || snapshot.isCompacting || snapshot.pendingInteraction !== undefined));
   };
 
-  const withWorkspaceClient = async <T,>(workspaceId: WorkspaceId | undefined, run: (scoped: StudioClient) => Promise<T>): Promise<T> => {
-    if (workspaceId === undefined || workspaceId === contextWorkspaceId) return run(client);
+  const withWorkspaceClient = useCallback(async <T,>(
+    workspaceId: WorkspaceId | undefined, run: (scoped: StudioClient) => Promise<T>, sessionId?: SessionId,
+  ): Promise<T> => {
+    if (workspaceId === undefined || (workspaceId === contextWorkspaceId && (!sessionId || sessionId === snapshot?.sessionId))) return run(client);
     const target = await sessionWait(() => fileTargets.readyClient(executionTarget.id));
-    if (!target.openContext || target.supportsContexts === false) throw new Error(t("history.deleteNeedsScopedHost"));
+    if (!target.openContext || target.supportsContexts === false) throw new Error(t("history.actionNeedsScopedHost"));
     // The opened context must enter finally even if the owner left while opening.
-    const scoped = await target.openContext({ workspaceId });
+    const scoped = await target.openContext({ workspaceId, ...(sessionId ? { sessionId } : {}) });
     try {
       return await sessionWait(() => run(scoped));
     } finally {
       await scoped.close().catch(() => {});
     }
-  };
+  }, [client, contextWorkspaceId, snapshot?.sessionId, executionTarget.id, fileTargets, sessionWait, t]);
+  // A conversation restore can resume its target. Keep that binding off the current document.
+  const withHistoryClient = useCallback(<T,>(sessionId: SessionId, run: (scoped: StudioClient) => Promise<T>) =>
+    withWorkspaceClient(historyWorkspaceId, run, sessionId), [historyWorkspaceId, withWorkspaceClient]);
 
   const removeDeletedSessionViews = (entries: readonly SessionHistoryEntry[], workspaceId: WorkspaceId | undefined, keepHistory: boolean) => {
     if (entries.length === 0) return;
-    removeHistorySessions(entries);
+    archiveStore.deleted(workspaceId, entries);
     const deleted = new Set<string>(entries.flatMap(entry => entry.sessionId ? [entry.historyId, entry.sessionId] : [entry.historyId]));
     const view = deletionView.current;
-    if (deleted.has(view.historyId ?? "") || deleted.has(view.sessionId ?? "")) {
+    if ((!workspaceId || workspaceId === contextWorkspaceId) && (deleted.has(view.historyId ?? "") || deleted.has(view.sessionId ?? ""))) {
       onNewThread();
-      setSelectedProvisionalSessionId(undefined);
+      setSelectedBoundSessionId(undefined);
       if (!mdi || keepHistory) beginDockDraft(workspaceId ?? null);
       if (!mdi && !keepHistory) go("workbench");
     }
@@ -1982,27 +1727,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       const id = entry.sessionId;
       if (!id) continue;
       dock.store.deleteSession({ target: executionTarget.id ?? "local", project: workspaceId ?? null, session: id });
-      provisionalStore.exclude(String(id));
       composerDraftBook.deleteSession(String(id));
       void sessionAction(() => getDefaultThumbStore().dropSession(String(id)).catch(() => {}));
     }
-    setProvisionalThreadsBySession(current => Object.fromEntries(Object.entries(current).filter(([id]) => !deleted.has(id))));
     mdi?.store.removeSessionViews(executionTarget.id, workspaceId, deleted, t("menu.newThread"), keepHistory ? mdi.document.id : undefined);
   };
 
   const refreshAfterDeletion = async (workspaceId: WorkspaceId | undefined) => {
-    if (workspaceId === undefined) {
-      await sessionWait(() => refreshHistoryModels());
-      setArchiveRevision(revision => revision + 1);
-      return;
-    }
-    await sessionWait(() => Promise.all([
-      refreshHistoryModels(workspaceId),
-      client.query("history.list", { workspaceId, limit: PROJECT_THREADS_QUERY_MAX }).then(model => {
-        if (historyWorkspaceRef.current === workspaceId) setHistoryCatalog({ workspaceId, model });
-      }).catch(() => {}),
-    ]));
-    if (historyWorkspaceRef.current === workspaceId) setArchiveRevision(revision => revision + 1);
+    await sessionWait(() => refreshHistoryModels(workspaceId));
+    if (!workspaceId || historyWorkspaceRef.current === workspaceId) setArchiveRevision(revision => revision + 1);
   };
 
   const deleteSessionThread = (
@@ -2060,6 +1793,11 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
 
   const recordPreviewDeletion = (ids: readonly string[], keepHistory: boolean) => {
     const threads = new Set(ids.map(id => PREVIEW_HISTORY_THREADS[id] ?? id));
+    for (const thread of threads) {
+      const project = findPreviewThread(thread, zh)?.project;
+      if (project) previewDirectory?.tombstone({ targetId: project.remote?.targetId ?? null,
+        workspaceId: project.id as WorkspaceId, sessionId: previewSessionId(thread) as SessionId });
+    }
     if (mdi) {
       mdi.store.recordPreviewDeletion([...threads]);
       mdi.store.removeSessionViews(executionTarget.id, previewProjectId, threads, t("menu.newThread"), keepHistory ? mdi.document.id : undefined);
@@ -2074,42 +1812,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setSidebarDeleteError(undefined);
     setSidebarDelete(target);
   };
-  const discardLocalDraft = (thread: ProvisionalProjectThread) => {
-    if (!mdi || thread.documentId !== thread.sessionId) return false;
-    const memory = fileTargets.scope(executionTarget.id, thread.documentId).memory;
-    const draftBook = memory.get(COMPOSER_DRAFTS_MEMORY_KEY) as ReturnType<typeof createComposerDraftBook> | undefined;
-    draftBook?.set(thread.documentId, emptySnapshot());
-    memory.delete(DRAFT_PRESET_MEMORY_KEY);
-    provisionalStore.exclude(thread.sessionId);
-    setProvisionalThreadsBySession(current => {
-      const remaining = { ...current };
-      delete remaining[thread.sessionId];
-      return remaining;
-    });
-    mdi.store.discardDraft(thread.documentId);
-    return true;
-  };
   const sidebarPreviewThread = sidebarDelete?.kind === "preview" ? findPreviewThread(sidebarDelete.threadId, zh)?.thread : undefined;
   const sidebarDeleteTarget = sidebarDelete === null ? undefined
+    : sidebarDelete.kind === "directory" ? { title: sidebarDelete.row.title, stopping: sidebarDelete.row.running || !!sidebarDelete.row.wait }
     : sidebarDelete.kind === "preview"
       ? { title: sidebarPreviewThread?.title ?? t("conversation.untitledSession"), stopping: sidebarPreviewThread?.status === "running" || sidebarPreviewThread?.wait !== undefined }
-      : sidebarDelete.kind === "provisional"
-        ? { title: sidebarDelete.thread.title, stopping: sidebarDelete.thread.running || sessionWillStop(sidebarDelete.thread.sessionId) }
         : { title: sidebarDelete.entry.title?.trim() || t("conversation.untitledSession"), stopping: sessionWillStop(sidebarDelete.entry.sessionId) };
 
   const confirmSidebarDelete = async (deleteManagedArtifacts: boolean) => {
     if (sidebarDelete === null || sidebarDeleteBusy.current) return;
-    if (sidebarDelete.kind === "provisional" && discardLocalDraft(sidebarDelete.thread)) {
-      setSidebarDelete(null);
-      return;
-    }
-    if (sidebarDelete.kind === "preview") {
+    if (sidebarDelete.kind === "preview" || (sidebarDelete.kind === "directory" && previewMode.preview)) {
       const title = sidebarDeleteTarget?.title ?? t("conversation.untitledSession");
       if (previewMode.marks) {
         if (mdi) mdi.store.setDeletionNotice({ title, preview: true });
         else setShellNotice({ text: t("history.demoDeleteToast", { title }), icon: "trash" });
       }
-      recordPreviewDeletion([sidebarDelete.threadId], false);
+      if (sidebarDelete.kind === "directory") {
+        const { targetId, workspaceId, threadId, sessionId } = sidebarDelete.row;
+        if (sessionId) previewDirectory?.tombstone({ targetId, workspaceId, sessionId });
+        if (threadId) {
+          mdi?.store.recordPreviewDeletion([threadId]);
+          mdi?.store.removeSessionViews(executionTarget.id, workspaceId, new Set([threadId]), t("menu.newThread"));
+          if (previewProjectId === workspaceId && previewThreadId === threadId) setPreviewThreadId("t0");
+        }
+      } else recordPreviewDeletion([sidebarDelete.threadId], false);
       setSidebarDelete(null);
       return;
     }
@@ -2117,10 +1843,36 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setSidebarDeleting(true);
     setSidebarDeleteError(undefined);
     try {
-      const entry = sidebarDelete.kind === "real" ? sidebarDelete.entry : await sessionWait(() => resolveProvisionalHistoryEntry(sidebarDelete.thread));
-      if (!entry) throw new Error(t("history.deleteHistoryPending"));
-      const workspaceId = sidebarDelete.kind === "real" ? sidebarDelete.workspaceId : sidebarDelete.thread.workspaceId;
-      await sessionWait(() => deleteSessionThread(entry, deleteManagedArtifacts, workspaceId, false));
+      if (sidebarDelete.kind === "directory") {
+        const { row } = sidebarDelete;
+        const { workspaceId, targetId, sessionId, historyId } = row;
+        const removed = await realDirectory?.dispatch("delete", row, async (_, scoped) => {
+          const threadId = row.threadId ?? (sessionId
+            ? (await locateHistoryEntry(scoped, sessionId, workspaceId))?.threadId
+            : undefined);
+          if (!threadId) throw new Error(t("history.deleteHistoryPending"));
+          const handle = await scoped.command("session.delete", { threadId, deleteManagedArtifacts });
+          const result = await waitReceipt<CommandResult<"session.delete">>(scoped, handle.requestId);
+          const title = row.title;
+          const cleanupWarning = result.cleanup === "partial" ? result.message ?? "" : undefined;
+          if (mdi) mdi.store.setDeletionNotice({ title, cleanupWarning });
+          else setShellNotice({ text: t("history.deletedSession", { title }), icon: "trash" });
+          if (sessionId) {
+            if (!historyId) realDirectory.tombstone({ targetId, workspaceId, sessionId });
+            sessionComposerDraftBook(targetId, false).deleteSession(sessionId);
+            dock.store.deleteSession({ target: targetId ?? "local", project: workspaceId, session: sessionId });
+          }
+          if (historyId) archiveStoreForTarget(targetId).deleted(workspaceId,
+            [{ historyId, threadId, ...(sessionId && { sessionId }) }]);
+          const ids = new Set([threadId, ...(historyId ? [historyId] : []), ...(sessionId ? [sessionId] : [])]);
+          mdi?.store.removeSessionViews(targetId, workspaceId, ids, t("menu.newThread"));
+          await realDirectory.getTarget(targetId)?.reconcile(workspaceId);
+        });
+        if (!removed) throw new Error(t("sidebar.actionFailed"));
+        setSidebarDelete(null);
+        return;
+      }
+      await sessionWait(() => deleteSessionThread(sidebarDelete.entry, deleteManagedArtifacts, sidebarDelete.workspaceId, false));
       setSidebarDelete(null);
     } catch (error) {
       setSidebarDeleteError(error);
@@ -2269,13 +2021,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           await sessionWait(() => waitReceipt(client, handle.requestId));
           if (entry.sessionId) patchSessionHistoryMetadata(entry.sessionId, { pinned });
           setArchiveRevision(revision => revision + 1);
-          const pinWorkspaceId = workspaceId
-            ?? (Object.entries(projectHistoryCache).find(([, value]) =>
-              value.model?.entries.some(candidate => candidate.historyId === entry.historyId || candidate.sessionId === entry.sessionId),
-            )?.[0] as WorkspaceId | undefined)
-            ?? residentForSession(residentModel, entry.sessionId)?.workspaceId
-            ?? (selectedProject?.id as WorkspaceId | undefined);
-          await sessionWait(() => refreshHistoryModels(pinWorkspaceId));
+          await sessionWait(() => refreshHistoryModels(workspaceId ?? workspaceOf(entry.sessionId)));
           return;
         }
         await sessionWait(() => openHistoryEntry(entry, workspaceId, { resumeForAction: true, skipQueue: true }));
@@ -2307,31 +2053,35 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     () => sessionCreateWaitRef.current ?? Promise.resolve({ ok: true } as const),
     [scope],
   );
-  const runSessionCreate = useCallback((work: () => Promise<OperatorStateSnapshot | void>) => {
+  const runSessionCreate = useCallback((work: () => Promise<(OperatorStateSnapshot & { worktreeWorkspaceId?: WorkspaceId }) | void>, coldDraft = false) => {
     if (sessionCreateWaitRef.current) return;
     setCreatingSession(true);
     const creatingScope = dockSelectionRef.current;
     const previousSessionId = client.getState?.()?.entities.snapshot?.sessionId;
-    const adoptCreated = (sessionId: string) => {
+    const adoptCreated = (sessionId: string, workspaceId = creatingScope.project) => {
       if (!sessionCurrent()) return;
-      adoptDraftSession({ sessionId, workspaceId: creatingScope.project, fromScope: creatingScope });
+      if (draftPresetRef.current?.worktree) {
+        draftPresetRef.current = withoutDraftWorktree(draftPresetRef.current);
+        setDraftPreset(draftPresetRef.current);
+      }
+      adoptDraftSession({ sessionId, workspaceId, fromScope: creatingScope });
     };
     const pending = work()
       .then((created): NewSessionWaitResult => {
         if (!sessionCurrent()) return { ok: false, error: "Conversation owner released" };
         if (created?.sessionId) {
-          adoptCreated(created.sessionId);
+          adoptCreated(created.sessionId, created.worktreeWorkspaceId);
         }
-        return { ok: true, ...(created?.sessionId === undefined ? {} : { sessionId: created.sessionId as SessionId }) };
+        return { ok: true, ...(created?.sessionId === undefined ? {} : { sessionId: created.sessionId as SessionId }),
+          ...(created?.worktreeWorkspaceId && { worktreeWorkspaceId: created.worktreeWorkspaceId }) };
       })
       .catch((error): NewSessionWaitResult => {
         if (!sessionCurrent()) return { ok: false, error: "Conversation owner released" };
-        const createdSessionId = (error as { createdSessionId?: string } | null)?.createdSessionId
-          ?? (() => {
-            const currentSessionId = client.getState?.()?.entities.snapshot?.sessionId;
-            return currentSessionId !== undefined && currentSessionId !== previousSessionId ? currentSessionId : undefined;
-          })();
-        if (createdSessionId !== undefined) adoptCreated(createdSessionId);
+        if (error instanceof WorktreeCancelled) return { ok: false, cancelled: true, error: zhRef.current ? "已取消准备工作树" : "Worktree preparation cancelled" };
+        const partial = error as { createdSessionId?: string; worktreeWorkspaceId?: WorkspaceId } | null;
+        const currentSessionId = client.getState?.()?.entities.snapshot?.sessionId;
+        const createdSessionId = partial?.createdSessionId ?? (!coldDraft && currentSessionId !== previousSessionId ? currentSessionId : undefined);
+        if (createdSessionId !== undefined) adoptCreated(createdSessionId, partial?.worktreeWorkspaceId);
         const message = hostErrorMessage(error, zhRef.current ? "新建对话失败" : "Failed to create conversation");
         setShellNotice({ text: message, icon: "alert" });
         return { ok: false, error: message };
@@ -2345,18 +2095,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const ensureNewSession = useCallback((preset = draftPreset) => {
     if (previewMode.preview || sessionCreateWaitRef.current) return;
     runSessionCreate(() => workspaceActionQueue.enqueue(async () => {
-      const handle = await sessionWait(() => client.command("session.create", draftSessionInput(preset, mdi?.document.ref)));
-      const created = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
-      try {
-        await sessionWait(() => applyDraftPreset(client, created, preset, zhRef.current, sessionCurrent));
-      } catch (error) {
-        const message = hostErrorMessage(error, zhRef.current ? "应用会话预设失败" : "Failed to apply session preferences");
-        throw Object.assign(new Error(message), { createdSessionId: created.sessionId });
+      const create = async () => {
+        const handle = await sessionWait(() => client.command("session.create", draftSessionInput(preset, mdi?.document.ref)));
+        return sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
+      };
+      const apply = (created: OperatorStateSnapshot) => sessionWait(() => applyDraftPreset(client, created, preset, zhRef.current, sessionCurrent));
+      if (pureChat) {
+        const created = await create();
+        try { await apply(created); }
+        catch (error) { throw Object.assign(new Error(hostErrorMessage(error, zhRef.current ? "应用会话预设失败" : "Failed to apply session preferences")), { createdSessionId: created.sessionId }); }
+        return created;
       }
-      refreshSessionTitles();
-      return created;
-    }));
-  }, [client, draftPreset, mdi?.document.ref, previewMode.preview, runSessionCreate, refreshSessionTitles, workspaceActionQueue]);
+      const controller = new AbortController();
+      worktreeController.current = controller;
+      try {
+        const created = await sessionWait(() => launchDraftWorktree({
+          client, create, apply, sourceId: contextWorkspaceId, project: selectedProject?.name ?? contextWorkspaceId,
+          intent: preset?.worktree, signal: controller.signal, current: sessionCurrent, zh: () => zhRef.current,
+          publish: setDraftWorktree, projects: onWorkspacesChange,
+          retained: () => setShellNotice({ text: zhRef.current ? "已保留创建的工作树，可在工作树管理中查看。" : "The new worktree was kept. View it in the worktree manager.", icon: "branch" }),
+        }));
+        return created;
+      } finally { worktreeController.current = undefined; }
+    }), true);
+  }, [client, draftPreset, mdi?.document.ref, previewMode.preview, pureChat, contextWorkspaceId, selectedProject?.name, runSessionCreate, workspaceActionQueue, onWorkspacesChange, setDraftWorktree, worktreeController, sessionCurrent, sessionWait]);
 
   const retryDraftPreset = useCallback(async (sessionId: string) => {
     if (previewMode.preview || !draftPreset || mdi?.document.ref.sessionId !== sessionId) return;
@@ -2370,32 +2132,39 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   }, [client, draftPreset, mdi?.document.ref.sessionId, previewMode.preview, setDraftPreset, workspaceActionQueue]);
 
   const reuseEmptyDraft = useCallback((targetId: string | null, workspaceId: string | undefined, noContextFiles = false, kind: SessionKind = "agent") => {
-    if (!mdi?.active || !mdi.view || sessionCreateWaitRef.current || creatingSession || selectedProvisionalSessionId !== undefined) return false;
+    if (!mdi?.active || !mdi.view || sessionCreateWaitRef.current || creatingSession || selectedBoundSessionId !== undefined) return false;
     const { document } = mdi;
     if (document.ref.draftId && document.ref.draftId !== "initial" && !composerDraftBook.hydrated) return false;
     if (mdi.store.demo && document.ref.previewThreadId !== "t0") return false;
-    if (!isUnboundDraftRef(document.ref)) return false;
+    if (!isUnboundDraftRef(document.ref) || executionTarget.memory.get(NEXT_MODE_KEY)) return false;
+    const draftId = document.ref.draftId === "initial" ? document.id : document.ref.draftId;
+    if (draftId && composerDraftBook.getNewChatsSnapshot().some(draft => draft.key === draftId && draft.promptDraftId)) return false;
     if (document.ref.targetId !== targetId || (document.ref.workspaceId ?? null) !== (workspaceId ?? null)) return false;
     if ((document.ref.sessionKind ?? "agent") !== kind || (document.ref.chatSystemPrompt && document.ref.chatSystemPrompt.mode !== "default")) return false;
     if (!!document.ref.noContextFiles !== noContextFiles) return false;
     const draft = composerRef.current?.getSnapshot() ?? emptySnapshot();
     if (!snapshotIsEmpty(draft) || draft.doc.nodes.some(node => node.type === "chip") || draftSkills.size > 0) return false;
-    if (draftPreset?.model !== undefined || draftPreset?.thinking !== undefined || draftPreset?.approvalMode !== undefined) return false;
+    if (draftPreset?.worktree || draftPreset?.model !== undefined || draftPreset?.thinking !== undefined || draftPreset?.approvalMode !== undefined) return false;
     if (!go("workbench")) return false;
     mdi.store.focus(mdi.view.id);
     composerFocusPending.current = true;
     queueMicrotask(() => { if (sessionCurrent()) focusPendingComposer(); });
     return true;
-  }, [scope, composerDraftBook, mdi?.active, mdi?.document, mdi?.view?.id, creatingSession, selectedProvisionalSessionId, draftSkills, draftPreset, go, workbenchHidden]);
+  }, [scope, composerDraftBook, executionTarget.memory, mdi?.active, mdi?.document, mdi?.view?.id, creatingSession, selectedBoundSessionId, draftSkills, draftPreset, go, workbenchHidden]);
+
+  // A directory "+" can reuse an empty main view only when that is where it would open.
+  const reuseDirectoryDraft = useCallback((targetId: string | null, workspaceId: string, kind: SessionKind = "agent") =>
+    mdi?.view?.placement === "main" && !mdi.store.isWindowed() && reuseEmptyDraft(targetId, workspaceId, false, kind),
+  [mdi?.view?.placement, mdi?.store, reuseEmptyDraft]);
 
   const newPureChat = useCallback((prompt?: ChatSystemPromptConfig) => {
     if (!mdi || !chatAvailable) return;
     expandProject(CHAT_WORKSPACE_ID);
-    if (!prompt && reuseEmptyDraft(null, CHAT_WORKSPACE_ID, false, "chat")) return;
+    if (!prompt && reuseDirectoryDraft(null, CHAT_WORKSPACE_ID, "chat")) return;
     mdi.store.openFromDirectory({ targetId: null, workspaceId: CHAT_WORKSPACE_ID, sessionKind: "chat",
       draftId: createDraftId(), chatSystemPrompt: prompt,
       agentWorkspaceId: mdi.document.ref.workspaceId === CHAT_WORKSPACE_ID ? mdi.document.ref.agentWorkspaceId : mdi.document.ref.workspaceId });
-  }, [chatAvailable, mdi, expandProject, reuseEmptyDraft]);
+  }, [chatAvailable, mdi, expandProject, reuseDirectoryDraft]);
 
   const changeChatDraft = (kind: SessionKind, prompt?: ChatSystemPromptConfig) => {
     if (!mdi || !isUnboundDraftRef(mdi.document.ref) || creatingSession || kind === "chat" && !chatAvailable) return;
@@ -2407,6 +2176,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     const owner = ref.draftId === "initial" ? mdi.document.id : ref.draftId;
     const draft = composerRef.current?.getSnapshot() ?? composerDraftBook.get(owner) ?? emptySnapshot();
     const config = prompt ?? ref.chatSystemPrompt;
+    if (kind === "chat" && draftPresetRef.current?.worktree) {
+      draftPresetRef.current = withoutDraftWorktree(draftPresetRef.current);
+      setDraftPreset(draftPresetRef.current);
+    }
     composerDraftBook.set(draftId, draft, { kind: "new-chat", workspaceId, sessionKind: kind, chatSystemPrompt: config, preset: draftPresetRef.current });
     mdi.store.updateDocument(mdi.document.id, { ref: { ...ref, draftId, workspaceId, agentWorkspaceId: project,
       sessionKind: kind, chatSystemPrompt: config, ...(previewMode.preview ? { previewProjectId: workspaceId, previewThreadId: "t0" } : {}) } });
@@ -2452,7 +2225,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       return;
     }
     if (previewMode.preview) {
-      go("workbench");
+      if (go("workbench")) setPreviewThreadId("t0");
       return;
     }
     const activeWorkspaceId = state.model.workspaces?.activeWorkspaceId ?? selectedProject?.id ?? null;
@@ -2465,16 +2238,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (sessionCreateWaitRef.current || !go("workbench")) return;
     navigationGate.next();
     setSessionActionError(undefined);
-    setSelectedProvisionalSessionId(undefined);
+    setSelectedBoundSessionId(undefined);
     onNewThread();
     beginDockDraft(state.model.workspaces?.activeWorkspaceId ?? selectedProject?.id ?? null);
     runSessionCreate(() => workspaceActionQueue.enqueue(async () => {
       const handle = await sessionWait(() => client.command("session.create", noContextFiles ? { noContextFiles: true } : {}));
       const created = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
-      refreshSessionTitles();
       return created;
     }));
-  }, [client, composerDraftBook, go, mobileShell, navigationGate, onNewThread, previewMode.preview, runSessionCreate, refreshSessionTitles, workspaceActionQueue, beginDockDraft, selectedProject?.id, state.model.workspaces?.activeWorkspaceId, mdi?.store, mdi?.view?.id, mdi?.document.id, mdi?.document.ref.workspaceId, dock.store, terminalStore, t, reuseEmptyDraft, executionTarget.id, newPureChat, chatAvailable, pureChat, state.model.workspaces, expandProject]);
+  }, [client, composerDraftBook, go, mobileShell, navigationGate, onNewThread, previewMode.preview, runSessionCreate, workspaceActionQueue, beginDockDraft, selectedProject?.id, state.model.workspaces?.activeWorkspaceId, mdi?.store, mdi?.view?.id, mdi?.document.id, mdi?.document.ref.workspaceId, dock.store, terminalStore, t, reuseEmptyDraft, executionTarget.id, newPureChat, chatAvailable, pureChat, state.model.workspaces, expandProject]);
 
   const applySlashUi = (ui: SlashNativeUi, args?: string): void => {
     if (ui === "settings") { go("settings"); return; }
@@ -2503,7 +2275,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const runSlashFromShell = (command: StudioSlashCommand, args: string): Promise<boolean> => executeSlashCommand(command, args, {
     client,
     preview: previewMode.preview,
-    sessionId: selectedProvisionalSessionId ?? viewedSessionId,
+    sessionId: selectedBoundSessionId ?? viewedSessionId,
     zh: zhRef.current,
     ...(selected?.threadId === undefined ? {} : { threadId: selected.threadId }),
     onConfirmDestructive: (row, value) => window.confirm(zhRef.current ? `确定执行 /${row.name}${value ? ` ${value}` : ""}？此操作会改会话状态。` : `Run /${row.name}${value ? ` ${value}` : ""}? This modifies session state.`),
@@ -2563,7 +2335,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           return;
         }
       }
-      if (!reuseEmptyDraft(executionTarget.id, project.id)) mdi.store.openFromDirectory({ targetId: executionTarget.id, workspaceId: project.id, draftId: createDraftId() });
+      if (!reuseDirectoryDraft(executionTarget.id, project.id)) mdi.store.openFromDirectory({ targetId: executionTarget.id, workspaceId: project.id, draftId: createDraftId() });
       return;
     }
     if (previewMode.preview) {
@@ -2588,7 +2360,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setSessionActionError(undefined);
     if (sessionCreateWaitRef.current) return;
     const generation = navigationGate.next();
-    setSelectedProvisionalSessionId(undefined);
+    setSelectedBoundSessionId(undefined);
     onNewThread();
     beginDockDraft(project.id);
     runSessionCreate(() => workspaceActionQueue.enqueue(async () => {
@@ -2599,13 +2371,11 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       setSelectedProject(project);
       setExplorerOpen(true);
       expandProject(project.id);
-      void sessionAction(() => loadProjectHistory(project.id as WorkspaceId));
       const handle = await sessionWait(() => client.command("session.create", {}));
       const created = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
-      refreshSessionTitles(project.id as WorkspaceId);
       return created;
     }));
-  }, [client, composerDraftBook, expandProject, loadProjectHistory, mobileShell, navigationGate, previewMode.preview, go, onNewThread, onWorkspacesChange, runSessionCreate, refreshSessionTitles, workspaceActionQueue, mdi?.store, executionTarget.id, reuseEmptyDraft]);
+  }, [client, composerDraftBook, expandProject, mobileShell, navigationGate, previewMode.preview, go, onNewThread, onWorkspacesChange, runSessionCreate, workspaceActionQueue, mdi?.store, executionTarget.id, reuseDirectoryDraft]);
 
   const openManagedWorktree = useCallback(async (workspaceId: string) => {
     await sessionWait(() => waitForNewSession());
@@ -2620,27 +2390,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   /** opts.resumeForAction：行级「打开并执行」——即使无驻留也 resume，让目标会话
       真正成为 Runtime 活动会话；失败时向上抛出，由调用方统一报告并中止后续动作。 */
   const openHistoryEntry = (entry: SessionHistoryEntry, workspaceId?: WorkspaceId, opts?: { resumeForAction?: boolean; skipQueue?: boolean }): Promise<void> => {
-    if (!sessionCurrent()) return Promise.resolve();
+    const cancelled = () => opts?.resumeForAction ? Promise.reject(new SessionSwitchCancelledError()) : Promise.resolve();
+    const owner = entry.sessionKind === "chat" ? CHAT_WORKSPACE_ID : workspaceId ?? contextWorkspaceId;
+    if (!sessionCurrent() || archiveStore.isPending(entry, owner)) return cancelled();
     if (mdi && !opts?.resumeForAction) {
-      const provisional = provisionalThreadForHistoryEntry(Object.values(provisionalThreadsBySession), entry);
-      const liveTitle = entry.sessionId !== undefined && entry.sessionId === snapshot?.sessionId
+      const liveTitle = owner === contextWorkspaceId && entry.sessionId !== undefined && entry.sessionId === snapshot?.sessionId
         && (snapshot.sessionTitleSource === "user" || !isPlaceholderSessionTitle(snapshot.sessionTitle))
         ? snapshot.sessionTitle
         : undefined;
-      const resolvedTitle = sidebarThreadTitle(entry, provisional, t("conversation.untitledSession"), liveTitle);
-      mdi.store.openFromDirectory({ targetId: executionTarget.id, workspaceId: entry.sessionKind === "chat" ? CHAT_WORKSPACE_ID : workspaceId ?? mdi.document.ref.workspaceId, sessionKind: entry.sessionKind, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, resolvedTitle);
+      const resolvedTitle = sidebarThreadTitle(entry, undefined, t("conversation.untitledSession"), liveTitle);
+      mdi.store.openFromDirectory({ targetId: executionTarget.id, workspaceId: owner, sessionKind: entry.sessionKind,
+        sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, resolvedTitle);
       return Promise.resolve();
     }
-    if (!onRoute("workbench")) return opts?.resumeForAction ? Promise.reject(new SessionSwitchCancelledError()) : Promise.resolve();
+    if (!onRoute("workbench")) return cancelled();
     const generation = navigationGate.next();
-    setSelectedProvisionalSessionId(undefined);
+    const current = () => navigationGate.isCurrent(generation) && !archiveStore.isPending(entry, owner);
+    setSelectedBoundSessionId(undefined);
     if (previewMode.preview) {
       onSelectThread(entry);
       return Promise.resolve();
     }
     const active = state.model.workspaces?.workspaces.find((workspace) => workspace.active);
-    const resident = residentForSession(residentModel, entry.sessionId);
-    const targetWorkspaceId = resident?.workspaceId ?? workspaceId ?? active?.workspaceId;
+    const resident = residentModel?.residents.find(row => row.sessionId === entry.sessionId && (!workspaceId || row.workspaceId === workspaceId));
+    const targetWorkspaceId = workspaceId ?? resident?.workspaceId ?? active?.workspaceId;
     const workspaceSwitchPending = targetWorkspaceId !== CHAT_WORKSPACE_ID && targetWorkspaceId !== undefined && active?.workspaceId !== targetWorkspaceId && resident === undefined;
     // Same-workspace navigation and resident activation can update the identity
     // immediately. For a cold cross-workspace archive row, wait for workspace.open
@@ -2652,37 +2425,28 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!workspaceSwitchPending) selectEntry();
     const run = async () => {
       try {
-        if (!navigationGate.isCurrent(generation)) {
-          if (opts?.resumeForAction === true) throw new SessionSwitchCancelledError();
-          return;
-        }
+        if (!current()) return cancelled();
         let workspaces: WorkspaceListReadModel | undefined;
         if (targetWorkspaceId !== undefined && targetWorkspaceId !== CHAT_WORKSPACE_ID) {
           const open = await sessionWait(() => client.command("workspace.open", { workspaceId: targetWorkspaceId }));
           workspaces = await sessionWait(() => waitReceipt<WorkspaceListReadModel>(client, open.requestId));
-          if (!navigationGate.isCurrent(generation)) {
-            if (opts?.resumeForAction === true) throw new SessionSwitchCancelledError();
-            return;
-          }
+          if (!current()) return cancelled();
           onWorkspacesChange(workspaces);
-          if (workspaceSwitchPending && navigationGate.isCurrent(generation)) selectEntry();
+          if (workspaceSwitchPending) selectEntry();
           const selectedWorkspace = workspaces.workspaces.find((workspace) => workspace.workspaceId === targetWorkspaceId);
           if (selectedWorkspace !== undefined) {
             setSelectedProject({ id: selectedWorkspace.workspaceId, name: selectedWorkspace.name });
             expandProject(selectedWorkspace.workspaceId);
-            void sessionAction(() => loadProjectHistory(selectedWorkspace.workspaceId));
           }
         }
         setExplorerOpen(true);
         // 行级「打开并执行」即使无驻留也要 resume：后续动作（fork/compact/export…）
         // 都作用于 Runtime 活动会话，目标必须先成为活动会话。
         if (opts?.resumeForAction === true || resident !== undefined) {
-          if (!navigationGate.isCurrent(generation)) {
-            if (opts?.resumeForAction === true) throw new SessionSwitchCancelledError();
-            return;
-          }
+          if (!current()) return cancelled();
           const handle = await sessionWait(() => client.command("session.resume", { threadId: entry.threadId }));
           const resumed = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
+          if (!current()) return cancelled();
           if (opts?.resumeForAction === true && entry.sessionId !== undefined && resumed.sessionId !== entry.sessionId) {
             throw new Error(zhRef.current ? "恢复的会话与目标会话不一致" : "Resumed session does not match the target session");
           }
@@ -2696,83 +2460,29 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return opts?.skipQueue === true ? run() : workspaceActionQueue.enqueue(run);
   };
 
-  const resolveProvisionalHistoryEntry = async (
-    thread: ProvisionalProjectThread,
-  ): Promise<SessionHistoryEntry | undefined> => {
-    const known = state.model.history?.entries.find((entry) => entry.sessionId === thread.sessionId)
-      ?? historyAll?.entries.find((entry) => entry.sessionId === thread.sessionId)
-      ?? Object.values(projectHistoryCache)
-        .flatMap((historyState) => historyState.model?.entries ?? [])
-        .find((entry) => entry.sessionId === thread.sessionId);
-    if (known !== undefined) return known;
-    const refreshed = await sessionWait(() => client.query("history.list", { workspaceId: thread.workspaceId, sessionId: thread.sessionId, limit: 1 }));
-    return refreshed.entries[0];
-  };
-
-  const openProvisionalThread = (thread: ProvisionalProjectThread) => {
-    if (!onRoute("workbench")) return;
-    if (mdi) {
-      const documents = mdi.store.getSnapshot().documents;
-      const existing = (thread.documentId ? documents.find(document => document.id === thread.documentId) : undefined)
-        ?? documents.find(document => document.ref.targetId === executionTarget.id && (
-          (thread.draftId !== undefined && document.ref.draftId === thread.draftId)
-          || (document.ref.workspaceId === thread.workspaceId && (document.ref.sessionId === thread.sessionId || document.ref.draftId === thread.sessionId))
-        ));
-      mdi.store.openFromDirectory(existing?.ref ?? { targetId: executionTarget.id, workspaceId: thread.workspaceId, ...(thread.submitted ? { sessionId: thread.sessionId } : { draftId: thread.draftId ?? thread.sessionId }) }, thread.title);
-      return;
-    }
-    // The current Runtime session can be viewed immediately even while its
-    // JSONL tail is still being flushed and the history catalog has no row yet.
-    // Do not turn that normal live state into the misleading "仍在写入" error.
-    if (shouldOpenLiveProvisional(thread.sessionId, snapshot?.sessionId)) {
+  // Only the single-document shell needs to resolve a bound session explicitly.
+  const openBoundSession = (row: UnifiedConversationRow) => {
+    const { sessionId, workspaceId } = row;
+    if (!sessionId || archiveStore.isPending(row) || !onRoute("workbench")) return;
+    const generation = navigationGate.next();
+    if (sessionId === snapshot?.sessionId) {
       setSessionActionError(undefined);
-      commitDockSelection({ target: executionTarget.id ?? "local", project: thread.workspaceId, session: thread.sessionId });
-      setSelectedProvisionalSessionId(thread.sessionId);
+      commitDockSelection({ target: row.targetId ?? "local", project: workspaceId, session: sessionId });
+      setSelectedBoundSessionId(sessionId);
       onNewThread();
-      onRoute("workbench");
       return;
     }
-    if (!thread.submitted) {
-      // 未发送的行已经是真实会话：worker 启动即创建会话文件，但还没有
-      // 对话消息，历史列表不显示它（模型里也没有，走历史条目选中会失去
-      // canvas 的 selectedSessionId）。选择就留在本会话 —— composer 草稿
-      // 按会话 id 存储，会随选中一起回到输入框；单会话查询（可命中无消息
-      // 的会话）解析 threadId，再显式 resume 让 Runtime 活动会话与视图一致。
-      const generation = navigationGate.next();
-      commitDockSelection({ target: executionTarget.id ?? "local", project: thread.workspaceId, session: thread.sessionId });
-      setSelectedProvisionalSessionId(thread.sessionId);
-      onNewThread();
-      setSessionActionError(undefined);
-      void sessionAction(() => workspaceActionQueue.enqueue(async () => {
-        if (!navigationGate.isCurrent(generation)) return;
-        try {
-          await sessionWait(() => ensureWorkspaceActive(thread.workspaceId));
-          if (!navigationGate.isCurrent(generation)) return;
-          const entry = await sessionWait(() => resolveProvisionalHistoryEntry(thread));
-          if (!navigationGate.isCurrent(generation)) return;
-          if (!entry) throw new Error(zhRef.current ? "草稿会话尚未出现在项目目录中，可重新打开。" : "The draft is not in the project catalog yet. Try opening it again.");
-          const handle = await sessionWait(() => client.command("session.resume", { threadId: entry.threadId }));
-          const resumed = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(client, handle.requestId));
-          if (resumed.sessionId !== thread.sessionId) throw new Error(zhRef.current ? "恢复的会话与目标会话不一致" : "Resumed session does not match the target session");
-        } catch (error) {
-          if (navigationGate.isCurrent(generation)) setSessionActionError(hostErrorMessage(error, zhRef.current ? "恢复会话失败" : "Failed to resume session"));
-        }
-      }));
-      return;
-    }
-    void sessionAction(() => (async () => {
-      const entry = await sessionWait(() => resolveProvisionalHistoryEntry(thread));
-      if (entry === undefined) {
-        setSessionActionError(zhRef.current ? "会话记录仍在写入，请稍后重试" : "Conversation history is still being written; please try again shortly");
-        return;
-      }
-      openHistoryEntry(entry, thread.workspaceId);
-    })());
+    void sessionAction(async () => {
+      const entry = await locateHistoryEntry(client, sessionId, workspaceId);
+      if (!navigationGate.isCurrent(generation)) return;
+      if (entry) await openHistoryEntry(entry, workspaceId);
+      else setSessionActionError(t("history.deleteHistoryPending"));
+    });
   };
 
   const openNewChatDraft = (draft: NewChatDraftSummary) => {
-    const record = composerDraftBook.getRecord(draft.key);
-    if (!record || !onRoute("workbench")) return;
+    const record = composerDraftBook.getRecord(draft.key) ?? draft;
+    if (!onRoute("workbench")) return;
     if (mdi) {
       mdi.store.openFromDirectory({
         targetId: executionTarget.id, workspaceId: draft.workspaceId, draftId: draft.key, sessionKind: record.sessionKind, chatSystemPrompt: record.chatSystemPrompt,
@@ -2786,18 +2496,18 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setDraftPreset(record.preset);
     commitDockSelection({ target: executionTarget.id ?? "local", project: draft.workspaceId ?? null,
       session: draft.boundSessionId ?? `draft:${draft.key}`, ...(!draft.boundSessionId ? { draft: true } : {}) });
-    setSelectedProvisionalSessionId(draft.boundSessionId);
+    setSelectedBoundSessionId(draft.boundSessionId);
     onNewThread();
     setFreshView(value => value + 1);
   };
   openNewChatDraftRef.current = openNewChatDraft;
-  const discardNewChatDraft = (draft: NewChatDraftSummary) => {
-    composerDraftBook.deleteDraft(draft.key);
+  const discardNewChatDraft = (draft: NewChatDraftSummary, targetId = executionTarget.id) => {
+    sessionComposerDraftBook(targetId, previewMode.preview).deleteDraft(draft.key);
     if (mdi) {
-      const documents = mdi.store.getSnapshot().documents.filter(doc => doc.ref.targetId === executionTarget.id && doc.ref.draftId === draft.key);
+      const documents = mdi.store.getSnapshot().documents.filter(doc => doc.ref.targetId === targetId && doc.ref.draftId === draft.key);
       mdi.store.batch(() => {
         for (const doc of documents) {
-          const memory = fileTargets.scope(executionTarget.id, doc.id).memory;
+          const memory = fileTargets.scope(targetId, doc.id).memory;
           memory.delete(DRAFT_PRESET_MEMORY_KEY);
           memory.delete("composer-current-draft");
           mdi.store.discardDraft(doc.id);
@@ -2806,26 +2516,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     } else if (composerDraftOwner === draft.key || activeDraftRecord?.key === draft.key) {
       draftPresetRef.current = undefined;
       setDraftPreset(undefined);
-      setSelectedProvisionalSessionId(undefined);
+      setSelectedBoundSessionId(undefined);
       onNewThread();
       beginDockDraft(draft.workspaceId ?? null);
     }
-  };
-
-  const requestArchiveProvisionalThread = (thread: ProvisionalProjectThread) => {
-    if (discardLocalDraft(thread)) return;
-    if (archiveBusyRef.current) {
-      notifyArchiveBusy();
-      return;
-    }
-    void sessionAction(() => (async () => {
-      const entry = await sessionWait(() => resolveProvisionalHistoryEntry(thread));
-      if (entry === undefined) {
-        setSessionActionError(zhRef.current ? "会话记录仍在写入，请稍后重试" : "Conversation history is still being written; please try again shortly");
-        return;
-      }
-      requestArchiveThread(entry, thread.workspaceId);
-    })());
   };
 
   const openForkedSession = async (destination: ForkDestination, mode: ForkOpenMode): Promise<void> => {
@@ -2852,15 +2546,16 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       ...(draftId && { forkedFromSessionId: source }),
     });
     const child = isPreview && !draftId ? destination.previewThreadId : destination.sessionId;
-    if (source && child) forkTreeMemory(isPreview).recordFork(executionTarget.id, project, child, source);
-    if (draftId) composerDraftBook.bindSession(draftId, destination.sessionId);
-    if (isPreview && destination.previewThreadId && destination.hasMessages) registerPreviewForkThread(destination.previewThreadId, project, destination.keptItemIds?.length ?? 0, source, destination.originLeafId);
-    if (!isPreview) {
-      if (destination.hasMessages) provisionalStore.setCache(current => ({ ...current, [destination.sessionId]: {
-        workspaceId: project, sessionId: destination.sessionId as SessionId, title, titleState: "stable", running: false, submitted: true,
-      } }));
-      void refreshHistoryModels(project);
+    if (source && child) {
+      if (isPreview) previewDirectory?.memory.recordFork(directoryTarget, project, previewSessionId(child), previewSessionId(source));
+      else forkTreeMemory(false).recordFork(executionTarget.id, project, child, source);
     }
+    if (draftId) composerDraftBook.bindSession(draftId, destination.sessionId);
+    if (isPreview && destination.previewThreadId && destination.hasMessages) {
+      registerPreviewForkThread(destination.previewThreadId, project, destination.keptItemIds?.length ?? 0, source, destination.originLeafId);
+      previewDirectory?.refresh();
+    }
+    if (!isPreview) void refreshLegacyDirectory(project);
     const ref: ConversationRef = { targetId: executionTarget.id, workspaceId: project,
       ...(draftId ? { draftId } : {}),
       ...(isPreview ? { previewThreadId: destination.previewThreadId, previewProjectId: project } : { sessionId: destination.sessionId }) };
@@ -2874,27 +2569,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     } else {
       // Empty forks need no catalog row to be visible and own their draft.
       commitDockSelection({ target: executionTarget.id ?? "local", project, session: destination.sessionId });
-      onNewThread(); setSelectedProvisionalSessionId(destination.sessionId); onRoute("workbench");
+      onNewThread(); setSelectedBoundSessionId(destination.sessionId); onRoute("workbench");
       // Explicit locate includes empty transcripts; normal history.list does not.
-      const history = await client.query("history.list", { workspaceId: project, sessionId: destination.sessionId as SessionId, limit: 1 });
-      const entry = history.entries[0];
+      const entry = await locateHistoryEntry(client, destination.sessionId, project);
       if (entry && dockSelectionRef.current.session === destination.sessionId) {
         const handle = await client.command("session.resume", { threadId: entry.threadId });
         await waitReceipt(client, handle.requestId);
       }
     }
     showConversationActionNotice({ key: "forked", preview: isPreview, action: { key: "returnSource", run: async () => {
+      if (archiveStore.isPending(sourceRef)) return;
       if (mdi) {
         const existing = mdi.store.viewFor(sourceRef);
         if (existing) mdi.store.focus(existing.id);
-        else mdi.store.open(sourceRef, mdi.store.isWindowed() ? "float" : "current", undefined, viewedSourceTitle);
+        else mdi.store.openFromDirectory(sourceRef, viewedSourceTitle);
       } else if (isPreview) setPreviewThreadId(sourceRef.previewThreadId!);
-      else if (sourceEntry) await openHistoryEntry(sourceEntry, project);
+      else if (sourceEntry && "environmentId" in sourceEntry) await openHistoryEntry(sourceEntry, project);
       else {
         commitDockSelection({ target: executionTarget.id ?? "local", project, session: destination.sourceSessionId });
-        onNewThread(); setSelectedProvisionalSessionId(destination.sourceSessionId);
-        const history = await client.query("history.list", { workspaceId: project, sessionId: destination.sourceSessionId as SessionId, limit: 1 });
-        if (history.entries[0]) { const handle = await client.command("session.resume", { threadId: history.entries[0].threadId }); await waitReceipt(client, handle.requestId); }
+        onNewThread(); setSelectedBoundSessionId(destination.sourceSessionId);
+        const source = await locateHistoryEntry(client, destination.sourceSessionId, project);
+        if (source && !archiveStore.isPending(source, project)) {
+          const handle = await client.command("session.resume", { threadId: source.threadId });
+          await waitReceipt(client, handle.requestId);
+        }
       }
     } } });
   };
@@ -2907,14 +2605,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     adoptDraftSession({ sessionId, workspaceId: project, fromScope, clearThreadRef: true, submitted: true });
     await sessionWait(() => refreshHistoryModels(project as WorkspaceId));
     try {
-      const history = await sessionWait(() => client.query("history.list", {
-        workspaceId: project as WorkspaceId,
-        sessionId: sessionId as SessionId,
-        limit: PROJECT_THREADS_QUERY_MAX,
-        status: "active",
-      }));
-      const entry = history.entries.find((item) => item.sessionId === sessionId);
-      if (entry === undefined) return false;
+      const entry = await sessionWait(() => locateHistoryEntry(client, sessionId, project as WorkspaceId));
+      if (entry?.status !== "active") return false;
       if (mdi) onSelectThread(entry);
       else openHistoryEntry(entry);
       return true;
@@ -3085,7 +2777,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [scope, mdi?.active, window, archiveBusy, archivePending, toggleBottom, toggleSidebar, dialog, go, skillsOpen, paletteOpen, closePalette, openPalette, startNewChat]);
+  }, [scope, mdi?.active, window, archivePending, toggleBottom, toggleSidebar, dialog, go, skillsOpen, paletteOpen, closePalette, openPalette, startNewChat]);
 
   // macOS menu bar: the same actions as the shortcuts above plus a few menu-only ones.
   const runMenuCommand = useRef<(command: string) => void>(() => {});
@@ -3170,33 +2862,30 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           if (existingView.minimized) mdi.store.setWindow(existingView.id, { minimized: false });
           mdi.store.focus(existingView.id);
           openPanelOnDocument(existingDoc.id);
-          activityHub.markSessionRead(target.sessionId);
           triggerItemFocus();
           return;
         }
         const sameTarget = desiredTargetId === executionTarget.id;
         const resident = sameTarget ? residentRows.find((r) => String(r.sessionId) === target.sessionId) : undefined;
         const wsId = target.workspaceId ?? (resident?.workspaceId ? String(resident.workspaceId) : undefined);
-        const targetHistory = mdi.store.history(desiredTargetId).getWorkspaceSnapshot();
-        const existing = wsId
-          ? targetHistory[wsId]?.model?.entries.find((e) => String(e.sessionId) === target.sessionId)
-          : Object.values(targetHistory).flatMap((h) => h?.model?.entries ?? []).find((e) => String(e.sessionId) === target.sessionId);
+        const owner = realDirectory?.getTarget(desiredTargetId);
+        const projectId = (wsId as WorkspaceId | undefined) ?? owner?.findWorkspace(target.sessionId as SessionId);
+        const existing = projectId && owner?.getProject(projectId)?.getEntry(target.sessionId as SessionId);
         const resolvedTitle = existing?.title ?? resident?.title;
         const viewId = mdi.store.openFromDirectory(
           {
             targetId: desiredTargetId,
-            ...(wsId ? { workspaceId: wsId } : {}),
+            ...(projectId ? { workspaceId: projectId } : {}),
             sessionId: target.sessionId,
-            threadId: existing?.threadId ?? target.sessionId,
-            historyId: existing?.historyId ?? target.sessionId,
+            ...(existing && { threadId: existing.threadId, historyId: existing.historyId }),
           },
           resolvedTitle,
         );
+        if (!viewId) return;
         const openedDoc = mdi.store.documentFor(viewId);
         if (openedDoc && openedDoc.route !== route) mdi.store.updateDocument(openedDoc.id, { route });
         globalThis.window.dispatchEvent(new CustomEvent("omp:conversation-focus", { detail: viewId }));
         if (openedDoc) openPanelOnDocument(openedDoc.id);
-        activityHub.markSessionRead(target.sessionId);
         triggerItemFocus();
         return;
       }
@@ -3233,26 +2922,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (target.sessionId) {
       const resident = residentRows.find((r) => String(r.sessionId) === target.sessionId);
       const wsId = (target.workspaceId ?? resident?.workspaceId) as WorkspaceId | undefined;
-      const cache = projectHistories.cache;
-      const existing = wsId
-        ? cache[String(wsId)]?.model?.entries.find((e) => String(e.sessionId) === target.sessionId)
-        : Object.values(cache).flatMap((h) => h?.model?.entries ?? []).find((e) => String(e.sessionId) === target.sessionId);
-      const activityTime = resident?.lastActivityAt ?? new Date().toISOString();
-      const entry: SessionHistoryEntry = existing ?? {
-        historyId: target.sessionId as SessionHistoryEntry["historyId"],
-        threadId: target.sessionId as SessionHistoryEntry["threadId"],
-        environmentId: (desiredTargetId ?? "local") as SessionHistoryEntry["environmentId"],
-        sessionId: target.sessionId as SessionId,
-        ...(resident?.title ? { title: resident.title } : {}),
-        startedAt: activityTime,
-        lastActiveAt: activityTime,
-        messageCount: 0,
-        status: "active",
-      };
-      if (String(snapshot?.sessionId ?? "") !== target.sessionId || route !== state.route) {
-        void openHistoryEntry(entry, wsId);
+      const id = target.sessionId as SessionId;
+      const workspaceId = wsId ?? realDirectory?.getTarget(desiredTargetId)?.findWorkspace(id);
+      if (workspaceId && (snapshot?.sessionId !== id || route !== state.route)) {
+        const current = navigationGate.next();
+        void sessionAction(async () => {
+          const entry = await locateHistoryEntry(client, id, workspaceId);
+          if (entry && navigationGate.isCurrent(current)) await openHistoryEntry(entry, workspaceId);
+        });
       }
-      activityHub.markSessionRead(target.sessionId);
     }
     if (panel) dock.store.dispatch({ type: "open", panel });
     triggerItemFocus();
@@ -3296,7 +2974,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const [moveProjectBusy, setMoveProjectBusy] = useOwnerState(scope, false);
   const [moveProjectError, setMoveProjectError] = useOwnerState<string>(scope);
   const [removeProjectError, setRemoveProjectError] = useOwnerState<string>(scope);
-  const { openRenameDialog, renameOpen, renameBusy, setRenameOpen, renameValue, setRenameValue, submitRename: submitHostRename, renameError } = useSessionRename({ renameTargetSessionId, selected, renameTargetWorkspaceId, threadTitle, workspaceActionQueue, snapshot, can, client, refreshHistoryAfterTitle, patchSessionHistoryMetadata, setShellNotice, ensureWorkspaceActive,
+  const { openRenameDialog, renameOpen, renameBusy, setRenameOpen, renameValue, setRenameValue, submitRename: submitHostRename, renameError } = useSessionRename({ directory: realDirectory, renameTargetSessionId, selected, renameTargetWorkspaceId, threadTitle, workspaceActionQueue, snapshot, can, client, refreshHistoryAfterTitle: refreshHistoryModels, patchSessionHistoryMetadata, setShellNotice, ensureWorkspaceActive,
+    ...(mdi ? { withWorkspaceClient } : {}),
     renameChat: async (sessionId, title) => {
       const host = await sessionWait(() => fileTargets.readyClient(null));
       return sessionWait(() => withLocalChatSession(host, sessionId, async scoped => {
@@ -3310,6 +2989,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!previewMode.preview) { submitHostRename(generate); return; }
     if (previewRenameId.current && renameValue.trim()) {
       renamePreviewChat(previewRenameId.current, renameValue.trim());
+      previewDirectory?.refresh();
       setArchiveRevision(revision => revision + 1);
     }
     setRenameOpen(false);
@@ -3400,8 +3080,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         onWorkspacesChange(workspaces);
         for (const row of workspaces.workspaces) {
           if (before.has(row.workspaceId) && before.get(row.workspaceId) !== row.root) {
-            clearProjectHistory(row.workspaceId);
-            void sessionAction(() => refreshProjectHistory(row.workspaceId));
+            void sessionAction(() => refreshLegacyDirectory(row.workspaceId));
           }
         }
         setMoveProjectFor(null);
@@ -3424,14 +3103,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         const workspaces = await sessionWait(() => waitReceipt<WorkspaceListReadModel>(client, handle.requestId, null));
         composerDraftBook.deleteWorkspace(String(target.id), { includeSessions: deleteSessions });
         onWorkspacesChange(workspaces);
-        clearProjectHistory(target.id);
         collapseProject(target.id);
-        setProvisionalThreadsBySession(current => Object.fromEntries(
-          Object.entries(current).filter(([, row]) => row.workspaceId !== target.id),
-        ));
         if (dockSelectionRef.current.project === target.id) {
           onNewThread();
-          setSelectedProvisionalSessionId(undefined);
+          setSelectedBoundSessionId(undefined);
           if (!mdi) beginDockDraft(workspaces.activeWorkspaceId ?? null);
         }
         mdi?.store.removeProjectViews(executionTarget.id, target.id, workspaces.activeWorkspaceId);
@@ -3439,7 +3114,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         setShellNotice({ text: t("shell.removedProject", { name: target.name }), icon: "trash" });
       } catch (error) {
         setRemoveProjectError(hostErrorMessage(error, t("shell.removeProjectFailed")));
-        if (deleteSessions) void sessionAction(() => refreshProjectHistory(target.id));
+        if (deleteSessions) void sessionAction(() => refreshLegacyDirectory(target.id));
       } finally {
         setRemoveProjectBusy(false);
       }
@@ -3491,8 +3166,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
 
   const copyWorkspaceId = mdi?.document.ref.workspaceId ?? dockSelection.project ?? state.model.workspaces?.activeWorkspaceId;
   const copySessionId = selected?.sessionId ?? mdi?.document.ref.sessionId
-    ?? (viewedTitleSessionId && (provisionalThreadsBySession[String(viewedTitleSessionId)]?.submitted
-      || archiveTargetBase?.sessionId === viewedTitleSessionId) ? viewedTitleSessionId : undefined);
+    ?? (viewedTitleSessionId && archiveTargetBase?.sessionId === viewedTitleSessionId ? viewedTitleSessionId : undefined);
   const sessionCopyIdentity = useMemo(() => previewMode.preview
       ? previewThread && previewThread.thread.msgs > 0 ? {
           sessionId: previewSessionId(previewThread.thread.id),
@@ -3536,12 +3210,12 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     zh,
     t,
     untitledTitle: t("conversation.untitledSession"),
-    historyEntries: state.model.history?.entries ?? [],
+    historyEntries: recentHistory?.entries ?? [],
     unifiedProjects: unifiedProjects ?? [],
     ...(selectedProject ? { activeProjectName: selectedProject.name } : {}),
     inventory: paletteInventory,
     query: paletteQuery,
-  }), [chatAvailable, previewMode.preview, zh, state.model.history, unifiedProjects, selectedProject, paletteInventory, paletteQuery, t]);
+  }), [chatAvailable, previewMode.preview, zh, recentHistory, unifiedProjects, selectedProject, paletteInventory, paletteQuery, t]);
 
   const beginCrossTargetOpen = useCallback(() => {
     const store = mdi?.store;
@@ -3587,7 +3261,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       if (!current()) return false;
       if (mdi) {
         const ref = { targetId, workspaceId, draftId: createDraftId() };
-        if (options?.newChat && reuseEmptyDraft(targetId, workspaceId)) return true;
+        if (options?.newChat && reuseDirectoryDraft(targetId, workspaceId)) return true;
         return await openReadyConversation(mdi.store, targetClient, ref, {
           current,
           open: () => options?.newChat ? mdi.store.openFromDirectory(ref) : mdi.store.open(ref),
@@ -3618,7 +3292,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onWorkspacesChange,
     previewMode.preview,
     projectOpening,
-    reuseEmptyDraft,
+    reuseDirectoryDraft,
     selectProject,
     sessionCurrent,
     sessionWait,
@@ -3638,14 +3312,13 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     if (!item.targetId) return;
     void executionTarget.forgetRemoteWorkspace(item.targetId, String(item.workspaceId)).then(() => {
       projectList.collapse(item.key);
-      historyStoreForTarget(item.targetId).clear(item.workspaceId);
     }).catch(() => {
       setShellNotice({
         text: zhRef.current ? "移除远程项目记录失败" : "Failed to remove remote project bookmark",
         icon: "alert",
       });
     });
-  }, [executionTarget, historyStoreForTarget, projectList]);
+  }, [executionTarget, projectList]);
 
   const handleCreatedRemoteProject = useCallback(async (created: CreatedRemoteProjectResult) => {
     if (previewMode.preview) {
@@ -3665,35 +3338,25 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     }
   }, [beginCrossTargetOpen, executionTarget, fileTargets, mdi, previewMode.preview, sessionWait]);
 
-  const provisionalThreads = useMemo(() => Object.values(provisionalThreadsBySession), [provisionalThreadsBySession]);
   const chrome = useShellProps<ShellChrome>({
     sessionCopyIdentity,
     collapsed: mdi ? collapsed : !layout.sidebarShown,
     skillsOpen,
     explorerOpen,
-    expandedProjects,
-    projectHistories: projectHistoryCache,
     projectsLoading,
     ...(unifiedProjects !== undefined ? { unifiedProjects } : {}),
     connectingProjectKey,
     onOpenUnifiedProject: (item, options) => { void openUnifiedProject(item, options); },
     onForgetRemoteProject: forgetRemoteProject,
-    provisionalThreads,
-    activeDraftId: activeDraftId === undefined ? activeDraftRecord?.kind === "new-chat" ? activeDraftRecord.key : undefined : composerDraftOwner,
     onSelectDraft: openNewChatDraft,
     onDiscardDraft: discardNewChatDraft,
-    ...(selectedHistoryId === null && activeComposerOwner !== undefined
-      ? { activeProvisionalSessionId: activeComposerOwner as SessionId }
-      : {}),
     theme,
     sidebarWidth,
     splitRatio,
-    selectedHistoryId,
     selectedProject,
     skillsEnabledCount,
     previewProjectId,
     previewThreadId,
-    ...(previewDeckWait === undefined ? {} : { previewDeckWait }),
     onToggleSidebar: toggleSidebar,
     onToggleSkills: () => setSkillsOpen((value) => !value),
     onSkillsEnabledCount: setSkillsEnabledCount,
@@ -3702,16 +3365,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onResizeSidebar: setSidebarWidth,
     onResizeSplit: setSplitRatio,
     onSelectProject: selectProject,
-    onToggleProject: (project) => {
-      if (previewMode.preview && project.id !== CHAT_WORKSPACE_ID && !expandedProjects.has(project.id)) {
-        selectPreviewProject(project.id);
-        return;
-      }
-      projectList.toggle(sidebarProjectKey(project.id));
-    },
-    onLoadProjectHistory: (workspaceId) => {
-      if (!previewMode.preview) void sessionAction(() => loadProjectHistory(workspaceId as WorkspaceId, projectList.snapshot().limits[sidebarProjectKey(workspaceId)]));
-    },
     onSelectThread: (entry, workspaceId, branch, action = "switch") => {
       if (!branch || previewMode.preview) {
         void openHistoryEntry(entry, workspaceId);
@@ -3720,9 +3373,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       void sessionAction(() => workspaceActionQueue.enqueue(async () => {
         try {
           const target = branch.sessionId && branch.sessionId !== entry.sessionId
-            ? (await client.query("history.list", { ...(workspaceId ? { workspaceId } : {}), sessionId: branch.sessionId, limit: 1 })).entries.find(row => row.sessionId === branch.sessionId)
+            ? await locateHistoryEntry(client, branch.sessionId, workspaceId)
             : entry;
           if (!target) throw new Error(zhRef.current ? "找不到所选分支" : "The selected branch is unavailable");
+          if (archiveStore.isPending(target, workspaceId ?? contextWorkspaceId)) return;
           if (target.status === "archived") throw new Error(t("history.unarchiveFirst"));
           const request = pathRequestFor(target, branch, action);
           if (!request) {
@@ -3743,7 +3397,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         }
       }));
     },
-    onSelectProvisionalThread: openProvisionalThread,
     onPickProject: () => {
       void sessionAction(() => pickProject());
     },
@@ -3761,10 +3414,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onStartChatInProject: startNewChatInProject,
     onArchivePreviewThread: requestArchivePreview,
     onArchiveThread: requestArchiveThread,
-    onArchiveProvisionalThread: requestArchiveProvisionalThread,
-    onUnarchiveThread: unarchiveThread,
     onDeleteThread: (entry, workspaceId) => requestSidebarDelete({ kind: "real", entry, workspaceId }),
-    onDeleteProvisionalThread: thread => requestSidebarDelete({ kind: "provisional", thread }),
     onDeletePreviewThread: threadId => requestSidebarDelete({ kind: "preview", threadId }),
     onRenameThread: (target) => {
       if (previewMode.preview && pureChat) previewRenameId.current = previewThreadId;
@@ -3777,17 +3427,16 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     compactPending,
     onCancelCompact: cancelCompact,
     onExportThread: exportThread,
+    archivingIds,
     archiveTarget,
     archiveTargetReason,
-    residentSessionId,
-    onLoadMoreThreads: loadMoreThreads,
-    projectThreadLimits,
     hiddenPreviewThreads: previewHiddenThreads,
     onSelectPreviewProject: selectPreviewProject,
-    onSelectPreviewThread: (id, branch, action = "switch") => {
+    onSelectPreviewThread: (id, branch, action = "switch", projectId) => {
+      if (archiveStore.isPending({ previewThreadId: id })) return;
       const request = branch?.leafId ? { action, leafId: branch.leafId, sessionId: id, prompt: branch.firstPrompt } : undefined;
       if (mdi) {
-        const hit = findPreviewThread(id, zh);
+        const hit = findPreviewThread(id, zh, projectId);
         if (hit) {
           const ref = { targetId: executionTarget.id, workspaceId: hit.project.id, previewProjectId: hit.project.id, previewThreadId: id };
           if (request) mdi.store.requestPath(ref, request, hit.thread.title);
@@ -3798,7 +3447,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       }
       if (request) setPathRequest(request);
       setPreviewThreadId(id);
-      const hit = findPreviewThread(id, zh);
+      const hit = findPreviewThread(id, zh, projectId);
       if (hit) {
         setPreviewProjectId(hit.project.id);
         setSelectedProject({ id: hit.project.id, name: hit.project.name });
@@ -3857,6 +3506,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       composerRef.current?.focus();
     },
     draftSkills,
+    draftSkillSessionId,
     usedSkills,
   });
 
@@ -3866,13 +3516,33 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   };
   const windowAction = mdi?.store.actionFor(mdi.document.id);
   useEffect(() => {
-    if (!mdi?.active || !windowAction) return;
+    if (!mdi?.active || !windowAction || state.loading) return;
     mdi.store.takeAction(mdi.document.id);
-    if (windowAction.kind === "path") setPathRequest(windowAction.request);
+    if (windowAction.kind === "directory") {
+      const { action, target } = windowAction;
+      if (target.targetId !== executionTarget.id || target.workspaceId !== mdi.document.ref.workspaceId
+        || target.sessionId !== mdi.document.ref.sessionId || !realDirectory?.owns(target)) return;
+      if (action === "terminal") setBottomTab("terminal");
+      else if (action === "move") requestMoveProject(target.workspaceId);
+      else if (action === "remove") requestRemoveProject(target.workspaceId);
+      else if (action === "history") go("history");
+      else if (action === "continue" && target.kind === "thread" && target.sessionId) chrome.onContinueInProject?.(target.sessionId, target.title);
+      else if (target.kind === "thread" && target.sessionId) {
+        const { sessionId, threadId } = target;
+        void sessionAction(() => workspaceActionQueue.enqueue(async () => {
+          await sessionWait(() => ensureSelectedSessionActive(client, { selectedSessionId: sessionId, ...(threadId && { selectedThreadId: threadId }) }));
+          if (!sessionCurrent() || !realDirectory.owns(target)) return;
+          if (action === "fork") forkThread();
+          if (action === "handoff") await startHandoff();
+          if (action === "compact") compactThread({ sessionId, ...(threadId && { threadId }) });
+          if (action === "export") exportThread();
+        }).catch(() => setSessionActionError(t("sidebar.actionFailed"))));
+      }
+    } else if (windowAction.kind === "path") setPathRequest(windowAction.request);
     else if (windowAction.kind === "archive") requestArchiveThread(windowAction.entry, windowAction.workspaceId as WorkspaceId);
     else if (windowAction.kind === "delete") requestSidebarDelete({ kind: "real", entry: windowAction.entry, workspaceId: windowAction.workspaceId as WorkspaceId });
     else runThreadRowAction(windowAction.entry, windowAction.workspaceId as WorkspaceId, windowAction.kind);
-  }, [mdi?.active, windowAction?.id]);
+  }, [mdi?.active, windowAction?.id, state.loading]);
   useEffect(() => {
     if (!mdi || state.loading) return;
     const existing = mdi.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
@@ -3890,8 +3560,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     };
     mdi.store.updateDocument(mdi.document.id, { ref, title: threadTitle, projectName: previewMode.preview ? findPreviewProject(previewProjectId, zh)?.name : selectedProject?.name });
   }, [composerDraftBook, mdi?.document.id, threadTitle, dockSelection.project, selected?.sessionId, selected?.threadId, selected?.historyId, previewProjectId, previewThreadId, previewMode.preview, previewMode.preview ? zh : false, executionTarget.id, selectedProject?.name, state.loading]);
-  const canvasSessionId = selectedProvisionalSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId;
-  const canvasThreadId = selected?.threadId ?? mdi?.document.ref.threadId ?? (mdi ? undefined : state.bootstrap?.selected?.threadId);
+  const canvasSessionId = selectedBoundSessionId ?? selected?.sessionId ?? mdi?.document.ref.sessionId;
+  const canvasThreadId = selected?.threadId ?? mdi?.document.ref.threadId ?? (mdi || standaloneDraft ? undefined : state.bootstrap?.selected?.threadId);
   const draftPresetEditable = !previewMode.preview
     && mdi !== null
     && !creatingSession
@@ -3922,7 +3592,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const browserReveal = useLiveBrowserReopen({
     client,
     sessionId: pureChat ? undefined : browserChatId,
-    available: !pureChat && hubRuntimeConnected && state.clientState?.connection.resyncRequired !== true,
+    available: !pureChat && browserChatId === snapshot?.sessionId && hubRuntimeConnected && state.clientState?.connection.resyncRequired !== true,
     capabilities,
     agentBusy: snapshot?.isStreaming === true,
   });
@@ -4029,52 +3699,66 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onLayoutShift: flushDockHosts,
     avatarRef: railAvatarRef,
   });
-  const sidebarHistoryTargets = useShellProps<SidebarHistoryTargets>({
-    store: historyStoreForTarget,
-    readyClient: fileTargets.readyClient,
-    toggle: item => projectList.toggle(item.key),
-    showMore: item => { showMoreProjectThreads(item.key); },
-    open: async (item, entry, branch, action) => {
-      const { targetId, workspaceId } = item;
-      if (targetId === executionTarget.id) {
-        chrome.onSelectThread(entry, workspaceId, branch, action);
+  const directoryActions = useDirectoryActions({
+    directory, workspace: mdi?.store, targetId: executionTarget.id, chrome, go,
+    beginNavigation: () => confirmRouteChange("workbench") ? beginCrossTargetOpen() : () => false,
+    openRemoteSession: async (target, row, action, current) => {
+      const { targetId, workspaceId, sessionId, threadId } = row;
+      if (!threadId || !current()) return false;
+      const open = await sessionWait(() => target.command("workspace.open", { workspaceId }));
+      const model = await sessionWait(() => waitReceipt<WorkspaceListReadModel>(target, open.requestId));
+      if (!current()) return false;
+      executionTarget.reportCatalog(targetId, model);
+      const resume = await sessionWait(() => target.command("session.resume", { threadId }));
+      const resumed = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(target, resume.requestId));
+      if (!current() || !resumed.sessionId || (sessionId && sessionId !== resumed.sessionId)) return false;
+      await sessionWait(() => executionTarget.select(targetId));
+      if (row.kind === "path" && !(action === "switch" && row.branch.isActive)) {
+        setPathRequest({ action: action as PathAction, leafId: row.leafId, sessionId: row.sessionId, prompt: row.branch.firstPrompt });
+      }
+      return true;
+    },
+    desktopReason: shellAction ? t("common.opening") : !globalThis.ompStudioChrome?.openProjectInEditor
+      || !globalThis.ompStudioChrome.openProjectDirectory ? t("sidebar.desktopOnly") : undefined,
+    localFiles: (action, row) => {
+      const desktop = globalThis.ompStudioChrome;
+      if (action === "openEditor" && desktop?.openProjectInEditor) {
+        void runProjectShellAction("editor", () => desktop.openProjectInEditor!(row.workspaceId));
+      } else if (action === "reveal" && desktop?.openProjectDirectory) {
+        void runProjectShellAction("directory", async () => { await desktop.openProjectDirectory!(row.workspaceId); return { status: "opened" }; });
+      }
+    },
+    openBound: openBoundSession,
+    rename: row => openRenameDialog(row.title, { target: row }),
+    archive: row => {
+      if (previewDirectory && row.threadId) {
+        requestArchive({ kind: "preview", threadId: row.threadId, title: row.title, streaming: row.running, target: row });
         return;
       }
-      if (!confirmRouteChange("workbench")) return;
-      const current = beginCrossTargetOpen();
-      if (!current()) return;
-      const target = await sessionWait(() => fileTargets.readyClient(targetId));
-      if (!current()) return;
-      const request = pathRequestFor(entry, branch, action);
-      let sessionId = entry.sessionId;
-      if (!mdi || !sessionId) {
-        const open = await sessionWait(() => target.command("workspace.open", { workspaceId }));
-        const workspaces = await sessionWait(() => waitReceipt<WorkspaceListReadModel>(target, open.requestId));
-        executionTarget.reportCatalog(targetId, workspaces);
-        const resume = await sessionWait(() => target.command("session.resume", { threadId: entry.threadId }));
-        const resumed = await sessionWait(() => waitReceipt<OperatorStateSnapshot>(target, resume.requestId));
-        if (!resumed.sessionId || (sessionId && resumed.sessionId !== sessionId)) throw new Error("Resumed session does not match the selected conversation");
-        sessionId = resumed.sessionId;
+      const { sessionId, threadId, historyId, workspaceId, title, running } = row;
+      if (historyId && threadId) requestArchive({ kind: "real", target: row, workspaceId, streaming: running,
+        entry: { historyId, threadId, title, ...(sessionId && { sessionId }) } });
+      else if (sessionId) requestArchive({ kind: "bound", target: row, workspaceId, streaming: running, sessionId, title });
+    },
+    remove: row => requestSidebarDelete({ kind: "directory", row }),
+    discard: discardNewChatDraft,
+    pinChanged: row => {
+      if (row.targetId === executionTarget.id && row.workspaceId === contextWorkspaceId && row.sessionId) {
+        patchSessionHistoryMetadata(row.sessionId, { pinned: !row.pinned });
+        setArchiveRevision(value => value + 1);
       }
-      if (!mdi) {
-        await sessionWait(() => executionTarget.select(targetId));
-        if (request) setPathRequest(request);
-        return;
-      }
-      const title = sidebarThreadTitle(entry, undefined, translate(zhRef.current ? "zh" : "en", "conversation.untitledSession"));
-      const ref = { targetId, workspaceId, sessionId, threadId: entry.threadId, historyId: entry.historyId };
-      await openReadyConversation(mdi.store, target, ref, {
-        current,
-        open: () => request ? mdi.store.requestPath(ref, request, title) : mdi.store.openFromDirectory(ref, title),
-        zh: () => zhRef.current,
-      });
     },
   });
   const sidebarProps = useShellProps<ComponentProps<typeof AppSidebar>>({
-    state,
+    route: state.route,
+    runtime, runtimeSessionId: snapshot?.sessionId, hostError: state.hostError?.message,
+    managedSkillsAvailable: runtime?.status === "connected" && usableCapabilityManifest(
+      state.model.capabilities, state.clientState?.connection.capabilityManifest, state.bootstrap?.capabilityManifest,
+    )?.capabilities.some(row => row.id === "skills.managed.delete" && row.grade !== "unavailable") === true,
     chrome,
     client,
-    historyTargets: sidebarHistoryTargets,
+    directoryActions,
+    skillRequest,
     onRoute: go,
     updateBadge: navUpdate,
     onOpenAppUpdateDialog: openAppUpdateDialog,
@@ -4110,6 +3794,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   else if (snapshot?.isStreaming) mobileStatus = { tone: "running", label: zh ? "运行中" : "Running" };
   return (
     <Runtime195Provider value={runtime195}>
+    <LightLevelContext.Provider value={appSettings.light}>
     <AnnotationsProvider client={client} workspaceId={hubWorkspaceId} sessionId={viewedSessionId} runtimeSessionId={snapshot?.sessionId} onInsert={insertPreparedPrompt} ownerKey={mdi?.ownerKey}>
     <BrowserRevealProvider value={pureChat ? null : browserReveal}>
     <SessionReferencesProvider {...sessionReferences}>
@@ -4180,7 +3865,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
               />
             ) : null}
             {pageRoute !== "diagnostics" ? (
-              <RuntimeLossBanner
+              <HeaderRuntimeNotice
                 {...(runtime === undefined ? {} : { runtime })}
                 client={client}
                 preview={previewMode.preview}
@@ -4197,8 +3882,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
               {...(chatAvailable ? { onNewPureChat: newPureChat } : {})}
               {...(runtime ? { runtime } : {})}
               {...(snapshot ? { snapshot } : {})}
-              {...(state.model.home ? { home: state.model.home } : {})}
-              {...(state.model.history ? { history: state.model.history } : {})}
+              {...(recentHistory ? { history: recentHistory } : {})}
               {...(unifiedProjects ? { unifiedProjects } : {})}
               connectingProjectKey={connectingProjectKey}
               client={client}
@@ -4212,7 +3896,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             />
           ) : pageRoute === "history" ? (
             (() => {
-              const historyModel = historyAll ?? (historyWorkspaceId === contextWorkspaceId ? state.model.history : undefined);
+              const historyModel = historyAll ?? (historyWorkspaceId === contextWorkspaceId ? recentHistory : undefined);
               return (
                 <HistoryPage
                   nativeContext={{ sessionId:snapshot?.sessionId, available:hubRuntimeConnected, capabilities }}
@@ -4224,12 +3908,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
                   onOpenPreviewThread={chrome.onSelectPreviewThread}
                   active={state.route === "history"}
                   archiveRevision={archiveRevision}
-                  workspaceName={selectedProject?.name}
+                  workspaceName={historyWorkspaceId === CHAT_WORKSPACE_ID ? t("pureChat.group") : state.model.workspaces?.workspaces.find(row => row.workspaceId === historyWorkspaceId)?.name}
                   client={client}
+                  {...(mdi ? { withHistoryClient } : {})}
                   onImported={() => void sessionAction(() => refreshHistoryModels())}
                   onNativeResume={async (threadId, workspaceId) => {
+                    if (archiveStore.isPending({ threadId, workspaceId })) return;
                     try {
-                      const entry = await sessionWait(() => resumePreparedHistoryEntry(client, threadId, workspaceId, PROJECT_THREADS_QUERY_MAX,
+                      const entry = await sessionWait(() => resumePreparedHistoryEntry(client, threadId, workspaceId,
                         zhRef.current ? "会话已恢复，但目录尚未更新；请刷新会话历史。" : "The session resumed, but its history entry is not available yet. Refresh history."));
                       await sessionWait(() => openHistoryEntry(entry, workspaceId));
                     } catch (error) {
@@ -4237,16 +3923,20 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
                       throw error;
                     }
                   }}
-                  onImportedOpen={(sessionId, workspaceId) => { void sessionAction(() => client.query("history.list", { workspaceId, limit: PROJECT_THREADS_QUERY_MAX }).then(history => { const entry = history.entries.find(item => item.sessionId === sessionId); if (entry) void sessionAction(() => openHistoryEntry(entry, workspaceId)); else setSessionActionError(zhRef.current ? "导入的会话尚未出现在目录中，请刷新会话历史" : "Imported session is not yet available; refresh history"); })); }}
+                  onImportedOpen={(sessionId, workspaceId) => void sessionAction(async () => {
+                    const entry = await locateHistoryEntry(client, sessionId, workspaceId);
+                    if (entry) await openHistoryEntry(entry, workspaceId);
+                    else setSessionActionError(zhRef.current ? "导入的会话尚未出现在目录中，请刷新会话历史" : "Imported session is not yet available; refresh history");
+                  })}
                   {...(historyModel ? { history: historyModel } : {})}
                   onRoute={go}
                   onSelectThread={chrome.onSelectThread}
-                  onUnarchive={chrome.onUnarchiveThread}
+                  onUnarchive={unarchiveThread}
                   onDeleteSession={(entry, deleteManagedArtifacts = false) => deleteSessionThread(entry, deleteManagedArtifacts, historyWorkspaceId, true)}
                   onDeleteArchivedSessions={deleteArchivedSessions}
                   onDeletePreviewSessions={ids => recordPreviewDeletion(ids, true)}
                   deletedPreviewSessionIds={previewDeletedHistoryIds}
-                  deletedSessions={deletedSessions}
+                  deletedSessions={excludedHistoryIds}
                   sessionWillStop={entry => sessionWillStop(entry.sessionId)}
                   onRenameSession={entry => runThreadRowAction(entry, historyWorkspaceId, "rename")}
                   onPinSession={entry => runThreadRowAction(entry, historyWorkspaceId, "pin")}
@@ -4281,8 +3971,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             <EvaluationPage intent={evaluationIntent} onOpenModels={() => go("model-config")} onOpenDiagnostics={() => go("diagnostics")} client={client} sessionId={snapshot?.sessionId} workspaceId={hubWorkspaceId} available={hubRuntimeConnected} capabilities={capabilities} />
           ) : pageRoute === "model-config" ? (
             <ModelConfigPage key={mcNonce} client={modelClient} sessionId={modelConnection.sessionId} workspaceId={modelConnection.workspaceId}
+              capabilities={modelConnection.capabilities}
               runtimeAvailable={modelConnection.runtimeStatus === "connected"}
-              capabilities={modelClient === client ? capabilities : localVoiceCapabilities}
               remoteSession={modelClient === client ? undefined : { client, sessionId: snapshot?.sessionId, available: hubRuntimeConnected, capabilities }} />
           ) : pageRoute === "statistics" ? (
             <StatisticsPage workspaceId={contextWorkspaceId} sessionId={snapshot?.sessionId} client={client}/>
@@ -4296,8 +3986,6 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
               {...(localVoice ? { dictationClient: modelClient, dictationContext: { ...(modelConnection.sessionId === undefined ? {} : { sessionId: modelConnection.sessionId }), available: modelConnection.runtimeStatus === "connected", ...(localVoiceCapabilities ? { capabilities: localVoiceCapabilities } : {}) } } : {})}
               memoryTargetId={executionTarget.id}
               client={client}
-              predictionSessionId={snapshot?.sessionId}
-              predictionAvailable={capabilities?.capabilities.some(capability=>capability.id==="prediction.control"&&capability.grade!=="unavailable")??false}
               key={settingsNonce}
               {...(snapshot ? { approvalMode } : {})}
               onSetApprovalMode={setApprovalMode}
@@ -4330,7 +4018,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       {!mdi || mdi.active ? <><LuxAmbient /><LuxSpotlight enabled={appSettings.light === "vivid"} /></> : null}
       <div hidden={workbenchHidden} inert={workbenchHidden} ref={layout.rootRef} className={`app-body adaptive-workbench ${mdi ? "" : shellClass}`} data-layout-overlay={layout.overlay ?? undefined}>
         {layout.overlay ? <button type="button" className="layout-overlay-backdrop" aria-label={t("common.close")} onClick={layout.dismissOverlay} /> : null}
-        {mdi ? <SidebarFilesPanels chrome={chrome} client={client} active={!pureChat} /> : <AppSidebar {...sidebarProps} />}
+        {mdi ? <SidebarFilesPanels chrome={chrome} client={client} active={!pureChat} /> : <AppSidebar {...sidebarProps} directory={directory} />}
         <div className="main-col">
           <ConversationTitleSurface>
           <AppTopbar
@@ -4361,6 +4049,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             </div>
           )}
           <WorkbenchCanvas
+            draftWorktree={draftWorktree}
             sessionKind={pureChat ? "chat" : "agent"}
             chatAvailable={chatAvailable}
             chatSystemPrompt={mdi?.document.ref.chatSystemPrompt ?? snapshot?.chatSystemPrompt}
@@ -4371,19 +4060,18 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             workbenchVisible={!workbenchHidden && (!mdi || mdi.visible)}
             viewedSessionName={threadTitle}
             railMode={layout.railMode}
-            layoutOverlayDismiss={layout.dismissOverlay}
             onOpenWorktree={openManagedWorktree}
             state={state}
             client={client}
-            viewIdentity={previewMode.preview ? `preview:${previewThreadId}` : selectedProvisionalSessionId === undefined
+            viewIdentity={previewMode.preview ? `preview:${previewThreadId}` : selectedBoundSessionId === undefined
               ? (selectedHistoryId === null ? `live:${freshView}` : `history:${selectedHistoryId}`)
-              : `draft:${selectedProvisionalSessionId}`}
+              : `draft:${selectedBoundSessionId}`}
             {...(canvasSessionId === undefined ? {} : { selectedSessionId: canvasSessionId as string })}
             viewedAgents={viewedAgents}
             {...(canvasThreadId === undefined ? {} : { selectedThreadId: canvasThreadId as ThreadId })}
             waitForNewSession={waitForNewSession}
             ensureNewSession={ensureNewSession}
-            draftPresetEditable={draftPresetEditable}
+            draftPresetEditable={standaloneDraft || draftPresetEditable}
             {...(draftPreset === undefined ? {} : { draftPreset })}
             onDraftPresetChange={changeDraftPreset}
             {...(draftPresetEditable && canvasSessionId !== undefined ? { retryDraftPreset } : {})}
@@ -4396,13 +4084,18 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             onSelectPreviewProject={chrome.onSelectPreviewProject}
             onSelectPreviewThread={chrome.onSelectPreviewThread}
             onSelectThread={openHistoryEntry}
+            onInspectSkill={name => {
+              if (chrome.collapsed) toggleSidebar();
+              setSkillRequest({ name });
+              setSkillsOpen(true);
+            }}
             onBranchedSession={selectBranchedSession}
             onForkedSession={openForkedSession}
             forkNonce={forkNonce}
             pathRequest={pathRequest}
             onPathConsumed={() => setPathRequest(undefined)}
-            onTreeChanged={() => { if (!previewMode.preview) void sessionAction(() => refreshHistoryModels(currentSessionWorkspaceId)); }}
-            hiddenPreviewThreads={chrome.hiddenPreviewThreads}
+            onTreeChanged={() => { void refreshLegacyDirectory(currentSessionWorkspaceId); }}
+            hiddenRecentIds={hiddenRecentIds}
             sideOpen={mdi ? sideOpen : layout.sideShown}
             panelWidth={panelWidth}
             onResizePanel={setPanelWidth}
@@ -4427,12 +4120,11 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             fileViewerActions={fileViewerActions}
             onDraftSkillsChange={onDraftSkillsChange}
             onUsedSkillsChange={onUsedSkillsChange}
-            onSessionTitleMaybeChanged={() => refreshSessionTitles(selectedProject?.id as WorkspaceId | undefined)}
-            onProvisionalSessionChange={onProvisionalSessionChange}
+            onHistoryMutation={() => { void refreshLegacyDirectory(currentSessionWorkspaceId); }}
             onPinCompleted={refreshPinnedHistory}
             onSlashUi={applySlashUi}
             btwSession={btwSession}
-            onBtwDemoNext={() => setBtwDemoRound((round) => (round + 1) % PREVIEW_BTW_SNAPSHOTS.length)}
+            onBtwDemoNext={() => setBtwDemoRound(round => round + 1)}
             onBtwPreviewAsk={() => setBtwDemoRound(0)}
             compactPending={compactPending}
             onCompactThread={chrome.onCompactThread}
@@ -4544,13 +4236,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
                 <span className="create-project-kicker">THREAD</span>
                 <h2 id="archiveThreadTitle">{t("conversation.confirmArchive")}</h2>
                 <p className="create-branch-sub">
-                  {t("conversation.confirmArchiveDesc", { name: archivePending.kind === "preview" ? archivePending.title : (archivePending.entry.title ?? t("conversation.untitledSession")) })}
+                  {t("conversation.confirmArchiveDesc", { name: archivePending.kind === "preview" ? findPreviewThread(archivePending.threadId, zh, archivePending.target?.workspaceId)?.thread.title ?? archivePending.title
+                    : archivePending.kind === "bound" ? archivePending.title : (archivePending.entry.title ?? t("conversation.untitledSession")) })}
                 </p>
                 {archiveConfirmIsStreaming(archivePending, snapshot) ? (
                   <p className="create-branch-sub">{t("conversation.confirmArchiveStreaming")}</p>
                 ) : null}
               </div>
-              <button type="button" className="icon-btn" aria-label={t("common.close")} disabled={archiveBusy} onClick={closeArchiveConfirm}><Icon name="x" /></button>
+              <button type="button" className="icon-btn" aria-label={t("common.close")} onClick={closeArchiveConfirm}><Icon name="x" /></button>
             </div>
             <div className="create-project-body">
               <p className="create-branch-hint">
@@ -4559,17 +4252,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
                   : t("conversation.archiveRealNote")}
               </p>
               <label className="archive-confirm-option">
-                <input type="checkbox" checked={archiveSuppressChecked} disabled={archiveBusy} onChange={event => setArchiveSuppressChecked(event.target.checked)} />
+                <input type="checkbox" checked={archiveSuppressChecked} onChange={event => setArchiveSuppressChecked(event.target.checked)} />
                 <span>{t("conversation.archiveSuppressFiveMinutes")}</span>
               </label>
-              {archiveError ? <div className="create-project-error" role="alert"><Icon name="alert" extra="sm" />{archiveError}</div> : null}
+
             </div>
             <div className="create-project-foot">
-              <button type="button" className="btn outline" disabled={archiveBusy} onClick={closeArchiveConfirm}>{t("common.cancel")}</button>
-              <button type="button" className="btn primary" autoFocus disabled={archiveBusy} onClick={confirmArchive}>
-                {archiveBusy
-                  ? <><span className="spinner" aria-hidden="true" />{archiveConfirmIsStreaming(archivePending, snapshot) ? t("conversation.stoppingAndArchiving") : t("history.archiveSession")}</>
-                  : t("history.archiveSession")}
+              <button type="button" className="btn outline" onClick={closeArchiveConfirm}>{t("common.cancel")}</button>
+              <button type="button" className="btn primary" autoFocus onClick={confirmArchive}>
+                {t("history.archiveSession")}
               </button>
             </div>
           </section>
@@ -4638,6 +4329,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             const fork = getPreviewConversationTree(continueChat.sessionId, zh).fork("head");
             registerPreviewFork(fork.tree);
             registerPreviewForkThread(fork.tree.id, project, fork.keptItemIds.length);
+            previewDirectory?.refresh();
             mdi.store.openFromDirectory({ targetId: null, workspaceId, previewProjectId: project, previewThreadId: fork.tree.id }, continueChat.title);
             return;
           }
@@ -4647,7 +4339,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             return waitReceipt<CommandResult<"session.fork">>(scoped, handle.requestId);
           }, t("pureChat.updateHost")));
           expandProject(workspaceId);
-          void refreshProjectHistory(workspaceId);
+          void refreshLegacyDirectory(workspaceId);
           mdi.store.openFromDirectory({ targetId: null, workspaceId: result.newWorkspaceId ?? workspaceId, sessionKind: "agent", sessionId: result.newSessionId }, result.title ?? continueChat.title);
         }} />}
       {removeProjectFor !== null ? (
@@ -4677,6 +4369,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     </SessionReferencesProvider>
     </BrowserRevealProvider>
     </AnnotationsProvider>
+    </LightLevelContext.Provider>
     </Runtime195Provider>
   );
 }

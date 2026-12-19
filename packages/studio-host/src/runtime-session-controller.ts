@@ -9,9 +9,8 @@ import type {
   ConversationOpenResult,
   ConversationTarget,
   ConversationTranscriptPage,
+  SessionTranscriptReadBlockInput, SessionTranscriptReadBlockResult, TranscriptContentCursor,
   OpaqueCursor,
-  PredictionQuery,
-  PredictionResult,
   RuntimeEpoch,
   RuntimeId,
   SessionId,
@@ -296,14 +295,12 @@ export class StudioRuntimeSessionController {
     return () => this.#computerListeners.delete(listener);
   }
 
-  async predict(input:PredictionQuery):Promise<PredictionResult> {
-    const snapshot=this.bridge.projectionSnapshot();
-    if(!snapshot || snapshot.sessionId!==input.sessionId)throw new StudioHostError("OUTCOME_UNKNOWN","Prediction session unavailable");
-    return this.bridge.predict(input);
+  readBlock(input: SessionTranscriptReadBlockInput, signal?: AbortSignal): Promise<SessionTranscriptReadBlockResult> {
+    return this.bridge.readBlock(input, signal);
   }
 
   async readTranscript(
-    input: { readonly cursor?: OpaqueCursor; readonly limit?: number } = {},
+    input: { readonly cursor?: OpaqueCursor; readonly contentCursor?: TranscriptContentCursor; readonly limit?: number } = {},
   ): Promise<ConversationTranscriptPage> {
     const snapshot = this.bridge.projectionSnapshot();
     if (snapshot === undefined) {
@@ -357,6 +354,7 @@ export class StudioRuntimeSessionController {
    * snapshot session.
    */
   async readAgentConversation(input: {
+    readonly contentCursor?: TranscriptContentCursor;
     readonly agentId: string;
     readonly cursor?: OpaqueCursor;
     readonly limit?: number;

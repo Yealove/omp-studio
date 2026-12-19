@@ -3,8 +3,12 @@ import { mkdtemp, mkdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createPackage } from "@electron/asar";
+import { finished } from "node:stream/promises";
+import { writeDesktopApp } from "./fixtures/desktop-app.mjs";
+import { auditDesktopEntries } from "./audit-desktop.mjs";
 
-import { assertWindowsPtyHelper, auditInstallerOutput, findInstallerExecutable, findPrivateKeyFiles } from "./audit-installer.mjs";
+import { assertWindowsPtyHelper, assertWindowsSnapLayoutAddon, auditInstallerOutput, findInstallerExecutable, findPrivateKeyFiles } from "./audit-installer.mjs";
 
 test("Windows x64 packaging must retain the WinPTY helper outside asar", async () => {
   const unpacked = await mkdtemp(join(tmpdir(), "omp-audit-winpty-"));
@@ -19,6 +23,17 @@ test("Windows x64 packaging must retain the WinPTY helper outside asar", async (
   assert.doesNotThrow(() => assertWindowsPtyHelper(unpacked, "x64"));
   // Windows ARM64 starts at Windows 11 and uses ConPTY, not the x64 WinPTY helper.
   assert.doesNotThrow(() => assertWindowsPtyHelper(join(unpacked, "arm64"), "arm64"));
+});
+
+test("Windows packaging must retain the win32-snap-layout N-API addon outside asar", async () => {
+  const unpacked = await mkdtemp(join(tmpdir(), "omp-audit-snap-"));
+  assert.throws(() => assertWindowsSnapLayoutAddon(unpacked), /win32-snap-layout\.node is missing/u);
+  const directory = join(unpacked, "resources", "app.asar.unpacked", "dist", "native");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "win32-snap-layout.node"), "packaged-addon-fixture");
+  assert.throws(() => assertWindowsSnapLayoutAddon(unpacked), /win32-process\.node is missing/u);
+  await writeFile(join(directory, "win32-process.node"), "packaged-addon-fixture");
+  assert.doesNotThrow(() => assertWindowsSnapLayoutAddon(unpacked));
 });
 
 test("the installer audit selects the current version and architecture even when older Setup files remain", async () => {
@@ -53,22 +68,46 @@ test("auditInstallerOutput fails closed when the renderer extraResources tree is
   );
 });
 
+test("Windows rejects a packaged desktop with no shared Host even when the preload is present", async () => {
+  const output = await mkdtemp(join(tmpdir(), "omp-audit-host-"));
+  const unpacked = join(output, "win-unpacked");
+  const resources = join(unpacked, "resources");
+  const renderer = join(resources, "renderer", "dist");
+  await mkdir(renderer, { recursive: true });
+  await writeFile(join(unpacked, "OMP Studio.exe"), "app");
+  await writeFile(join(renderer, "index.html"), '<meta http-equiv="Content-Security-Policy">');
+  const app = join(output, "source");
+  writeDesktopApp(app);
+  await rename(join(app, "dist/web-host"), join(output, "excluded"));
+  await finished(await createPackage(app, join(resources, "app.asar")));
+  assert.throws(() => auditInstallerOutput(output), /dist\/web-host\/host\.mjs/u);
+});
+
+test("both Hosts need the matching archive Worker in the shipped application", async () => {
+  const resources = await mkdtemp(join(tmpdir(), "omp-audit-worker-"));
+  const app = join(resources, "app");
+  const worker = writeDesktopApp(app);
+  const inspect = () => auditDesktopEntries(resources, { allowLoose: true });
+  inspect();
+  await writeFile(join(app, "dist/remote-host", worker), "stale worker");
+  assert.throws(inspect, /checksum mismatch: archive-worker/u);
+  await rename(join(app, "dist/web-host", worker), join(resources, "excluded"));
+  assert.throws(inspect, /web-host\/archive-worker/u);
+});
+
 test("auditInstallerOutput fails when trusted-keys.json is missing", async () => {
   const { readFileSync } = await import("node:fs");
   const { SERIES_JSON_PATH, VENDOR_CODING_AGENT_PACKAGE_JSON, deriveRuntimeVersion } = await import("./runtime-artifact.mjs");
   const output = await mkdtemp(join(tmpdir(), "omp-audit-no-tk-"));
   const unpacked = join(output, "win-unpacked");
   await mkdir(join(unpacked, "resources", "renderer", "dist"), { recursive: true });
-  await mkdir(join(unpacked, "resources", "app.asar.unpacked", "dist"), { recursive: true });
   await writeFile(join(unpacked, "OMP Studio.exe"), "fake-exe\n");
   await writeFile(join(output, "OMP-Studio-Setup-0.1.0-win-x64.exe"), "fake-setup\n");
   await writeFile(
     join(unpacked, "resources", "renderer", "dist", "index.html"),
     '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"></head></html>',
   );
-  await writeFile(join(unpacked, "resources", "app.asar.unpacked", "dist", "preload.cjs"), "preload");
-  await mkdir(join(unpacked, "resources", "app"), { recursive: true });
-  await writeFile(join(unpacked, "resources", "app", "package.json"), JSON.stringify({ main: "./dist/src/main.js" }));
+  writeDesktopApp(join(unpacked, "resources", "app"));
 
   const series = JSON.parse(readFileSync(SERIES_JSON_PATH, "utf8"));
   const vendorPkg = JSON.parse(readFileSync(VENDOR_CODING_AGENT_PACKAGE_JSON, "utf8"));
@@ -99,16 +138,13 @@ test("auditInstallerOutput fails when a trusted key contains a private key marke
   const output = await mkdtemp(join(tmpdir(), "omp-audit-priv-tk-"));
   const unpacked = join(output, "win-unpacked");
   await mkdir(join(unpacked, "resources", "renderer", "dist"), { recursive: true });
-  await mkdir(join(unpacked, "resources", "app.asar.unpacked", "dist"), { recursive: true });
   await writeFile(join(unpacked, "OMP Studio.exe"), "fake-exe\n");
   await writeFile(join(output, "OMP-Studio-Setup-0.1.0-win-x64.exe"), "fake-setup\n");
   await writeFile(
     join(unpacked, "resources", "renderer", "dist", "index.html"),
     '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"></head></html>',
   );
-  await writeFile(join(unpacked, "resources", "app.asar.unpacked", "dist", "preload.cjs"), "preload");
-  await mkdir(join(unpacked, "resources", "app"), { recursive: true });
-  await writeFile(join(unpacked, "resources", "app", "package.json"), JSON.stringify({ main: "./dist/src/main.js" }));
+  writeDesktopApp(join(unpacked, "resources", "app"));
 
   const series = JSON.parse(readFileSync(SERIES_JSON_PATH, "utf8"));
   const vendorPkg = JSON.parse(readFileSync(VENDOR_CODING_AGENT_PACKAGE_JSON, "utf8"));
@@ -149,7 +185,6 @@ test("auditInstallerOutput fails when packaged package.json main entrypoint is i
   const output = await mkdtemp(join(tmpdir(), "omp-audit-main-"));
   const unpacked = join(output, "win-unpacked");
   await mkdir(join(unpacked, "resources", "renderer", "dist"), { recursive: true });
-  await mkdir(join(unpacked, "resources", "app.asar.unpacked", "dist"), { recursive: true });
   await mkdir(join(unpacked, "resources", "app"), { recursive: true });
   await writeFile(join(unpacked, "OMP Studio.exe"), "fake-exe\n");
   await writeFile(join(output, "OMP-Studio-Setup-0.1.0-win-x64.exe"), "fake-setup\n");
@@ -157,7 +192,6 @@ test("auditInstallerOutput fails when packaged package.json main entrypoint is i
     join(unpacked, "resources", "renderer", "dist", "index.html"),
     '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"></head></html>',
   );
-  await writeFile(join(unpacked, "resources", "app.asar.unpacked", "dist", "preload.cjs"), "preload");
   await writeFile(join(unpacked, "resources", "app", "package.json"), JSON.stringify({ main: "./invalid.js" }));
 
   assert.throws(

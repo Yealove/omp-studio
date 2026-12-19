@@ -4,6 +4,7 @@ import { nextBrowserReference, serializeBrowserReference } from "./browserRefere
 import { gitCommitReferenceLabel, nextGitCommitReference, serializeGitCommitReference } from "./gitCommitReference";
 import type { ComposerChip, ComposerDoc, ComposerNode, ComposerSnapshot, PromptImage } from "./types";
 import { isZh } from "../i18n";
+import { SKILL_TOKEN_RE } from "../skills/skillUsage";
 import { nextSessionReference, sessionChipWire, sessionReferenceChip, sessionReferenceLabel, SESSION_REFERENCE_START } from "./sessionReference";
 import { nextSessionUri, referenceProse } from "./sessionUri";
 import { emptyDoc, emptySnapshot, fileLabel, newChipId } from "./types";
@@ -129,11 +130,6 @@ export function snapshotFromTextAndImages(
   return snapshotFromDoc({ nodes });
 }
 
-export function docIsEmpty(doc: ComposerDoc): boolean {
-  if (doc.nodes.length === 0) return true;
-  return doc.nodes.every((node) => node.type === "text" && node.value.trim().length === 0);
-}
-
 export function snapshotIsEmpty(snapshot: ComposerSnapshot): boolean {
   if (snapshot.doc.nodes.some((node) => node.type === "chip")) return false;
   return snapshot.text.trim().length === 0 && snapshot.images.length === 0;
@@ -142,7 +138,6 @@ export function snapshotIsEmpty(snapshot: ComposerSnapshot): boolean {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/iu;
 const MENTION_BOUNDARY = /[\s([{<"'`]/u;
 const IMAGE_TOKEN_RE = /\[(?:图|Img)(\d+)\]/gu;
-const SKILL_TOKEN_RE = /\/skill:([^\s/]+(?:\/[^\s/]+)?)(?=\s|$)/gu;
 const MENTION_TOKEN_RE = /@(?:"([^"]+)"|'([^']+)'|([^\s@]+))/gu;
 
 function isMentionBoundary(text: string, index: number): boolean {
@@ -272,7 +267,7 @@ function nextSerializedToken(text: string, from: number, zh: boolean, session: C
       label: defaultImageChipLabel(Number(image[1]), zh),
     });
   }
-  const skill = firstMatch(SKILL_TOKEN_RE.source, "gu", text, from, (match) => isSkillBoundary(text, match.index));
+  const skill = firstMatch(SKILL_TOKEN_RE.source, "gu", text, from);
   if (skill?.index !== undefined && skill[1] !== undefined) {
     consider(skill.index, skill.index + skill[0].length, {
       id: newChipId(),
@@ -375,5 +370,5 @@ export function normalizeDoc(doc: ComposerDoc): ComposerDoc {
       nodes.push(node);
     }
   }
-  return nodes.length === 0 ? emptyDoc() : { nodes };
+  return nodes.length === 0 ? emptyDoc() : { ...doc, nodes };
 }

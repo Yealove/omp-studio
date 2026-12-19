@@ -22,23 +22,12 @@ export function shouldRecordShellEvent(event: ClientEvent): boolean {
     const kind = event.update.kind;
     return kind !== "conversation.message.delta" && kind !== "conversation.tool.updated";
   }
-  return event.kind !== "btw.changed" && event.kind !== "telemetry.changed" && event.kind !== "state.changed";
+  return event.kind !== "btw.changed" && event.kind !== "telemetry.changed"
+    && event.kind !== "state.changed" && event.kind !== "history.changed";
 }
 
 export function toShellEventLogEntry(event: ClientEvent): ShellEventLogEntry {
   return { cursor: event.cursor, kind: event.kind, occurredAt: event.occurredAt };
-}
-
-/** Restore saved chrome when leaving preview even if the layout scope is unchanged. */
-export function layoutRestoreNeeded(input: {
-  readonly preview: boolean;
-  readonly rememberLayout: boolean;
-  readonly leavingPreview: boolean;
-  readonly appliedScope: string | null;
-  readonly layoutScope: string;
-}): boolean {
-  if (input.preview || !input.rememberLayout) return false;
-  return input.leavingPreview || input.appliedScope !== input.layoutScope;
 }
 
 /**

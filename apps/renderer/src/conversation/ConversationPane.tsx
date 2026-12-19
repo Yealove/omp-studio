@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useS
 import type { StudioAgentSnapshot } from "@omp-studio/studio-protocol";
 import { Icon } from "../icons";
 import { ActivityLine } from "./ActivityLine";
+import { LeavingSlot } from "./messageMotion";
 import { ConvoTranscript } from "./ConvoTranscript";
 import { ConversationSkeleton } from "./ConversationSkeleton";
 import { ConversationMinimap } from "./ConversationMinimap";
@@ -21,7 +22,7 @@ import { RootBranchBanner, type ConversationTreeActionsProps } from "./BranchNav
 import { resetConversation, tagTimelineStructure, tailStreaming, timelineShapeToken, timelineStructureToken, type ConversationState, type TimelineRow, withCompactingRow } from "./conversationViewModel";
 import { isRetryTranscriptNotice } from "./activityStatus";
 import { isTransientStatusNotice } from "./transientStatusNotice";
-import type { SubagentHubTarget } from "./toolMeta";
+import type { SubagentHubTarget } from "./subagentMeta";
 import { PlanCreatedCard, type PlanCreatedLink } from "../deck/PlanCreatedCard";
 import { useConversationViewLease } from "./conversationViews";
 import { useConversationView } from "../conversationWorkspace/Context";
@@ -234,7 +235,12 @@ export function ConversationPane({
   const restoreAnchor = !!readingAnchor(readingMemory?.reading, state.identity?.sessionId);
   // 派生自 props 的状态：在 render 内 dispatch（React 官方许可的模式），让新阶段与
   // 新快照落进同一次提交——否则总有一帧画着「上一阶段该画的东西」，那一帧就是硬切。
-  if (switchKey !== switchState.key) {
+  const sendingHere = hasBody && state.pendingUsers.length > 0;
+  if (sendingHere && (switchKey !== switchState.key || switchState.phase !== "idle")) {
+    // The editor and its first user row are the same document. Do not hold
+    // either behind the previous welcome surface or a history transition.
+    dispatchSwitch({ type: "cached", key: switchKey, restoreAnchor: false });
+  } else if (switchKey !== switchState.key) {
     // 欢迎面 → 欢迎面（新建会话回执把 identity 从 null 换成新会话）：屏上的面没变，
     // 走 identity 过场会把同一块欢迎页淡出再淡入，看起来就是闪一下重载。
     if (showWelcome && (painted.current === null || painted.current.welcome)) {
@@ -416,7 +422,7 @@ export function ConversationPane({
   ) : showWelcome ? (
     <>
       {welcome}
-      {activity === undefined ? null : <ActivityLine {...activity} />}
+      <LeavingSlot key={switchKey} value={activity} className="msg-leaving">{(shown) => <ActivityLine {...shown} />}</LeavingSlot>
       {afterActivity}
     </>
   ) : (
@@ -455,8 +461,8 @@ export function ConversationPane({
           {welcome ?? <EmptyConversation state={state} demo={demo} zh={zh} />}
           {planLink === undefined || planLink.attachEvenWithoutPropose !== true ? null : (
             <PlanCreatedCard
+              {...planLink}
               title={planLink.title ?? "Plan"}
-              onOpen={planLink.onOpen}
               {...(planLink.demo === true || demo === true ? { demo: true } : {})}
             />
           )}
@@ -488,7 +494,7 @@ export function ConversationPane({
       {state.hydrateStatus === "resyncing" ? (
         <div className="convo-notice info" role="status">{zh ? "正在同步" : "Syncing"}</div>
       ) : null}
-      {activity === undefined ? null : <ActivityLine {...activity} />}
+      <LeavingSlot key={switchKey} value={activity} className="msg-leaving">{(shown) => <ActivityLine {...shown} />}</LeavingSlot>
       {afterActivity}
     </>
   );
@@ -573,6 +579,7 @@ export function ConversationPane({
         scrollerRef={scrollerRef}
         preview={demo}
         busy={visualStreaming}
+        follow={scroll.follow}
         onNavigateStart={scroll.detachFromLatest}
         onJumpToLatest={scroll.jumpToLatest}
       />

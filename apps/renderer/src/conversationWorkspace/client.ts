@@ -8,9 +8,15 @@ import { activeLanguage } from "../i18n";
 import type { ConversationRef } from "./model";
 import type { ConversationWorkspaceStore } from "./store";
 
-type StatefulClient = StudioClient & { getState?(): ClientState; onState?(listener: (state: ClientState) => void): Unsubscribe; transportLost?(reason: string): void; resync?(): Promise<ClientBootstrap> };
+type StatefulClient = StudioClient & { currentBootstrap?(): ClientBootstrap | undefined; getState?(): ClientState; onState?(listener: (state: ClientState) => void): Unsubscribe; transportLost?(reason: string): void; resync?(): Promise<ClientBootstrap> };
 const initializations = new WeakMap<StudioClient, Promise<ClientBootstrap>>();
 export function initializeConversationClient(client: StudioClient) {
+  const target = client as StatefulClient;
+  // Stateful transports refresh this baseline themselves on reconnect.
+  if (target.currentBootstrap) {
+    const current = target.currentBootstrap();
+    return current ? Promise.resolve(current) : target.bootstrap();
+  }
   let pending = initializations.get(client);
   if (!pending) {
     pending = client.bootstrap();
@@ -24,6 +30,30 @@ export async function resyncConversationClient(client: StudioClient) {
   const result = await ((client as StatefulClient).resync?.() ?? client.bootstrap());
   initializations.set(client, Promise.resolve(result));
   return result;
+}
+
+const documentScopes = new WeakMap<StudioClient, ConversationRef>();
+export function projectsSession(client: StudioClient, ref: ConversationRef) {
+  const scope = documentScopes.get(client);
+  return scope && scope.targetId === ref.targetId && scope.workspaceId === ref.workspaceId
+    && ref.sessionId !== undefined && (client as StatefulClient).getState?.().entities.snapshot?.sessionId === ref.sessionId;
+}
+
+const submitTargets = new WeakMap<StudioClient, () => StudioClient | Promise<StudioClient>>();
+export function onAuthorityRestored(client: StudioClient, refresh: () => void) {
+  const target = client as StatefulClient;
+  let previous = target.getState?.().connection;
+  return target.onState?.(({ connection }) => {
+    if (connection === previous) return;
+    const restored = previous && !connection.resyncRequired && connection.phase === "bootstrapped"
+      && (previous.resyncRequired || connection.authorityEpoch !== previous.authorityEpoch);
+    previous = connection;
+    if (restored) refresh();
+  });
+}
+
+export async function conversationAuthority(client: StudioClient) {
+  return await (submitTargets.get(client)?.() ?? client);
 }
 
 export function createDocumentConversationClient(ref: ConversationRef, { target, resolveTarget, demo = false, zh }: {
@@ -46,6 +76,8 @@ export function createDocumentConversationClient(ref: ConversationRef, { target,
     const shared = acquireProjectReads(resolved, workspaceId);
     return { client: opened, owned: true, project: shared.reads, releaseProject: shared.release };
   }, !!sessionId && !demo, project, !demo, archive);
+  documentScopes.set(client, ref);
+  if (!demo) submitTargets.set(client, resolveTarget);
   if (!demo && target) bindConnectionReads(client, target);
   return client;
 }
@@ -54,7 +86,7 @@ export function createDocumentConversationClient(ref: ConversationRef, { target,
  * document adopts this same client, including its bootstrap and subscriptions. */
 export async function openReadyConversation(store: ConversationWorkspaceStore, target: StudioClient, ref: ConversationRef, { current, open, zh }: {
   current(): boolean;
-  open(): string;
+  open(): string | null;
   zh(): boolean;
 }): Promise<boolean> {
   if (!current()) return false;
@@ -66,21 +98,22 @@ export async function openReadyConversation(store: ConversationWorkspaceStore, t
     if (!current()) return false;
     const mounted = store.clientForConversation(ref);
     if (existing && mounted !== existing) return false;
-    store.batch(() => {
+    return store.batch(() => {
       const viewId = open();
+      if (!viewId) return false;
       if (!mounted) {
         store.prepareDocumentClient(viewId, client);
         handedOff = true;
       }
+      return true;
     });
-    return true;
   } finally {
     if (!existing && !handedOff) await client.close().catch(() => {});
   }
 }
 
 function firstTranscriptPage(input: QueryInput<"session.transcript.readPage">): boolean {
-  return !input.cursor && !input.agentId && (input.limit ?? CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT) === CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT;
+  return !input.cursor && !input.contentCursor && !input.agentId && (input.limit ?? CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT) === CONVERSATION_LIMITS.TRANSCRIPT_LIMIT_DEFAULT;
 }
 
 export function createConversationClient(open: () => Promise<{ client: StudioClient; owned: boolean; project?: ProjectReads; releaseProject?: () => void }>, waitForBody = false, cachedProject?: ProjectReads, allowRootProject = false, archive?: { target: StudioClient; workspaceId: import("@omp-studio/client-contract").WorkspaceId; sessionId?: import("@omp-studio/client-contract").SessionId }): StatefulClient {
@@ -105,10 +138,10 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
   let bootstrapManifestStale = false, capabilitiesGeneration = 0;
   const invalidateCapabilities = () => { capabilities = undefined; capabilitiesRead = undefined; bootstrapManifestStale = true; capabilitiesGeneration++; };
   const adoptBootstrapManifest = (manifest: ClientBootstrap["capabilityManifest"]) => { capabilities = manifest; bootstrapManifestStale = false; capabilitiesGeneration++; };
-  const selectRootProject = (workspaceId: import("@omp-studio/client-contract").WorkspaceId | undefined) => {
-    if (!allowRootProject || owned || closed || !workspaceId || !value?.openContext || project?.workspaceId === workspaceId) return false;
+  const selectProject = (workspaceId: WorkspaceId | undefined, target: StudioClient | undefined = owned ? undefined : value) => {
+    if (!allowRootProject || closed || !workspaceId || !target?.openContext || project?.workspaceId === workspaceId) return false;
     releaseProject?.();
-    const shared = acquireProjectReads(value, workspaceId);
+    const shared = acquireProjectReads(target, workspaceId);
     project = shared.reads; releaseProject = shared.release; bindProjectReads(client, project);
     requestAnimationFrame(() => { if (!closed) project?.warm(selectedSession); });
     return true;
@@ -132,7 +165,27 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
       if (requestId) commandSessions.delete(requestId);
       for (const subscription of subscriptions) if (eventMatchesScope(event, subscription.scope)) subscription.listener(event);
     });
-    offState = value.onState?.(state => { for (const listener of stateListeners) listener(state); });
+    let previous = value.getState?.().connection;
+    offState = value.onState?.(state => {
+      const current = state.connection;
+      if (current.resyncRequired && !previous?.resyncRequired) {
+        invalidateCapabilities();
+        initializations.delete(client);
+        initializations.delete(result.client);
+        commandSessions.clear();
+      } else if (current.phase === "bootstrapped" && !current.resyncRequired && previous &&
+          (previous.resyncRequired || (previous.authorityEpoch !== null && previous.authorityEpoch !== current.authorityEpoch))) {
+        const next = value?.currentBootstrap?.();
+        if (next) {
+          initializations.set(client, Promise.resolve(next));
+          selectedSession = next.selected.sessionId;
+          selectedThread = next.selected.threadId;
+          adoptBootstrapManifest(next.capabilityManifest);
+        } else initializations.delete(client);
+      }
+      previous = current;
+      for (const listener of stateListeners) listener(state);
+    });
     return value;
   }).catch(error => { opening = undefined; throw error; });
   const client: StatefulClient = {
@@ -142,12 +195,12 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
       if (!bootstrapManifestStale) capabilities = result.capabilityManifest;
       selectedSession = result.selected?.sessionId;
       selectedThread = result.selected?.threadId;
-      const projectChanged = selectRootProject(result.selected?.workspaceId);
+      const projectChanged = selectProject(result.selected?.workspaceId);
       if (!result.selected?.sessionId) releaseBody();
       if (!projectChanged && !waitForBody && project) requestAnimationFrame(() => { if (!closed) project?.warm(selectedSession); });
       return result;
     }),
-    query: (name, input) => measureSessionOperation(`query.${name}`, async () => {
+    query: (name, input, ...options) => measureSessionOperation(`query.${name}`, async () => {
       if (closed) throw new Error("Conversation client is closed");
       if (name === "session.transcript.readPage" && archive?.sessionId && (input as { sessionId?: string }).sessionId === archive.sessionId) {
         archiveReads ??= acquireProjectReads(archive.target, archive.workspaceId);
@@ -160,7 +213,7 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
         const read = async () => {
           const reader = await reads.client();
           if (closed) throw new Error("Conversation client is closed");
-          const page = await reader.query("session.transcript.readPage", pageInput);
+          const page = await reader.query("session.transcript.readPage", pageInput, ...options);
           if (closed) throw new Error("Conversation client is closed");
           return page;
         };
@@ -196,22 +249,22 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
         const useProjectCache = name !== "projects.list"
           && (name !== "history.list" || (input as { workspaceId?: string }).workspaceId !== undefined);
         if (project && useProjectCache && isProjectRead(name)) return project.read(name, input);
-        const foreground = project && (name === "session.transcript.readPage" || name === "conversation.open") ? project.owner : undefined;
+        const foreground = project && (name === "session.transcript.readPage" || name === "session.transcript.readBlock" || name === "conversation.open") ? project.owner : undefined;
         if (foreground) foreground.foreground++;
         try {
           if (project && name === "session.transcript.readPage") {
             const pageInput = input as QueryInput<"session.transcript.readPage">;
             if (firstTranscriptPage(pageInput)) return await project.readFirstPage(pageInput.sessionId, async () => {
-              const page = await target.query("session.transcript.readPage", pageInput);
+              const page = await target.query("session.transcript.readPage", pageInput, ...options);
               if (closed) throw new Error("Conversation client is closed");
               return page;
             }) as never;
           }
-          return await target.query(name, input);
+          return await target.query(name, input, ...options);
         }
         finally { if (foreground) foreground.foreground--; }
       });
-      if (name === "projects.list") selectRootProject((result as import("@omp-studio/client-contract").WorkspaceListReadModel).activeWorkspaceId);
+      if (name === "projects.list") selectProject((result as import("@omp-studio/client-contract").WorkspaceListReadModel).activeWorkspaceId);
       return result;
     }),
     command: async (name, input, options) => {
@@ -238,6 +291,7 @@ export function createConversationClient(open: () => Promise<{ client: StudioCli
     resync: async () => {
       const target = await ready(), generation = capabilitiesGeneration;
       const result = await target.bootstrap();
+      selectProject(result.selected?.workspaceId, project?.owner.target ?? target);
       if (generation === capabilitiesGeneration) adoptBootstrapManifest(result.capabilityManifest);
       initializations.set(target, Promise.resolve(result));
       return result;

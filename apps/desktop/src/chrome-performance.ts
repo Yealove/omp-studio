@@ -2,6 +2,7 @@ import { createMemorySampleGate, type MemorySample, type MemorySampleGateDecisio
 import { CHROME_PERFORMANCE_CHANNEL, parseRendererPerformanceSample } from "./chrome-performance-shared.js";
 import type { ChromeMetricsIpcMain, ChromeMetricsSender } from "./chrome-metrics.js";
 
+
 let nextInstance = 0;
 export function registerChromePerformanceIpc(options: { ipcMain: ChromeMetricsIpcMain;
   isTrustedSender: (sender: ChromeMetricsSender) => boolean; now?: () => number;

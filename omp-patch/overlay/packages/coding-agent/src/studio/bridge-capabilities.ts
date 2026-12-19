@@ -6,6 +6,10 @@ import { UPGRADE_OPERATION_KINDS } from "./runtime-upgrade-protocol";
 import { RUNTIME_VIEW_KINDS } from "./runtime-views-protocol";
 import { WORKBENCH_OPERATION_KINDS } from "./workbench-protocol";
 
+export function capabilityVersion(id: string): number {
+	return id === "turn.submit" ? 3 : id.startsWith("dictation.") ? 2 : 1;
+}
+
 export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"timeTravel.capture",
 	"session.rewind.fineGrained",
@@ -16,7 +20,6 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	...MODEL_SERVICES_COMMAND_KINDS,
 	"settings.approval",
 	"model.text.generate",
-	"prediction.query",
 	"composer.predictions",
 	...WORKBENCH_OPERATION_KINDS,
 	...UPGRADE_OPERATION_KINDS,
@@ -36,6 +39,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"turn.retry",
 	"core.continue",
 	"session.execute",
+	"turn.submit",
 	"core.prompt",
 	"core.steer",
 	"core.followUp",
@@ -86,7 +90,6 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"job.subscribe",
 	"session.tree.get",
 	"session.tree.navigate",
-	"session.tree.branch",
 	"session.fork",
 	"session.fork.nonDestructive",
 	"session.rewind",
@@ -98,6 +101,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"session.taskModel.set",
 	"session.history",
 	"session.transcript.read",
+	"session.transcript.readBlock",
 	"operator.manifest.get",
 	"operator.invoke",
 	"permissions.mode.set",
@@ -106,6 +110,7 @@ export const STUDIO_IMPLEMENTED_CAPABILITIES = [
 	"remoteUi.standard",
 	"remoteUi.leaseGeneration",
 	"studio.locale",
+	"studio.modelGateway",
 	"studio.forkGrants",
 	"tui.manualCompatibility",
 ] as const;
@@ -131,6 +136,7 @@ export function stableImplementedManifestHash(kind: "capabilities" | "commands")
 		kind === "capabilities"
 			? STUDIO_IMPLEMENTED_CAPABILITIES.map(id => ({
 					id,
+					version: capabilityVersion(id),
 					grade: STUDIO_LIMITED_CAPABILITIES[id] === undefined ? "stable" : "limited",
 					limitations: STUDIO_LIMITED_CAPABILITIES[id]?.limitations ?? [],
 				}))

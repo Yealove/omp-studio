@@ -14,6 +14,8 @@ import { RemoteDirectoryPickerDialog } from "./RemoteDirectoryPickerDialog";
 import { RemoteTargetIcon } from "./RemoteHostLabel";
 import { buildRemoteHostBadge, resolveRemoteHostIcon } from "./remoteHostBadge";
 import { executionTargetLabel, remoteConnectionPending, remoteStatusLabel } from "./remoteStatus";
+import { GatewayNetworkFacts, useGatewayMenu } from "./ModelGateway";
+import { previewGatewayProfile } from "../preview/modelGatewayPreview";
 import { SshDialogHead } from "./sshParts";
 import type { RemoteConnectionProfile, RemoteConnectionStatus } from "../../../desktop/src/remote/shared";
 
@@ -27,7 +29,8 @@ const DEMO_RUN: Pick<RemoteConnectionStatus, "stage" | "receivedBytes" | "totalB
 const DEMO_TICK_MS = 480;
 
 export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOnly = false }: { onOpen?(): void; otherMenuOpen?: boolean; displayOnly?: boolean }) {
-  const { resolvedLanguage } = useI18n();
+  const { resolvedLanguage, t } = useI18n();
+  const gateway = useGatewayMenu();
   const zh = resolvedLanguage === "zh";
   const target = useExecutionTarget();
   const { preview, marks } = usePreviewMode();
@@ -73,11 +76,12 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
     const timer = window.setTimeout(() => {
       if (demoRun + 1 < DEMO_RUN.length) { setDemoRun(demoRun + 1); return; }
       setDemo({ kind: "ssh", name: demoPreparation.name });
+      gateway.open(demoPreparation, true);
       setDemoPreparation(undefined);
       setDemoRun(undefined);
     }, DEMO_TICK_MS);
     return () => window.clearTimeout(timer);
-  }, [demoRun, demoPreparation, setDemo]);
+  }, [demoRun, demoPreparation, setDemo, gateway]);
 
   const closeMenu = () => { setOpen(false); button.current?.focus(); };
   const closeFormModal = () => {
@@ -108,7 +112,11 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
   };
   const choose = (requested: string | null, kind: "ssh" | "wsl" | "container" = "ssh") => {
     closeMenu();
-    if (preview) { setDemo(requested ? { kind, name: requested } : null); return; }
+    if (preview) {
+      setDemo(requested ? { kind, name: requested } : null);
+      if (requested && kind !== "container") gateway.open(previewGatewayProfile(requested, requested, kind), true);
+      return;
+    }
     if (!target.api) return;
     cancelled.current = false;
     void run(async () => {
@@ -213,6 +221,13 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
         : resolveRemoteHostIcon({ kind: target.kind === "wsl" ? "wsl" : "ssh", platform: status?.platform ?? activeProfile?.platform, distro: activeProfile?.distro ?? (target.kind === "wsl" ? target.name : undefined) })
       : null;
   const displayError = error || target.inventoryError;
+  const selectedProfile = preview ? demo && demo.kind !== "container" && previewGatewayProfile(demo.name, demo.name, demo.kind)
+    : target.inventory.profiles.find(item => item.id === target.id);
+  const gatewayButton = (profile: RemoteConnectionProfile) => {
+    const label = t("modelGateway.manageNamed", {name:profile.name});
+    return <button type="button" className="icon-btn" aria-label={label} title={label}
+      onClick={() => { closeMenu(); gateway.open(profile); }}><Icon name="server" extra="sm" /></button>;
+  };
 
   if (displayOnly) return <span className={`execution-picker${displayOnly ? " execution-target-static" : ""}`} aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}`}>
     {triggerRemoteIcon ? <RemoteTargetIcon icon={triggerRemoteIcon} size="sm" /> : <Icon name={isWsl ? "layers" : isContainer ? "package" : "terminal"} extra="sm" />}
@@ -235,7 +250,7 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
         if (event.key === "Escape") { event.preventDefault(); closeMenu(); }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
-          const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+          const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), .execution-profile .icon-btn:not(:disabled)')];
           const current = items.indexOf(document.activeElement as HTMLElement);
           items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
         }
@@ -247,15 +262,18 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
           {looking ? <p className="execution-menu-help">{zh ? "正在查找 WSL 发行版…" : "Looking for WSL distributions…"}</p> : null}
           {wsl?.available && !wsl.distributions.length ? <p className="execution-menu-help">{zh ? "未找到 Linux 发行版。可在终端运行 wsl --install 安装。" : "No Linux distributions found. Run wsl --install in a terminal to add one."}</p> : null}
           {wsl?.distributions.map((distro) => {
-            const profile = target.inventory.profiles.find((item) => item.kind === "wsl" && item.distro === distro.name);
+            const profile = preview ? previewGatewayProfile(distro.name, distro.name, "wsl")
+              : target.inventory.profiles.find((item) => item.kind === "wsl" && item.distro === distro.name);
             const state = !preview && profile ? target.inventory.statuses.find((item) => item.id === profile.id) : undefined;
             const selected = preview ? isWsl && demo?.name === distro.name : profile?.id === target.id;
             const detail = distro.version === 1 ? (zh ? "需要 WSL 2" : "Requires WSL 2")
               : state && state.state !== "disconnected" ? remoteStatusLabel(state, zh)
               : preview && selected ? (zh ? "已连接" : "Connected") : distro.running ? (zh ? "运行中" : "Running") : (zh ? "已停止" : "Stopped");
-            return <button key={distro.name} role="menuitem" className="execution-menu-row" disabled={distro.version === 1 || (!preview && !target.api?.ensureWsl)} onClick={() => choose(distro.name, "wsl")}>
+            return <div className="execution-profile" key={distro.name}><button role="menuitem" className="execution-menu-row" disabled={distro.version === 1 || (!preview && !target.api?.ensureWsl)} onClick={() => choose(distro.name, "wsl")}>
               <RemoteTargetIcon icon={resolveRemoteHostIcon({ kind: "wsl", distro: distro.name })} size="sm" /><span>{distro.name}<small>WSL {distro.version} · {detail}</small></span>{selected ? <Icon name="check" extra="sm" /> : null}
-            </button>;
+            </button>
+              {profile && distro.version === 2 && !remoteConnectionPending(state) && gatewayButton(profile)}
+            </div>;
           })}
           {missing.map((profile) => <div className="execution-profile" key={profile.id}>
             <button className="execution-menu-row" disabled role="menuitem"><RemoteTargetIcon icon={resolveRemoteHostIcon({ kind: "wsl", distro: profile.distro ?? profile.name })} size="sm" /><span>{profile.name}<small>{zh ? "已从 WSL 移除" : "Removed from WSL"}</small></span></button>
@@ -292,12 +310,19 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOn
               <RemoteTargetIcon icon={resolveRemoteHostIcon({ kind: "ssh", platform })} size="sm" /><span>{profile.name}<small>{platform === "win32" ? "Windows" : platform === "darwin" ? "macOS" : platform === "linux" ? "Linux" : (zh ? "系统自动识别" : "Auto-detected")}{!preview ? ` · ${remoteStatusLabel(state, zh)}` : ""}</small></span>
               {!preview && target.id === profile.id ? <Icon name="check" extra="sm" /> : null}
             </button>
+            {!locked && gatewayButton(profile)}
             {realProfile && target.id !== profile.id && !locked && state?.state !== "connected" ? <button className="icon-btn" aria-label={zh ? `编辑 ${profile.name}` : `Edit ${profile.name}`} onClick={() => edit(realProfile)}><Icon name="settings" extra="sm" /></button> : null}
             {realProfile && target.id !== profile.id && !locked ? <button className="icon-btn" aria-label={zh ? `移除 ${profile.name}` : `Remove ${profile.name}`} onClick={() => void run(async () => { await target.api!.disconnect(profile.id); await target.api!.remove(profile.id); await target.refresh(); })}><Icon name="x" extra="sm" /></button> : null}
           </div>;
         })}
         <div className="menu-sep" />
         <button className="execution-menu-row" role="menuitem" disabled={unavailable} onClick={() => edit()}><Icon name="plus" extra="sm" /><span>{zh ? "添加 SSH 连接" : "Add SSH connection"}</span></button>
+        {selectedProfile && selectedProfile.kind !== "container" && <>
+          <dl className="gateway-menu-facts"><GatewayNetworkFacts profile={selectedProfile} status={status} /></dl>
+          <button className="execution-menu-row" role="menuitem" onClick={() => { closeMenu(); gateway.open(selectedProfile); }}>
+            <Icon name="server" extra="sm" /><span>{t("modelGateway.title")}</span>
+          </button>
+        </>}
         {(preview ? isWsl || isContainer : target.id) ? <>
           <button className="execution-menu-row" role="menuitem" disabled={!preview && (status?.state !== "connected" || installing)} onClick={() => { if (preview) { closeMenu(); setDemoDirectory(true); } else openDirectory(target.id!); }}><Icon name="folder-open" extra="sm" /><span>{isWsl ? (zh ? "选择 WSL 目录" : "Select WSL directory") : isContainer ? (zh ? "选择容器目录" : "Select container directory") : zh ? "选择远端目录" : "Select remote directory"}</span></button>
           <button className="execution-menu-row" role="menuitem" disabled={installing} onClick={() => { closeMenu(); if (preview) { setDemo(null); return; } void run(async () => { await target.api!.disconnect(target.id!); await target.refresh(); }); }}><Icon name="x" extra="sm" /><span>{isWsl ? (zh ? "断开 WSL" : "Disconnect WSL") : isContainer ? (zh ? "断开容器（不停止任务）" : "Disconnect container (keep tasks running)") : zh ? "断开 SSH（不停止任务）" : "Disconnect SSH (keep tasks running)"}</span></button>

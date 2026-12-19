@@ -11,7 +11,7 @@ import type {
 	SessionRewindTargetOptions,
 } from "./generated/contracts/session-tree";
 import type { LiveRequestDiagnostics, LiveRequestDiagnosticsInput } from "./generated/contracts/process-diagnostics";
-import type { SessionRewindPreview } from "./generated/contracts/runtime-views";
+import type { ComposerImageStage, SessionRewindPreview } from "./generated/contracts/runtime-views";
 import { type ChromeRelayHostOperation, type ChromeRelayHostStatus } from "./chrome-relay-host-protocol";
 import { ARCHIVE_QUERY_KINDS, type ArchiveQueryOperation, type ArchiveQueryResultMap } from "./archive-protocol";
 import type { WebMcpListOptions, StudioWebMcpCatalog } from "./webmcp-protocol";
@@ -28,7 +28,6 @@ import {
 } from "./prompt-history-protocol";
 import type { LiveAudioState } from "./live-audio-protocol";
 import type { ShellVizPreferences, ShellVizPresentation } from "./shell-view-protocol";
-import type { RuntimeFeatureResultMap } from "./runtime-features-protocol";
 import type { InteractionForm } from "./form-protocol";
 import type { AgentPeersResult } from "./agent-subcommands-protocol";
 import {
@@ -82,6 +81,7 @@ export interface StudioAgentMessages {
 
 /** Transient reads, reversible close checks and media negotiation: no payload is persisted in the command ledger. */
 export type RuntimeViewOperation =
+	| ComposerImageStage
 	| { kind: "runtime.views.workbenchRead"; sessionId: string; read: WorkbenchView }
 	| ({ kind: "diagnostics.request.read" } & LiveRequestDiagnosticsInput)
 	| { kind: "tan.list"; sessionId: string }
@@ -119,10 +119,18 @@ export type RuntimeViewOperation =
 			sessionId: string;
 			sourceSessionId?: string;
 			agentId?: string;
+			itemId?: string;
 			toolCallId: string;
 			preferences?: ShellVizPreferences;
 	  }
-	| { kind: "shell.view.release"; sessionId: string; sourceSessionId?: string; agentId?: string; toolCallId: string }
+	| {
+			kind: "shell.view.release";
+			sessionId: string;
+			sourceSessionId?: string;
+			agentId?: string;
+			itemId?: string;
+			toolCallId: string;
+	  }
 	| { kind: "live.webrtc.connect"; sessionId: string; audioId: string; sdpOffer: string; voice?: string }
 	| { kind: "live.webrtc.status"; sessionId: string; audioId?: string }
 	| { kind: "live.webrtc.mute"; sessionId: string; audioId: string; muted: boolean }
@@ -136,13 +144,21 @@ export interface RuntimeViewResultMap
 	"runtime.views.workbenchRead": WorkbenchViewResults[WorkbenchViewKind];
 	"browser.relayHost.status": ChromeRelayHostStatus;
 	"composer.attachment.import": { uri: string; path: string; pending?: boolean };
+	"composer.image.stage": { staged: boolean };
 	"composer.mentions.read": ComposerMentionResult;
 	"runtime.close.confirm": { allowed: boolean };
 	"interaction.form.read": { form: InteractionForm };
-	"agent.spawn.options.read": RuntimeFeatureResultMap["agent.spawn.options"];
+	"agent.spawn.options.read": {
+		stepsAdvertised: boolean;
+		autoParallel: "off" | "suggest" | "on";
+		effortSelection: boolean;
+		modelSelection: boolean;
+		maxEffort: string;
+		models: Array<{ selector: string; name: string; thinkingLevels: readonly string[] }>;
+	};
 	"agent.messages.list": StudioAgentMessages;
 	"agent.peers.list": AgentPeersResult;
-	"session.lease.read": RuntimeFeatureResultMap["session.lease.inspect"];
+	"session.lease.read": { held: string[]; unknown: string[] };
 	"extensions.links.list": { schemes: string[] };
 	"browser.webmcp.list": StudioWebMcpCatalog;
 	"loop.draftHold": { holding: boolean };
@@ -153,7 +169,13 @@ export interface RuntimeViewResultMap
 	"session.rewind.preview": SessionRewindPreview;
 	"session.tree.graph": SessionBranchGraph;
 	"session.tree.compare": SessionBranchComparison;
-	"shell.view.read": { available: boolean; presentation?: ShellVizPresentation; reason?: string };
+	"shell.view.read": {
+		available: boolean;
+		itemId?: string;
+		unavailable?: "ambiguous" | "missing" | "disabled" | "unsupported";
+		presentation?: ShellVizPresentation;
+		reason?: string;
+	};
 	"shell.view.release": { released: true };
 	"live.webrtc.connect": { audioId: string; sdpAnswer: string; state: LiveAudioState };
 	"live.webrtc.status": LiveAudioState;
@@ -171,6 +193,7 @@ export const RUNTIME_VIEW_KINDS = [
 	...PROMPT_HISTORY_QUERY_KINDS,
 	...MODEL_SERVICES_QUERY_KINDS,
 	"composer.attachment.import",
+	"composer.image.stage",
 	"composer.mentions.read",
 	"runtime.close.confirm",
 	"interaction.form.read",
@@ -220,6 +243,17 @@ export function checkRewindOptions(operation: Record<string, unknown>): void {
 }
 
 export function validateRuntimeViewOperation(operation: Record<string, unknown>): void {
+	if (operation.kind === "shell.view.read" || operation.kind === "shell.view.release") {
+		if (
+			typeof operation.sessionId !== "string" ||
+			!operation.sessionId ||
+			typeof operation.toolCallId !== "string" ||
+			!operation.toolCallId ||
+			(operation.itemId !== undefined && (typeof operation.itemId !== "string" || !operation.itemId))
+		)
+			throw Error("Invalid shell invocation");
+		return;
+	}
 	if (operation.kind === "runtime.views.workbenchRead") {
 		const read = operation.read as Record<string, unknown> | undefined;
 		if (
@@ -297,7 +331,7 @@ export function validateRuntimeViewOperation(operation: Record<string, unknown>)
 		}
 		return;
 	}
-	if (operation.kind === "composer.attachment.import") {
+	if (operation.kind === "composer.attachment.import" || operation.kind === "composer.image.stage") {
 		if (typeof operation.sessionId !== "string" || !operation.sessionId || operation.sessionId.length > 128) {
 			throw new Error("Invalid attachment session");
 		}
@@ -317,18 +351,30 @@ export function validateRuntimeViewOperation(operation: Record<string, unknown>)
 			if (typeof operation.uploadId !== "string") throw new Error("Aborting an upload requires an upload id");
 			return;
 		}
-		if (
-			typeof operation.name !== "string" ||
-			!operation.name ||
-			operation.name.length > 255 ||
-			operation.name.includes("\0")
-		) {
-			throw new Error("Invalid attachment name");
-		}
-		const dot = operation.name.lastIndexOf(".");
-		const extension = dot > 0 ? operation.name.slice(dot) : "";
-		if (!/^\.[a-z0-9]{1,10}$/iu.test(extension)) {
-			throw new Error("Attachment needs a file extension");
+		if (operation.kind === "composer.image.stage") {
+			if (
+				typeof operation.uploadId !== "string" ||
+				typeof operation.final !== "boolean" ||
+				!Number.isSafeInteger(operation.offset) ||
+				typeof operation.data !== "string" ||
+				!operation.data ||
+				(!operation.final && operation.data.endsWith("="))
+			)
+				throw new Error("Invalid image fragment");
+		} else {
+			if (
+				typeof operation.name !== "string" ||
+				!operation.name ||
+				operation.name.length > 255 ||
+				operation.name.includes("\0")
+			) {
+				throw new Error("Invalid attachment name");
+			}
+			const dot = operation.name.lastIndexOf(".");
+			const extension = dot > 0 ? operation.name.slice(dot) : "";
+			if (!/^\.[a-z0-9]{1,10}$/iu.test(extension)) {
+				throw new Error("Attachment needs a file extension");
+			}
 		}
 		if (
 			typeof operation.data !== "string" ||

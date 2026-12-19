@@ -4,8 +4,9 @@
  */
 
 import { jsonString, type TimelineRow, type ToolView } from "./conversationViewModel";
-import { isZh } from "../i18n";
-import { jsonNumber, toolFields, toolKind } from "./toolMeta";
+import { toolOwnerKey } from "@omp-studio/studio-protocol";
+import { normalizeToolEnvelope } from "./tools/envelope";
+import { jsonNumber } from "./tools/values";
 
 export type AgentTestRunStatus = "running" | "pass" | "fail" | "aborted";
 
@@ -34,27 +35,13 @@ const STANDALONE_RUNNERS = new Set(["vitest", "jest", "pytest"]);
 const LANGUAGE_RUNNERS = new Set(["cargo", "go", "dotnet"]);
 const PYTHON_BINS = new Set(["python", "python3", "py"]);
 
-export function rerunTestPrompt(command: string): string {
-  return `${isZh() ? "请重新运行这条测试命令，不要改命令本身：" : "Please rerun this test command without modifying the command itself:"}\n${command}`;
+export function rerunTestPrompt(command: string, zh: boolean): string {
+  return `${zh ? "请重新运行这条测试命令，不要改命令本身：" : "Please rerun this test command without modifying the command itself:"}\n${command}`;
 }
 
 export function formatTestDuration(durationMs: number): string {
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
   return `${(durationMs / 1000).toFixed(2).replace(/\.?0+$/, "")}s`;
-}
-
-export function agentTestRunSummary(runs: readonly AgentTestRun[]): AgentTestRunSummary {
-  let running = 0;
-  let passed = 0;
-  let failed = 0;
-  let aborted = 0;
-  for (const run of runs) {
-    if (run.status === "running") running += 1;
-    else if (run.status === "pass") passed += 1;
-    else if (run.status === "fail") failed += 1;
-    else aborted += 1;
-  }
-  return { total: runs.length, running, passed, failed, aborted };
 }
 
 export function projectAgentTestRuns(rows: readonly TimelineRow[]): readonly AgentTestRun[] {
@@ -64,8 +51,8 @@ export function projectAgentTestRuns(rows: readonly TimelineRow[]): readonly Age
     for (const segment of row.segments) {
       if (segment.type !== "batch") continue;
       for (const tool of segment.tools) {
-        const run = projectTool(tool, row.itemId);
-        if (run !== undefined) seen.set(run.toolCallId, run);
+        const run = projectTool(tool, tool.itemId ?? row.itemId);
+        if (run !== undefined) seen.set(toolOwnerKey(run.itemId, run.toolCallId), run);
       }
     }
   }
@@ -88,15 +75,16 @@ export function isTestCommand(command: string): boolean {
 }
 
 function projectTool(tool: ToolView, itemId: string): AgentTestRun | undefined {
-  const kind = toolKind(tool);
+  const { kind, restricted, args, result, textOutput } = normalizeToolEnvelope(tool);
+  if (restricted) return;
   if (kind !== "bash" && kind !== "powershell") return undefined;
-  const fields = toolFields(tool);
-  const command = jsonString(fields.command) ?? jsonString(fields.cmd) ?? jsonString(fields.target) ?? "";
+  const fields = tool.result ? result : args;
+  const command = jsonString(args.command ?? args.cmd ?? args.target ?? fields.command) ?? "";
   if (!command || !isTestCommand(command)) return undefined;
   const exitCode = jsonNumber(fields.exitCode) ?? jsonNumber(fields.exit);
   const durationMs = jsonNumber(fields.wallTimeMs) ?? jsonNumber(fields.durationMs);
-  const cwd = jsonString(fields.cwd);
-  const output = toolOutputText(fields.output ?? tool.output);
+  const cwd = jsonString(fields.cwd ?? args.cwd);
+  const output = textOutput ?? toolOutputText(fields.output);
   return {
     toolCallId: tool.toolCallId,
     itemId,
@@ -106,7 +94,7 @@ function projectTool(tool: ToolView, itemId: string): AgentTestRun | undefined {
     ...(durationMs === undefined ? {} : { durationMs }),
     ...(cwd === undefined || cwd === "" ? {} : { cwd }),
     ...(output === undefined || output === "" ? {} : { output }),
-    ...(tool.truncated === true || tool.result?.truncated === true ? { truncated: true } : {}),
+    ...(tool.truncated || tool.result?.truncated || tool.outputGap || tool.metadataTruncated ? { truncated: true } : {}),
   };
 }
 

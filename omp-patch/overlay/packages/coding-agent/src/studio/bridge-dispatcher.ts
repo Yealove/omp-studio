@@ -21,10 +21,13 @@ import { StudioRemoteInteractionPort } from "./services/interaction-port";
 import { StudioPauseError } from "./services/pause-service";
 import { StudioPermissionControlService } from "./services/permission-control-service";
 import { captureStudioSessionInput, SessionControlService } from "./services/session-control-service";
+import { parseSessionTranscriptReadBlockInput } from "./conversation-protocol";
 import { StudioSessionTranscriptService } from "./services/session-transcript-service";
 import { StudioTextGenerationService } from "./services/text-generation-service";
 import { expandSkillPrompts } from "./services/skill-prompt-expansion";
 import type { StudioStateProjector } from "./state-projector";
+import type { UserMessageSubmission } from "@oh-my-pi/pi-ai";
+import { submitOnce } from "./services/turn-submissions";
 import type { StudioHostRuntime } from "./studio-host-mode";
 import { StudioDomainError } from "./domain-error";
 import { runtimeText } from "./locale";
@@ -55,6 +58,7 @@ const SESSION_CONTROL_OPERATION_KINDS = new Set<string>([
 	"turn.retry",
 	"core.continue",
 	"session.execute",
+	"turn.submit",
 	"core.prompt",
 	"core.steer",
 	"core.followUp",
@@ -99,7 +103,6 @@ const SESSION_CONTROL_OPERATION_KINDS = new Set<string>([
 	"job.subscribe",
 	"session.tree.get",
 	"session.tree.navigate",
-	"session.tree.branch",
 	"session.fork",
 	"session.rewind.execute",
 	"session.rewind.undo",
@@ -229,7 +232,6 @@ export class StudioBridgeDispatcher {
 			operation.kind !== "runtime.shutdown" &&
 			operation.kind !== "runtime.close.confirm" &&
 			operation.kind !== "tokens.count" &&
-			operation.kind !== "prediction.query" &&
 			operation.kind !== "session.owner.update"
 		) {
 			try {
@@ -298,32 +300,6 @@ export class StudioBridgeDispatcher {
 			})();
 			return;
 		}
-		if (operation.kind === "prediction.query") {
-			void (async () => {
-				try {
-					if (request.runtimeEpoch !== this.runtime.runtimeEpoch || !this.runtime.services.prediction)
-						throw new StudioRuntimeCommandError("COMMAND_BLOCKED", "Prediction unavailable");
-					const result = await this.runtime.services.prediction.query(operation);
-					send(`prediction:${request.requestId}`, {
-						type: "studio.receipt",
-						requestId: request.requestId,
-						commandId: crypto.randomUUID(),
-						runtimeEpoch: this.runtime.runtimeEpoch,
-						stateVersion: this.projector.stateVersion,
-						status: "completed",
-						result,
-					});
-				} catch {
-					this.#reject(
-						request,
-						{ code: "COMMAND_BLOCKED", message: "Prediction unavailable", retryable: false },
-						send,
-						false,
-					);
-				}
-			})();
-			return;
-		}
 		if (operation.kind === "diagnostics.perf.read" || isRuntimeViewKind(operation.kind)) {
 			const read =
 				operation.kind === "diagnostics.perf.read"
@@ -364,12 +340,12 @@ export class StudioBridgeDispatcher {
 			}
 			return;
 		}
-		if (operation.kind === "session.transcript.read") {
-			this.#dispatchTranscriptRead(request, send);
-			return;
-		}
-		if (operation.kind === "agent.conversation.read") {
-			void this.#dispatchAgentConversationRead(request, send);
+		if (
+			operation.kind === "session.transcript.read" ||
+			operation.kind === "session.transcript.readBlock" ||
+			operation.kind === "agent.conversation.read"
+		) {
+			void this.#dispatchTranscriptRead(request, send);
 			return;
 		}
 		if (operation.kind === "interaction.respond") {
@@ -531,9 +507,91 @@ export class StudioBridgeDispatcher {
 		}
 	}
 
-	async #executeOperation(operation: StudioRequest["operation"], commandId: string): Promise<unknown> {
+	async #executeOperation(
+		operation: StudioRequest["operation"],
+		commandId: string,
+		submission?: UserMessageSubmission,
+	): Promise<unknown> {
+		if (
+			!submission &&
+			(operation.kind === "turn.submit" ||
+				operation.kind === "core.prompt" ||
+				operation.kind === "core.steer" ||
+				operation.kind === "richText.submit") &&
+			operation.clientSubmissionId
+		) {
+			const { clientSubmissionId } = operation;
+			const resolved = operation.images?.some(image => isRecord(image) && image.type === "stagedImage")
+				? {
+						...operation,
+						images: this.runtime.services.workbench.views.promptImages.take(
+							this.runtime.sessionId,
+							operation.images,
+						),
+					}
+				: operation;
+			return submitOnce(this.runtime, clientSubmissionId, resolved, stamp =>
+				this.#executeOperation(resolved, commandId, stamp),
+			);
+		}
+		if (operation.kind === "turn.submit") {
+			const { sessionId, text, images, richText, mode, model, thinking, manual } = operation;
+			const { session, services } = this.runtime;
+			if (sessionId !== this.runtime.sessionId || session.isStreaming || session.isRunActive || session.isCompacting)
+				throw new StudioRuntimeCommandError("COMMAND_BLOCKED", "The target session is no longer idle");
+			const checkInput = captureStudioSessionInput(session);
+			await services.modes.prepareTurn(
+				mode,
+				text,
+				async configured => {
+					await services.models.applyForTurn(
+						model ?? configured,
+						thinking,
+						!manual && Boolean(model || configured),
+					);
+				},
+				manual === true,
+			);
+			checkInput();
+			const payload = {
+				text,
+				...(images && { images }),
+				...(submission && { clientSubmissionId: submission.clientSubmissionId }),
+			};
+			operation =
+				operation.literal || richText?.some(part => typeof part !== "string")
+					? ({
+							...payload,
+							kind: "richText.submit",
+							sessionId,
+							mode: "prompt",
+							richText: richText ?? [text],
+							...(operation.literal && { literal: true }),
+						} as WorkbenchOperation)
+					: { ...payload, kind: "core.prompt" };
+		}
+		// Keep replay signatures on the compact request. Only the executing session sees the bytes.
+		if (
+			(operation.kind === "richText.submit" ||
+				operation.kind === "core.prompt" ||
+				operation.kind === "core.followUp" ||
+				operation.kind === "core.steer" ||
+				operation.kind === "agent.send") &&
+			operation.images?.some(image => isRecord(image) && image.type === "stagedImage")
+		) {
+			const images = this.runtime.services.workbench.views.promptImages.take(
+				this.runtime.sessionId,
+				operation.images,
+			);
+			operation = { ...operation, images };
+		}
 		if (isModelServicesKind(operation.kind))
 			return this.runtime.services.workbench.executeModelServices(operation as ModelServicesOperation);
+		if (operation.kind === "richText.submit" && submission) {
+			const submit = () =>
+				this.runtime.services.workbench.secrets.execute(operation, submission) as Promise<{ started: boolean }>;
+			return operation.mode === "prompt" ? this.#withLoopPrompt(operation.text, submit) : submit();
+		}
 		if (operation.kind === "richText.submit" && operation.mode === "prompt")
 			return this.#withLoopPrompt(
 				operation.text,
@@ -575,45 +633,27 @@ export class StudioBridgeDispatcher {
 		if (operation.kind.startsWith("tan.")) return this.#executeTanOperation(operation);
 		if (operation.kind.startsWith("agent.")) return this.#executeAgentOperation(operation);
 		if (operation.kind.startsWith("job.")) return this.#executeJobOperation(operation);
-		return this.#executeSessionOperation(operation, commandId);
+		return this.#executeSessionOperation(operation, commandId, submission);
 	}
 
-	#dispatchTranscriptRead(request: StudioRequest, send: StudioBridgeSend): void {
+	async #dispatchTranscriptRead(request: StudioRequest, send: StudioBridgeSend): Promise<void> {
 		const operation = request.operation;
-		if (operation.kind !== "session.transcript.read") return;
-		const commandId = crypto.randomUUID();
 		try {
 			if (request.runtimeEpoch !== this.runtime.runtimeEpoch) {
 				throw new StudioRuntimeCommandError("RUNTIME_EPOCH_STALE", "Runtime epoch is stale");
 			}
-			const result = this.#transcript.read({ cursor: operation.cursor, limit: operation.limit });
-			send(`receipt-completed:${commandId}`, {
-				type: "studio.receipt",
-				requestId: request.requestId,
-				commandId,
-				runtimeEpoch: this.runtime.runtimeEpoch,
-				stateVersion: this.projector.stateVersion,
-				status: "completed",
-				result,
-			});
-		} catch (error) {
-			this.#reject(request, protocolError(error), send, false);
-		}
-	}
-
-	async #dispatchAgentConversationRead(request: StudioRequest, send: StudioBridgeSend): Promise<void> {
-		const operation = request.operation;
-		if (operation.kind !== "agent.conversation.read") return;
-		const commandId = crypto.randomUUID();
-		try {
-			if (request.runtimeEpoch !== this.runtime.runtimeEpoch) {
-				throw new StudioRuntimeCommandError("RUNTIME_EPOCH_STALE", "Runtime epoch is stale");
-			}
-			const result = await this.runtime.services.agentConversation.read({
-				agentId: operation.agentId,
-				...(operation.cursor === undefined ? {} : { cursor: operation.cursor }),
-				...(operation.limit === undefined ? {} : { limit: operation.limit }),
-			});
+			let result;
+			if (operation.kind === "session.transcript.readBlock") {
+				const input = parseSessionTranscriptReadBlockInput(operation);
+				result = input.agentId
+					? await this.runtime.services.agentConversation.readBlock(input)
+					: this.#transcript.readBlock(input);
+			} else if (operation.kind === "agent.conversation.read") {
+				result = await this.runtime.services.agentConversation.read(operation);
+			} else if (operation.kind === "session.transcript.read") {
+				result = this.#transcript.read(operation);
+			} else return;
+			const commandId = crypto.randomUUID();
 			send(`receipt-completed:${commandId}`, {
 				type: "studio.receipt",
 				requestId: request.requestId,
@@ -732,7 +772,11 @@ export class StudioBridgeDispatcher {
 		}
 	}
 
-	async #executeSessionOperation(operation: StudioRequest["operation"], commandId: string): Promise<unknown> {
+	async #executeSessionOperation(
+		operation: StudioRequest["operation"],
+		commandId: string,
+		submission?: UserMessageSubmission,
+	): Promise<unknown> {
 		switch (operation.kind) {
 			case "session.execute": {
 				const { session } = this.runtime;
@@ -822,13 +866,20 @@ export class StudioBridgeDispatcher {
 					const checkInput = captureStudioSessionInput(this.runtime.session);
 					const { preludes } = await expandSkillPrompts(this.runtime.session, operation.text);
 					checkInput();
-					return this.#sessionControl.prompt(operation.text, operation.images, preludes);
+					return this.#sessionControl.prompt(
+						operation.text,
+						operation.images,
+						preludes,
+						undefined,
+						false,
+						submission,
+					);
 				});
 			case "core.steer": {
 				const checkInput = captureStudioSessionInput(this.runtime.session);
 				const { preludes } = await expandSkillPrompts(this.runtime.session, operation.text);
 				checkInput();
-				return await this.#sessionControl.steer(operation.text, operation.images, preludes);
+				return await this.#sessionControl.steer(operation.text, operation.images, preludes, undefined, submission);
 			}
 			case "core.followUp": {
 				const checkInput = captureStudioSessionInput(this.runtime.session);
@@ -933,8 +984,6 @@ export class StudioBridgeDispatcher {
 				return this.runtime.services.tree.getTree();
 			case "session.tree.navigate":
 				return await this.runtime.services.tree.navigate(commandId, operation);
-			case "session.tree.branch":
-				return await this.runtime.services.tree.branch(commandId, operation);
 			default:
 				throw new StudioRuntimeCommandError("COMMAND_BLOCKED", "Tree operation is not registered");
 		}

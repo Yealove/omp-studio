@@ -14,6 +14,7 @@
 import { openAppUpdateDialog } from "../settings/updateDialogState";
 import { componentPhaseLabel, displayUpdateMessage, type AppUpdateState } from "../settings/appUpdate";
 import type { I18nContextValue } from "../i18n";
+import { ServiceDismissals, type ServiceLocation } from "./serviceDismissals";
 import type {
   DesktopAttentionSession,
   DesktopAttentionSnapshot,
@@ -46,16 +47,9 @@ export interface NotificationInboxItem {
   readonly target?: DesktopNotificationTarget;
 }
 
-export interface ActivitySessionEntry {
+export interface ActivitySessionEntry extends DesktopAttentionSession {
   readonly key: string;
-  readonly sessionId: string;
-  readonly workspaceId: string;
-  readonly targetId?: string | null | undefined;
-  readonly title: string;
-  readonly workspaceName?: string | undefined;
   readonly phase: "running" | "compacting" | "waiting" | "error";
-  readonly waitKind?: DesktopAttentionWaitKind | undefined;
-  readonly startedAt?: number | undefined;
 }
 
 export interface ActivityBackgroundTaskEntry {
@@ -71,6 +65,7 @@ export interface ActivityBackgroundTaskEntry {
   readonly failed: boolean;
   readonly previewUrl?: string;
   readonly startedAt?: number;
+  readonly endedAt?: number;
 }
 
 export interface ActivityUpdateProgress {
@@ -135,6 +130,7 @@ export interface ActivityHubSnapshot {
   readonly backgroundTasks: readonly ActivityBackgroundTaskEntry[];
   readonly inbox: readonly NotificationInboxItem[];
   readonly unreadCount: number;
+  readonly unreadSessions: number;
   readonly runningCount: number;
   readonly waitingCount: number;
   readonly errorCount: number;
@@ -160,10 +156,21 @@ interface PendingShellAction {
 
 const MAX_INBOX_ITEMS = 50;
 
+type Reminder = DesktopAttentionSession & { readonly phase: "waiting" | "error" | "completed"; readonly eventId: string };
+const sessionKey = (targetId: string | null | undefined, sessionId: string) => JSON.stringify([targetId ?? null, sessionId]);
+
 class ActivityHubStore {
+  readonly #unread = new Map<string, Reminder>();
+  // Viewing a conversation must not re-arm an outstanding request on the next publication.
+  readonly #waitIds = new Map<string, { targetId: string | null; sessionId: string; id: string }>();
+  #reminderSeq = 0;
+  #surface: Document | undefined;
+  #mainVisible = true;
+
   readonly #sessionScopes = new Map<string, readonly ActivitySessionEntry[]>();
   readonly #sessionScopeOwners = new Map<string, string>();
   readonly #taskScopes = new Map<string, readonly ActivityBackgroundTaskEntry[]>();
+  #dismissedServices = new ServiceDismissals();
   readonly #ptyWaitScopes = new Map<string, number>();
   readonly #listeners = new Set<() => void>();
   #inbox: NotificationInboxItem[] = [];
@@ -199,12 +206,52 @@ class ActivityHubStore {
     for (const listener of this.#listeners) listener();
   }
 
-  setFocusedSession(sessionId: string | undefined, targetId?: string | null): void {
+  setFocusedSession(sessionId: string | undefined, targetId?: string | null, surface?: Document): void {
     const nextTargetId = sessionId === undefined ? undefined : targetId;
+    this.#surface = surface;
     if (this.#focusedSessionId === sessionId && this.#focusedTargetId === nextTargetId) return;
     this.#focusedSessionId = sessionId;
     this.#focusedTargetId = nextTargetId;
     this.#commit();
+  }
+
+  isViewed(targetId: string | null | undefined, sessionId: string): boolean {
+    const surface = this.#surface;
+    return this.#focusedSessionId === sessionId && this.#focusedTargetId === (targetId ?? null)
+      && !!surface && (surface !== globalThis.document || this.#mainVisible) && !surface.hidden && surface.hasFocus();
+  }
+
+  remind(reminder: Reminder): boolean {
+    const { targetId, sessionId, eventId } = reminder;
+    const key = sessionKey(targetId, sessionId);
+    if (reminder.phase === "waiting") {
+      if (this.#waitIds.get(key)?.id === eventId) return false;
+      this.#waitIds.set(key, { targetId: targetId ?? null, sessionId, id: eventId });
+    }
+    if (this.isViewed(targetId, sessionId)) {
+      this.markSessionRead(sessionId, targetId);
+    } else {
+      this.#unread.set(key, reminder);
+      this.#reminderSeq++;
+      this.#commit();
+    }
+    return true;
+  }
+
+  /** A different owner may receive the first roster after a reconnect. */
+  reconcileWaits(targetId: string | null, sessions: ReadonlyMap<string, unknown>): void {
+    for (const wait of this.#waitIds.values()) {
+      if (wait.targetId === targetId && !sessions.has(wait.sessionId)) this.resolveWait(targetId, wait.sessionId);
+    }
+  }
+
+  resolveWait(targetId: string | null, sessionId: string): void {
+    const key = sessionKey(targetId, sessionId);
+    this.#waitIds.delete(key);
+    if (this.#unread.get(key)?.phase === "waiting") {
+      this.#unread.delete(key);
+      this.#commit();
+    }
   }
 
   setSessionScope(
@@ -246,6 +293,30 @@ class ActivityHubStore {
 
   clearBackgroundTaskScope(scopeKey: string): void {
     if (this.#taskScopes.delete(scopeKey)) this.#commit();
+  }
+
+  isServiceDismissed(location: ServiceLocation, taskKey: string): boolean {
+    return this.#dismissedServices.has(location, taskKey);
+  }
+
+  dismissFailedService(task: ActivityBackgroundTaskEntry): void {
+    if (task.kind !== "service" || task.active || !task.failed) return;
+    this.#dismissedServices.dismiss(task, task.key);
+    this.#applyDismissals();
+  }
+
+  syncServiceDismissals = (event?: StorageEvent): void => {
+    if (this.#dismissedServices.refresh(event?.key ?? null)) this.#applyDismissals();
+  };
+
+  #applyDismissals(): void {
+    this.#inbox = this.#inbox.map(item => {
+      const target = item.target;
+      if (!item.read && item.kind === "backgroundTask" && target?.focusKind === "background-task"
+        && target.itemKey?.startsWith("service:") && this.isServiceDismissed(target, target.itemKey)) return { ...item, read: true };
+      return item;
+    });
+    this.#commit();
   }
 
   setUpdateProgress(progress: ActivityUpdateProgress | null): void {
@@ -301,10 +372,10 @@ class ActivityHubStore {
     }
   }
 
-  markSessionRead(sessionId: string): void {
-    let changed = false;
+  markSessionRead(sessionId: string, targetId?: string | null): void {
+    let changed = this.#unread.delete(sessionKey(targetId, sessionId));
     const next = this.#inbox.map((item) => {
-      if (!item.read && item.target?.sessionId === sessionId) {
+      if (!item.read && item.target?.sessionId === sessionId && (item.target.targetId ?? null) === (targetId ?? null)) {
         changed = true;
         return { ...item, read: true };
       }
@@ -317,13 +388,15 @@ class ActivityHubStore {
   }
 
   markAllRead(): void {
-    if (!this.#inbox.some((item) => !item.read)) return;
+    if (!this.#unread.size && !this.#inbox.some((item) => !item.read)) return;
+    this.#unread.clear();
     this.#inbox = this.#inbox.map((item) => (item.read ? item : { ...item, read: true }));
     this.#commit();
   }
 
   clearInbox(): void {
-    if (this.#inbox.length === 0) return;
+    if (!this.#unread.size && this.#inbox.length === 0) return;
+    this.#unread.clear();
     this.#inbox = [];
     this.#commit();
   }
@@ -380,6 +453,18 @@ class ActivityHubStore {
   }
 
   handleDesktopAction(action: DesktopShellAction): void {
+    if (action.kind === "window-visibility") {
+      // Electron keeps document.visibilityState visible with background throttling off.
+      this.#mainVisible = action.visible;
+      if (action.visible && this.#surface === globalThis.document) {
+        const id = this.#focusedSessionId;
+        const targetId = this.#focusedTargetId;
+        if (id) window.requestAnimationFrame(() => {
+          if (this.isViewed(targetId, id)) this.markSessionRead(id, targetId);
+        });
+      }
+      return;
+    }
     if (action.kind === "notification-record") {
       this.recordFromMain(action.record);
       return;
@@ -394,19 +479,19 @@ class ActivityHubStore {
 
   toDesktopAttentionSnapshot(): DesktopAttentionSnapshot {
     const snap = this.#snapshot;
-    const sessions: DesktopAttentionSession[] = snap.sessions.slice(0, 12).map((row) => ({
-      sessionId: row.sessionId,
-      workspaceId: row.workspaceId,
-      ...(row.targetId === undefined ? {} : { targetId: row.targetId }),
-      title: row.title,
-      ...(row.workspaceName === undefined ? {} : { workspaceName: row.workspaceName }),
-      phase: row.phase,
-      ...(row.waitKind === undefined ? {} : { waitKind: row.waitKind }),
-      ...(row.startedAt === undefined ? {} : { startedAt: row.startedAt }),
-    }));
+    const reminders = [...this.#unread.values()];
+    const sessions: DesktopAttentionSession[] = [
+      ...reminders.map(({ eventId, ...row }) => row),
+      ...snap.sessions.filter(row => !this.#unread.has(sessionKey(row.targetId, row.sessionId))).map(({ key, ...row }) => row),
+    ].slice(0, 12);
     const update = snap.updateProgress;
     const ratio = update && (update.phase === "downloading" || update.phase === "verifying" || update.phase === "applying") ? update.ratio : undefined;
     return {
+      unreadSessions: reminders.length,
+      unreadWaiting: reminders.filter(row => row.phase === "waiting").length,
+      unreadErrors: reminders.filter(row => row.phase === "error").length,
+      unreadCompleted: reminders.filter(row => row.phase === "completed").length,
+      reminderSeq: this.#reminderSeq,
       runningCount: snap.runningCount,
       waitingCount: snap.waitingCount,
       errorCount: snap.errorCount,
@@ -420,6 +505,12 @@ class ActivityHubStore {
   }
 
   resetForTests(): void {
+    this.#unread.clear();
+    this.#waitIds.clear();
+    this.#surface = undefined;
+    this.#mainVisible = true;
+    this.#reminderSeq = 0;
+    this.#dismissedServices = new ServiceDismissals();
     this.#sessionScopes.clear();
     this.#sessionScopeOwners.clear();
     this.#taskScopes.clear();
@@ -460,7 +551,12 @@ class ActivityHubStore {
     );
 
     const backgroundTasks: ActivityBackgroundTaskEntry[] = [];
-    for (const rows of this.#taskScopes.values()) backgroundTasks.push(...rows);
+    for (const rows of this.#taskScopes.values()) {
+      for (const task of rows) {
+        if (task.kind === "service" && !task.active && task.failed && this.isServiceDismissed(task, task.key)) continue;
+        backgroundTasks.push(task);
+      }
+    }
 
     let runningCount = 0;
     let waitingCount = 0;
@@ -487,6 +583,7 @@ class ActivityHubStore {
       backgroundTasks,
       inbox: this.#inbox,
       unreadCount,
+      unreadSessions: this.#unread.size,
       runningCount,
       waitingCount,
       errorCount,
@@ -546,8 +643,13 @@ function sameTaskList(a: readonly ActivityBackgroundTaskEntry[], b: readonly Act
     if (
       left.key !== right.key
       || left.state !== right.state
+      || left.targetId !== right.targetId
+      || left.workspaceId !== right.workspaceId
+      || left.previewUrl !== right.previewUrl
       || left.active !== right.active
       || left.failed !== right.failed
+      || left.startedAt !== right.startedAt
+      || left.endedAt !== right.endedAt
       || left.label !== right.label
     ) {
       return false;

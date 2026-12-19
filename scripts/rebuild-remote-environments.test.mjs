@@ -57,14 +57,20 @@ async function fixture(platform, files, archivePath) {
   await mkdir(layers.webHost, { recursive: true });
   await mkdir(layers.renderer, { recursive: true });
   await mkdir(layers.keys, { recursive: true });
-  const forkHost = Buffer.from("fork-host");
+  const forkWorker = Buffer.from("fork-worker");
+  const forkWorkerName = `archive-worker-${hash(forkWorker)}.mjs`;
+  const forkHost = Buffer.from(`import "./${forkWorkerName}";`);
   await writeFile(join(layers.remoteHost, "host.mjs"), forkHost);
-  await writeFile(join(layers.remoteHost, "host.json"), JSON.stringify({ version: 1, sha256: hash(forkHost), bytes: forkHost.length, files: [] }));
+  await writeFile(join(layers.remoteHost, forkWorkerName), forkWorker);
+  await writeFile(join(layers.remoteHost, "host.json"), JSON.stringify({
+    version: 1, sha256: hash(forkHost), bytes: forkHost.length,
+    files: [{ name: forkWorkerName, sha256: hash(forkWorker), bytes: forkWorker.length }],
+  }));
   await writeFile(join(layers.webHost, "host.mjs"), "fork-web-host");
   await writeFile(join(layers.renderer, "web.html"), "<html>fork</html>");
   await writeFile(join(layers.keys, "trusted-keys.json"), JSON.stringify({ schema: 1, activeKeyId: forkKeyId, keys: { [forkKeyId]: "fork.pem" } }));
   await writeFile(join(layers.keys, "fork.pem"), keys[forkKeyId]);
-  return { root, source, output, layers, forkHost, keys };
+  return { root, source, output, layers, forkHost, forkWorker, forkWorkerName, keys };
 }
 
 async function extractTar(archive, directory) {
@@ -108,6 +114,7 @@ test("rebuilds a Linux remote environment around the fork host and keys", async 
   const extracted = join(f.root, "extracted");
   await extractTar(join(f.output, written.asset), extracted);
   assert.deepEqual(await readFile(join(extracted, "host.mjs")), f.forkHost);
+  assert.deepEqual(await readFile(join(extracted, f.forkWorkerName)), f.forkWorker);
   assert.deepEqual(await readFile(join(extracted, "node/bin/node")), node);
   assert.equal(await readFile(join(extracted, "web/renderer/web.html"), "utf8"), "<html>fork</html>");
   assert.equal(await readFile(join(extracted, "web/host.mjs"), "utf8"), "fork-web-host");
@@ -140,6 +147,7 @@ test("rebuilds a Windows remote environment as a zip", async () => {
   const extracted = join(f.root, "extracted");
   await extractZip(join(f.output, written.asset), extracted);
   assert.deepEqual(await readFile(join(extracted, "host.mjs")), f.forkHost);
+  assert.deepEqual(await readFile(join(extracted, f.forkWorkerName)), f.forkWorker);
   assert.deepEqual(await readFile(join(extracted, "node/node.exe")), node);
   assert.equal(await readFile(join(extracted, "web/renderer/web.html"), "utf8"), "<html>fork</html>");
 });
