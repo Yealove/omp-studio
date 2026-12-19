@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.5** 新增 Composer 手动「AI 润色」与文件窗口 HTML 交互预览：润色先对照原文、确认后只改草稿不发送；HTML 支持源码 / 分栏 / 预览、缩放与视口切换，脚本默认静态显示并在隔离沙箱中按需运行。内置 Runtime 升级为 `19.5.0-studio.20`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.5)
+> **0.3.6** 为 Web 工作台新增手机 / 平板移动布局：同一地址打开 `/m` 使用移动界面，侧栏与工具以浮层呈现，对话保持全宽；向上滚动时输入框收成摘要、点按恢复，顶部下拉加载更早消息。连接、配对、项目、会话、终端、文件与草稿行为与桌面 Web 一致。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.6)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 

@@ -5,6 +5,29 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-19
+
+### Added
+
+- Web 工作台新增手机 / 平板移动布局：在同一地址打开 `/m` 进入独立移动入口，顶栏提供侧栏抽屉、工具面板抽屉与「更多」菜单；侧栏、工具和底栏以浮层覆盖在对话上，对话保持全宽，工具仍复用原有面板定义与动作。布局随视口宽度和触控能力自动切换，旋转或缩放后回到对应布局。连接、配对、项目、会话、终端、文件面板与草稿行为与桌面 Web 页面一致。
+- Added a phone/tablet mobile layout for the Web workbench: open `/m` on the same address for the dedicated mobile entry, with a top bar sidebar drawer, tools sheet and More menu. Sidebar, tools and the bottom panel overlay the conversation, which stays full width, and tools keep their existing panel definitions and actions. The layout follows viewport width and touch capability automatically; connection, pairing, projects, conversations, terminal, file panels and drafts match the desktop Web page.
+- 移动阅读：向上滚动对话时输入框收成单行摘要，点按恢复编辑；到达对话顶部后下拉可加载更早消息，松开前显示就绪提示。
+- Mobile reading: scrolling up through the conversation folds the composer into a single-line summary that expands on tap; pulling down at the top loads earlier messages with a release prompt.
+- 移动布局下不启用对话窗口拖拽，避免与列表滚动冲突；从侧栏打开项目或新对话时优先恢复该工作区已有的未发送草稿。
+- Touch layout disables conversation window drag so it no longer fights list scrolling; opening a project or a new conversation restores that workspace's existing unsent draft first.
+
+### Changed
+
+- Windows 开发预览改用 `resedit` 写入图标与版本资源，替代 `electron-winstaller` 内置的 `rcedit.exe`；生产预览缓存所需产物加入移动 Web 入口 `web-mobile.html`。
+- Windows dev preview now uses `resedit` for icon and version resources instead of the bundled `rcedit.exe`; production preview cache outputs now include the mobile Web entry `web-mobile.html`.
+- 内置 Runtime 保持 `19.5.0-studio.20`（上游固定 `a5f826f`，patchset `studio.20`）；本版未改动 `omp-patch/`。
+- Bundled Runtime stays at `19.5.0-studio.20` (upstream pinned at `a5f826f`, patchset `studio.20`); this release does not change `omp-patch/`.
+
+### Fixed
+
+- 修复关闭窗口、切换工作位置或切换新对话草稿时，输入框中最后编辑的内容可能没有写回草稿记录的问题。
+- Fixed the last edited composer content occasionally not being saved to the draft book when a window closes, the execution target switches, or the active new-chat draft changes.
+
 ## [0.3.5] - 2026-12-17
 
 ### Added

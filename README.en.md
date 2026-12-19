@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.3.5** adds manual AI draft polish in the Composer and interactive HTML preview in file windows: polish shows the original beside the suggestion and changes only the draft after you confirm; HTML supports source / split / preview, zoom and viewport switching, renders scripts statically first and runs them on demand in an isolated sandbox. Bundled Runtime is now `19.5.0-studio.20`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.5)
+> **0.3.6** adds a phone/tablet mobile layout to the Web workbench: open `/m` on the same address for the mobile interface, where the sidebar and tools appear as overlays and the conversation stays full width. Scrolling up folds the composer into a summary that expands on tap, and pulling down at the top loads earlier messages. Connection, pairing, projects, conversations, terminal, files and drafts match the desktop Web page. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.3.6)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
