@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Windows 开发预览改用 `resedit` 写入图标与版本资源，替代 `electron-winstaller` 内置的 `rcedit.exe`；生产预览缓存所需产物加入移动 Web 入口 `web-mobile.html`。
 - Windows dev preview now uses `resedit` for icon and version resources instead of the bundled `rcedit.exe`; production preview cache outputs now include the mobile Web entry `web-mobile.html`.
-- 内置 Runtime 保持 `19.5.0-studio.20`（上游固定 `a5f826f`，patchset `studio.20`）；本版未改动 `omp-patch/`。
-- Bundled Runtime stays at `19.5.0-studio.20` (upstream pinned at `a5f826f`, patchset `studio.20`); this release does not change `omp-patch/`.
+- 内置 Runtime 升级为 `19.5.0-studio.21`（patchset `studio.20` → `studio.21`），上游固定 `a5f826f` 不变；移除自维护的 TTFT / 纯生成速度遥测字段与用量面板两行，保留整请求口径的「生成速度」，套餐额度的更新时间移到刷新按钮前。
+- Bundled Runtime is now `19.5.0-studio.21` (patchset `studio.20` → `studio.21`) at upstream `a5f826f`; the custom TTFT and decode-speed telemetry fields and token usage rows are removed while whole-request "Generation speed" remains, and the plan quota refreshed time now sits before the refresh button.
 
 ### Fixed
 
