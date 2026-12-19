@@ -6,6 +6,7 @@ import { dragConversation } from "../conversationWorkspace/drag";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { useExecutionTarget } from "../workspaces/ExecutionTargets";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { remoteConnectionPending } from "../workspaces/remoteStatus";
 import type { UnifiedProjectItem } from "../workspaces/unifiedProjects";
 import { sidebarThreadTitle } from "./provisionalThread";
@@ -43,6 +44,7 @@ export function TargetProjectHistory({ item, status, limit, targets, menu, live 
 }) {
   const { t, resolvedLanguage } = useI18n();
   const { connect } = useExecutionTarget();
+  const touchShell = useMobileWeb();
   const mdi = useConversationView();
   const { targetId, workspaceId } = item;
   const connected = targetId === null || status?.state === "connected";
@@ -150,9 +152,9 @@ export function TargetProjectHistory({ item, status, limit, targets, menu, live 
         <ForkFoldButton row={node} memory={memory} />
         <button type="button" className="thread" disabled={opening}
           aria-description={node.source ? t("sidebar.forkedFrom", { title: titleOf(node.source.item) }) : undefined}
-          data-window-drag={mdi ? "" : undefined}
+          data-window-drag={mdi && !touchShell ? "" : undefined}
           onPointerDown={event => {
-            if (mdi) dragConversation(event, mdi.store, { ref: { targetId, workspaceId, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, title }, resolvedLanguage === "zh");
+            if (mdi && !touchShell) dragConversation(event, mdi.store, { ref: { targetId, workspaceId, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, title }, resolvedLanguage === "zh");
           }}
           onClick={() => void open(entry)}>
           <ThreadSpin running={running} errored={errored} branch={forkBranch(node)} />

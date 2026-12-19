@@ -31,6 +31,7 @@ import { readingAnchor, useConversationReading, type ConversationReadingMemory }
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
 import { motionReduced } from "../motion";
 import { useI18n } from "../i18n";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 
 function makeFallbackSnapshot(zh: boolean): ConversationSnapshot {
   return {
@@ -44,6 +45,8 @@ function makeFallbackSnapshot(zh: boolean): ConversationSnapshot {
 const EMPTY_SNAPSHOT_ZH = makeFallbackSnapshot(true);
 const EMPTY_SNAPSHOT = (): ConversationSnapshot => EMPTY_SNAPSHOT_ZH;
 const NOOP_SUBSCRIBE = (): (() => void) => () => undefined;
+const PULL_LOAD_THRESHOLD = 64;
+const PULL_LOAD_MAX = 96;
 
 /** 上一屏已经画出来的正文，连同它当时的滚动编排输入。
  *  `node` 存的是 ReactNode 引用本身：切换会话的空窗期把同一个元素对象再交给
@@ -83,6 +86,7 @@ export function ConversationPane({
   welcome,
   forceWelcome,
   onSurfaceWelcomeChange,
+  onScrollUp,
   planLink,
   compacting,
   jumpToLatestSlot,
@@ -121,6 +125,8 @@ export function ConversationPane({
    *  （.convo-wrap.is-empty）跟它走而不是跟目标态走，minimap / 居中样式才不会
    *  在旧屏还挂在屏上时把它挤变形。 */
   onSurfaceWelcomeChange?: (welcome: boolean) => void;
+  /** Mobile reading mode: user moved the transcript up away from the tail. */
+  onScrollUp?: (() => void) | undefined;
   /** 计划评审入口卡；点开 Composer 上方那套 Plan Review 弹窗。 */
   planLink?: PlanCreatedLink;
   /** Live snapshot / user-triggered compact: show the in-progress divider. */
@@ -169,6 +175,7 @@ export function ConversationPane({
   const { state, rows, demo, loadingOlder, identityKey } = effectiveSnapshot?.state
     ? effectiveSnapshot
     : makeFallbackSnapshot(zh);
+  const mobileWeb = useMobileWeb();
   const showWelcome = Boolean(welcome && !state.rootBranchNav && (forceWelcome || rows.length === 0) && compacting !== true);
   /**
    * `withCompactingRow` 追加行时返回**新数组**，令牌却只挂在 store 发布的那一个
@@ -274,6 +281,7 @@ export function ConversationPane({
     pin: held?.pin ?? livePin,
     contentKey: held?.contentKey ?? liveContentKey,
     settling: switchState.phase === "settling" || switchState.phase === "revealing" || state.hydrateStatus === "loading" || state.hydrateStatus === "resyncing",
+    onScrollUp,
   });
   const readingRestored = useConversationReading({ memory: readingMemory,
     // Restore while hidden; settling cannot reveal a different reading position.
@@ -283,6 +291,11 @@ export function ConversationPane({
   const prevLoading = useRef(loadingOlder);
   const paintableRef = useRef(paintable);
   paintableRef.current = paintable;
+  const [pullDistance, setPullDistance] = useState(0);
+  const pullEligible = mobileWeb && !standby && !showWelcome && state.hasMoreBefore && state.hydrateStatus === "ready" && !loadingOlder;
+  const pullEligibleRef = useRef(false);
+  pullEligibleRef.current = pullEligible;
+  const loadOlderRef = useRef<() => void>(() => {});
 
   // 阶段计时。`waiting` 没有时限——这是同一套过场能同时适配"归档会话瞬读完"和
   // "冷 Runtime 开半天"的原因。leaving 期间又切一次会话不会重置 seq，所以这里的
@@ -337,6 +350,62 @@ export function ConversationPane({
     scroll.preparePrepend();
     onLoadOlder();
   }
+  loadOlderRef.current = loadOlder;
+
+  useEffect(() => {
+    setPullDistance(0);
+  }, [scrollIdentity]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !mobileWeb) return;
+    let startY: number | null = null;
+    let distance = 0;
+    const update = (next: number) => {
+      if (next === distance) return;
+      distance = next;
+      setPullDistance(next);
+    };
+    const reset = () => {
+      startY = null;
+      update(0);
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (!pullEligibleRef.current || event.touches.length !== 1) return;
+      if (el.scrollTop > 0) return;
+      startY = event.touches[0]!.clientY;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (startY === null || event.touches.length !== 1) return;
+      if (el.scrollTop > 0) {
+        reset();
+        return;
+      }
+      const delta = event.touches[0]!.clientY - startY;
+      if (delta <= 0) {
+        update(0);
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+      update(Math.min(PULL_LOAD_MAX, Math.round(delta * 0.55)));
+    };
+    const onTouchEnd = () => {
+      const shouldLoad = startY !== null && distance >= PULL_LOAD_THRESHOLD && pullEligibleRef.current;
+      reset();
+      if (shouldLoad) loadOlderRef.current();
+    };
+    const onTouchCancel = () => reset();
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd);
+    el.addEventListener("touchcancel", onTouchCancel);
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [mobileWeb, scrollerRef]);
 
   const liveBody: ReactNode = standby ? (
     <div className="empty" style={{ paddingTop: 72 }}>
@@ -462,6 +531,19 @@ export function ConversationPane({
 
   return (
     <>
+      {mobileWeb && pullDistance > 0 ? (
+        <div
+          className="convo-pull-indicator"
+          data-ready={pullDistance >= PULL_LOAD_THRESHOLD ? "true" : undefined}
+          role="status"
+          aria-live="polite"
+          style={{ opacity: Math.min(1, pullDistance / 28), transform: `translate(-50%, ${Math.min(10, Math.round(pullDistance * 0.12))}px)` }}
+        >
+          {pullDistance >= PULL_LOAD_THRESHOLD
+            ? (zh ? "释放加载更早消息" : "Release to load earlier messages")
+            : (zh ? "下拉加载更早消息" : "Pull down to load earlier messages")}
+        </div>
+      ) : null}
       <main
         className="convo-scroll"
         id="convoScroll"

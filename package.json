@@ -94,6 +94,7 @@
     "@types/node": "^24.0.0",
     "electron-builder": "^26.0.0",
     "mermaid": "^11.16.1",
+    "resedit": "^1.7.2",
     "typescript": "^5.9.0"
   },
   "overrides": {

@@ -2,6 +2,8 @@ import { supportsWorkbenchReads } from "../workbenchRead";
 import { CHAT_WORKSPACE_ID, type ChatSystemPromptConfig, type SessionKind } from "@omp-studio/client-contract";
 import { revealWorkspaceFile } from "../fileBrowser/fileBrowserLinks";
 import { Runtime195Provider } from "../client/Runtime195Context";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
+import { MobileWebChrome, type MobileWebStatus } from "../mobileWeb/MobileWebChrome";
 import { useRuntime195Value } from "./Runtime195Surfaces";
 import { useSessionLifetime, useOwnerRef, useOwnerState } from "../conversationWorkspace/SessionSurface";
 import { openReadyConversation } from "../conversationWorkspace/client";
@@ -199,6 +201,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const { scope, isCurrent: sessionCurrent, wait: sessionWait, run: sessionAction } = useSessionLifetime();
   const { document, window } = useConversationDom();
   const mdi = useConversationView();
+  const mobileShell = useMobileWeb();
   const terminalStore = useTerminalStore();
   const [evaluationIntent, setEvaluationIntent] = useOwnerState<{id: string; kind: import("@omp-studio/studio-protocol").EvaluationKind}>(scope);
   const { t, resolvedLanguage } = useI18n();
@@ -278,6 +281,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const [projectRenameBusy, setProjectRenameBusy] = useState(false);
   const [projectRenameError, setProjectRenameError] = useState<string | undefined>(undefined);
   const composerRef = useRef<ChipComposerHandle | null>(null);
+  const openNewChatDraftRef = useRef<(draft: NewChatDraftSummary) => void>(() => {});
   const composerFocusPending = useOwnerRef(scope, false);
   const composerDraftBook = sessionComposerDraftBook(executionTarget.id, previewMode.preview);
   executionTarget.memory.set(COMPOSER_DRAFTS_MEMORY_KEY, composerDraftBook);
@@ -402,10 +406,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     setUsedSkills((prev) => mergeUsedSkills(prev, names));
   }, [scope]);
   const onComposerDraftChange = useCallback((owner: string, draft: ComposerSnapshot) => {
-    const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
-    if (mdi && !current) return;
     const dockScope = dockSelectionRef.current;
     const prior = composerDraftBook.getRecord(owner);
+    const current = mdi?.store.getSnapshot().documents.find(doc => doc.id === mdi.document.id);
+    if (mdi && !current) {
+      // The document can disappear (window closed / target switch) before the
+      // composer unmounts; still keep the latest live content in its draft book.
+      composerDraftBook.set(owner, draft, { kind: prior?.kind === "new-chat" ? "new-chat" : "session", workspaceId: prior?.workspaceId ?? dockScope.project ?? undefined });
+      return;
+    }
     const newChat = (current?.ref.draftId !== undefined && (!previewRef.current || current.ref.draftId !== "initial" || current.ref.previewThreadId === "t0"))
       || (!mdi && (dockScope.draft || prior?.kind === "new-chat"));
     const workspaceId = current?.ref.workspaceId ?? dockScope.project ?? prior?.workspaceId ?? undefined;
@@ -713,7 +722,17 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   const pageRoute = isSecondary(state.route) ? state.route : lastPageRoute.current;
   const pageMeta = SECONDARY_META[pageRoute];
   const shellClass = pagePhaseClass(shellPhase);
-  const layout = useWorkbenchLayout({ collapsed: mdi ? true : collapsed, sidebarWidth, sideOpen: mdi ? false : sideOpen, panelWidth, bottomVisible: mdi ? false : bottomVisible, bottomOpen, bottomHeight, railMode: dockLayout.rail.mode, railWidth: dockLayout.rail.width }, !workbenchHidden);
+  const layout = useWorkbenchLayout({ collapsed: mdi ? true : collapsed, sidebarWidth, sideOpen: mdi ? false : sideOpen, panelWidth, bottomVisible: mdi ? false : bottomVisible, bottomOpen, bottomHeight, railMode: dockLayout.rail.mode, railWidth: dockLayout.rail.width }, !workbenchHidden, mobileShell);
+  const touchShell = useMobileWeb();
+  const mobileSidebarOpen = mdi ? !collapsed : layout.sidebarShown || layout.overlay === "sidebar";
+  const mobilePanelOpen = dockLayout.right.visible || dockLayout.bottom.visible || dockLayout.bottom.expanded;
+  const closeMobilePanel = () => {
+    if (dockLayout.right.visible) closeSide();
+    if (dockLayout.bottom.visible || dockLayout.bottom.expanded) {
+      changeBottomOpen(false);
+      setBottomVisible(false);
+    }
+  };
   const toggleSidebar = useCallback(() => {
     beforeConversationLayoutChange();
     // Closing a panel releases only its own priority: a narrow window may be
@@ -754,6 +773,9 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       layout.releaseFocus("bottom");
     }
   }, [layout.bottomVisible, layout.bottomOpen, layout.focusPanel, layout.releaseFocus]);
+  const openBottomPanel = useCallback(() => {
+    changeBottomOpen(true);
+  }, [changeBottomOpen]);
   const toggleBottom = useCallback(() => {
     if (!(mdi ? bottomVisible : layout.bottomVisible) || !(mdi ? bottomOpen : layout.bottomOpen)) {
       setBottomVisible(true);
@@ -2412,6 +2434,15 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
         return;
       }
       if (pureChat) expandProject(CHAT_WORKSPACE_ID);
+      if (mobileShell && !noContextFiles) {
+        const cachedDrafts = composerDraftBook.getNewChatsSnapshot();
+        const workspaceId = mdi.document.ref.workspaceId ?? state.model.workspaces?.activeWorkspaceId ?? null;
+        const cachedDraft = cachedDrafts.find(draft => (draft.workspaceId ?? null) === workspaceId) ?? cachedDrafts[0];
+        if (cachedDraft) {
+          openNewChatDraftRef.current(cachedDraft);
+          return;
+        }
+      }
       if (reuseEmptyDraft(executionTarget.id, mdi.document.ref.workspaceId, noContextFiles, pureChat ? "chat" : "agent")) return;
       const options = noContextFiles ? { noContextFiles: true } : undefined;
       if (mdi.view) {
@@ -2422,6 +2453,13 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     }
     if (previewMode.preview) {
       go("workbench");
+      return;
+    }
+    const activeWorkspaceId = state.model.workspaces?.activeWorkspaceId ?? selectedProject?.id ?? null;
+    const cachedDrafts = mobileShell ? composerDraftBook.getNewChatsSnapshot() : [];
+    const cachedDraft = cachedDrafts.find(draft => (draft.workspaceId ?? null) === activeWorkspaceId) ?? cachedDrafts[0];
+    if (cachedDraft) {
+      openNewChatDraftRef.current(cachedDraft);
       return;
     }
     if (sessionCreateWaitRef.current || !go("workbench")) return;
@@ -2436,7 +2474,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       refreshSessionTitles();
       return created;
     }));
-  }, [client, go, navigationGate, onNewThread, previewMode.preview, runSessionCreate, refreshSessionTitles, workspaceActionQueue, beginDockDraft, selectedProject?.id, state.model.workspaces?.activeWorkspaceId, mdi?.store, mdi?.view?.id, mdi?.document.id, dock.store, terminalStore, t, reuseEmptyDraft, executionTarget.id, newPureChat, chatAvailable, pureChat, state.model.workspaces, expandProject]);
+  }, [client, composerDraftBook, go, mobileShell, navigationGate, onNewThread, previewMode.preview, runSessionCreate, refreshSessionTitles, workspaceActionQueue, beginDockDraft, selectedProject?.id, state.model.workspaces?.activeWorkspaceId, mdi?.store, mdi?.view?.id, mdi?.document.id, mdi?.document.ref.workspaceId, dock.store, terminalStore, t, reuseEmptyDraft, executionTarget.id, newPureChat, chatAvailable, pureChat, state.model.workspaces, expandProject]);
 
   const applySlashUi = (ui: SlashNativeUi, args?: string): void => {
     if (ui === "settings") { go("settings"); return; }
@@ -2518,6 +2556,13 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
    * 否则会话会建到旧项目的 cwd 里。 */
   const startNewChatInProject = useCallback((project: SelectedProject) => {
     if (mdi) {
+      if (mobileShell) {
+        const cachedDraft = composerDraftBook.getNewChatsSnapshot().find(draft => draft.workspaceId === project.id);
+        if (cachedDraft) {
+          openNewChatDraftRef.current(cachedDraft);
+          return;
+        }
+      }
       if (!reuseEmptyDraft(executionTarget.id, project.id)) mdi.store.openFromDirectory({ targetId: executionTarget.id, workspaceId: project.id, draftId: createDraftId() });
       return;
     }
@@ -2529,6 +2574,14 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       setExplorerOpen(true);
       expandProject(project.id);
       go("workbench");
+      return;
+    }
+    const cachedDraft = mobileShell ? composerDraftBook.getNewChatsSnapshot().find(draft => draft.workspaceId === project.id) : undefined;
+    if (cachedDraft) {
+      setSelectedProject(project);
+      setExplorerOpen(true);
+      expandProject(project.id);
+      openNewChatDraftRef.current(cachedDraft);
       return;
     }
     if (!go("workbench")) return;
@@ -2552,7 +2605,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
       refreshSessionTitles(project.id as WorkspaceId);
       return created;
     }));
-  }, [client, expandProject, loadProjectHistory, navigationGate, previewMode.preview, go, onNewThread, onWorkspacesChange, runSessionCreate, refreshSessionTitles, workspaceActionQueue, mdi?.store, executionTarget.id, reuseEmptyDraft]);
+  }, [client, composerDraftBook, expandProject, loadProjectHistory, mobileShell, navigationGate, previewMode.preview, go, onNewThread, onWorkspacesChange, runSessionCreate, refreshSessionTitles, workspaceActionQueue, mdi?.store, executionTarget.id, reuseEmptyDraft]);
 
   const openManagedWorktree = useCallback(async (workspaceId: string) => {
     await sessionWait(() => waitForNewSession());
@@ -2737,6 +2790,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     onNewThread();
     setFreshView(value => value + 1);
   };
+  openNewChatDraftRef.current = openNewChatDraft;
   const discardNewChatDraft = (draft: NewChatDraftSummary) => {
     composerDraftBook.deleteDraft(draft.key);
     if (mdi) {
@@ -4048,6 +4102,12 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return () => mdi.store.shellBridge.release(mdi.document.id);
   }, [mdi?.store, mdi?.document.id]);
   useLayoutEffect(focusPendingComposer);
+  let mobileStatus: MobileWebStatus | undefined;
+  const mobileRuntime = state.clientState?.connection.runtime ?? state.bootstrap?.runtime;
+  if (!previewMode.preview && mobileRuntime?.status !== "connected") mobileStatus = { tone: "error", label: zh ? "未连接" : "Disconnected" };
+  else if (snapshot?.isCompacting) mobileStatus = { tone: "running", label: zh ? "正在压缩" : "Compacting" };
+  else if (pendingInteraction) mobileStatus = { tone: "waiting", label: zh ? "等待处理" : "Waiting" };
+  else if (snapshot?.isStreaming) mobileStatus = { tone: "running", label: zh ? "运行中" : "Running" };
   return (
     <Runtime195Provider value={runtime195}>
     <AnnotationsProvider client={client} workspaceId={hubWorkspaceId} sessionId={viewedSessionId} runtimeSessionId={snapshot?.sessionId} onInsert={insertPreparedPrompt} ownerKey={mdi?.ownerKey}>
@@ -4057,6 +4117,23 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     <div className="app" id="appRoot" aria-busy={state.loading}>
       {!mdi ? <AppBackgroundLayer route={state.route} theme={theme} /> : null}
       <a className="skip-link" href="#convoScroll">{zh ? "跳到对话内容" : "Skip to conversation"}</a>
+      {mobileShell && (!mdi || mdi.active) ? (
+        <MobileWebChrome
+          title={showPage ? t(pageMeta.titleKey) : threadTitle}
+          status={mobileStatus}
+          sidebarOpen={mobileSidebarOpen}
+          onToggleSidebar={touchShell ? toggleSidebar : undefined}
+          panelOpen={mobilePanelOpen}
+          onClosePanel={closeMobilePanel}
+          onOpenBottom={openBottomPanel}
+          pageOpen={showPage}
+          onOpenPalette={openPalette}
+          onRoute={go}
+          onToggleTheme={chrome.onToggleTheme}
+          theme={theme}
+          pureChat={pureChat}
+        />
+      ) : null}
       {!mdi ? <Titlebar {...titlebarProps} /> : null}
       {sessionActionError ? (
         <div className="empty" role="alert" style={{ padding: "8px 16px" }}>

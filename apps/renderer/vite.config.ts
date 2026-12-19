@@ -59,6 +59,7 @@ export default defineConfig({
         graphic: fileURLToPath(new URL("./graphic-preview.html", import.meta.url)),
         mobile: fileURLToPath(new URL("./mobile.html", import.meta.url)),
         web: fileURLToPath(new URL("./web.html", import.meta.url)),
+        webMobile: fileURLToPath(new URL("./web-mobile.html", import.meta.url)),
       },
       output: {
         onlyExplicitManualChunks: true,

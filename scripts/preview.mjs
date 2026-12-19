@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rename } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import process from "node:process";
@@ -79,7 +79,6 @@ const previewElectronCopies = production
 /** Dev preview leaves a full Electron copy per run; keep only the newest few. */
 const previewElectronCopyLimit = 3;
 const appIcon = join(root, "apps", "desktop", "resources", "icon.ico");
-const rceditExe = join(root, "node_modules", "electron-winstaller", "vendor", "rcedit.exe");
 
 /** @type {import("node:child_process").ChildProcess[]} */
 const children = [];
@@ -347,6 +346,34 @@ async function stagePreviewRuntime(runtime, electronDirectory) {
   await (await import("./production-preview-runtime.mjs")).stageProductionPreviewRuntime(runtime, electronDirectory);
 }
 
+async function applyWindowsPreviewBranding(targetExe) {
+  const { NtExecutable, NtExecutableResource, Data, Resource } = await import("resedit");
+  const [binary, iconData] = await Promise.all([readFile(targetExe), readFile(appIcon)]);
+  const executable = NtExecutable.from(binary, { ignoreCert: true });
+  const resources = NtExecutableResource.from(executable);
+  const iconFile = Data.IconFile.from(iconData);
+  Resource.IconGroupEntry.replaceIconsForResource(
+    resources.entries,
+    1,
+    1033,
+    iconFile.icons.map((icon) => icon.data),
+  );
+  const [versionInfo] = Resource.VersionInfo.fromEntries(resources.entries);
+  if (!versionInfo) throw new Error("Electron executable has no version resource to update.");
+  versionInfo.setStringValues(
+    { lang: 1033, codepage: 1200 },
+    {
+      ProductName: "OMP Studio",
+      FileDescription: "OMP Studio",
+      InternalName: "OMP Studio",
+      OriginalFilename: "OMP Studio.exe",
+    },
+  );
+  versionInfo.outputToResourceEntries(resources.entries);
+  resources.outputResource(executable);
+  await writeFile(targetExe, Buffer.from(executable.generate()));
+}
+
 async function preparePreviewElectron(runtime) {
   if (!existsSync(electronDist)) {
     throw new Error("Electron distribution is missing. Run `npm install` once, then retry.");
@@ -359,8 +386,8 @@ async function preparePreviewElectron(runtime) {
   if (process.platform !== "win32") {
     return join(electronDist, "Electron.app", "Contents", "MacOS", "Electron");
   }
-  if (!existsSync(appIcon) || !existsSync(rceditExe)) {
-    throw new Error("Preview icon resources are missing. Expected apps/desktop/resources/icon.ico and rcedit.exe.");
+  if (!existsSync(appIcon)) {
+    throw new Error("Preview icon resource is missing. Expected apps/desktop/resources/icon.ico.");
   }
 
   await mkdir(previewElectronCopies, { recursive: true });
@@ -398,24 +425,7 @@ async function preparePreviewElectron(runtime) {
     }
     await stagePreviewRuntime(runtime, electronDirectory);
 
-    await run(rceditExe, [
-      exePath,
-      "--set-icon",
-      appIcon,
-      "--set-version-string",
-      "ProductName",
-      "OMP Studio",
-      "--set-version-string",
-      "FileDescription",
-      "OMP Studio",
-      "--set-version-string",
-      "InternalName",
-      "OMP Studio",
-      "--set-version-string",
-      "OriginalFilename",
-      "OMP Studio.exe",
-    ]);
-
+    await applyWindowsPreviewBranding(exePath);
     await registerWindowsPreviewShortcut(exePath);
     return exePath;
   } catch (error) {

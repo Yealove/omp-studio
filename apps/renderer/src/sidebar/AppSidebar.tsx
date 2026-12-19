@@ -5,6 +5,7 @@ import { dragConversation } from "../conversationWorkspace/drag";
 import { prefetchConversationPage } from "../conversationWorkspace/projectReads";
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
 import { useConversationView, useConversationDom } from "../conversationWorkspace/Context";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { PanelInstances } from "../dock/PanelRegistration";
 import { DockToolbar, useOptionalDock } from "../dock/DockContext";
 import { DockCardRegion } from "../dock/DockRegions";
@@ -144,6 +145,8 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
 }) {
   const { document, window } = useConversationDom();
   const mdi = useConversationView();
+  /** Touch shells scroll by dragging rows; a window drag would fight the scroll. */
+  const touchShell = useMobileWeb();
   const { t, resolvedLanguage } = useI18n();
   const executionTarget = useExecutionTarget();
   const zh = resolvedLanguage === "zh";
@@ -709,8 +712,8 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
       {...forkArrival(node, forkTree.arrived)} onContextMenu={event => openRowMenuAtCursor(event, id)}>
       <ForkFoldButton row={node} memory={forkMemory} />
       <button type="button" className={`thread${active ? " active" : ""}`} aria-current={active ? "page" : undefined}
-        aria-label={title} aria-description={forkedFrom(node, titleOf)} data-window-drag={mdi ? "" : undefined}
-        onPointerDown={event => { if (mdi) dragConversation(event, mdi.store, { ref: {
+        aria-label={title} aria-description={forkedFrom(node, titleOf)} data-window-drag={mdi && !touchShell ? "" : undefined}
+        onPointerDown={event => { if (mdi && !touchShell) dragConversation(event, mdi.store, { ref: {
           targetId: executionTarget.id, workspaceId: draft.workspaceId, draftId: draft.key,
           ...(draft.boundSessionId ? { sessionId: draft.boundSessionId } : {}),
           ...(draft.noContextFiles ? { noContextFiles: true } : {}),
@@ -895,8 +898,8 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
                         {...(selectedSessionId === thread.sessionId ? { "aria-current": "page" as const } : {})}
                         aria-label={transientTitle}
                         aria-description={forkedFrom(node, titleOf)}
-                        data-window-drag={mdi ? "" : undefined}
-                        onPointerDown={event => { if (mdi) dragConversation(event, mdi.store, { ref: mdi.store.getSnapshot().documents.find(doc => doc.id === thread.documentId)?.ref ?? { targetId: mdi.document.ref.targetId, workspaceId: thread.workspaceId, ...(thread.submitted ? { sessionId: thread.sessionId } : { draftId: thread.draftId ?? thread.sessionId }) }, title: transientTitle }, zh); }}
+                        data-window-drag={mdi && !touchShell ? "" : undefined}
+                        onPointerDown={event => { if (mdi && !touchShell) dragConversation(event, mdi.store, { ref: mdi.store.getSnapshot().documents.find(doc => doc.id === thread.documentId)?.ref ?? { targetId: mdi.document.ref.targetId, workspaceId: thread.workspaceId, ...(thread.submitted ? { sessionId: thread.sessionId } : { draftId: thread.draftId ?? thread.sessionId }) }, title: transientTitle }, zh); }}
                         onClick={() => chrome.onSelectProvisionalThread(thread)}
                       >
                         <ThreadSpin running={thread.running} errored={errored} branch={forkBranch(node)} />
@@ -999,8 +1002,8 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
                       className={`thread${active ? " active" : ""}`}
                       aria-current={active ? "page" : undefined}
                       aria-description={forkedFrom(node, titleOf)}
-                      data-window-drag={mdi ? "" : undefined}
-                      onPointerDown={event => { prefetchThread(event, workspace.workspaceId, entry.sessionId); if (mdi) dragConversation(event, mdi.store, { ref: { targetId: mdi.document.ref.targetId, workspaceId: workspace.workspaceId, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, title: resolvedEntryTitle }, zh); }}
+                      data-window-drag={mdi && !touchShell ? "" : undefined}
+                      onPointerDown={event => { prefetchThread(event, workspace.workspaceId, entry.sessionId); if (mdi && !touchShell) dragConversation(event, mdi.store, { ref: { targetId: mdi.document.ref.targetId, workspaceId: workspace.workspaceId, sessionId: entry.sessionId, threadId: entry.threadId, historyId: entry.historyId }, title: resolvedEntryTitle }, zh); }}
                       onClick={() => chrome.onSelectThread(entry, workspace.workspaceId as WorkspaceId)}
                     >
                       <ThreadSpin running={running} errored={errored} branch={forkBranch(node)} />
@@ -1172,8 +1175,8 @@ export function AppSidebar({ state, chrome, client, historyTargets, onRoute, upd
                     className={`thread${threadActive(thread) ? " active" : ""}`}
                     aria-current={threadActive(thread) ? "page" : undefined}
                     aria-description={forkedFrom(node, titleOf)}
-                    data-window-drag={mdi ? "" : undefined}
-                    onPointerDown={event => { if (mdi) dragConversation(event, mdi.store, { ref: { targetId: mdi.document.ref.targetId, workspaceId: project.id, previewProjectId: project.id, previewThreadId: thread.id }, title: thread.title, identity: thread.msgs > 0 ? { sessionId: previewSessionId(thread.id), source: { targetId: null, workspaceId: project.id as WorkspaceId, workspaceName: project.name, previewThreadId: thread.id, title: thread.title }, messages: [] } : undefined }, zh); }}
+                    data-window-drag={mdi && !touchShell ? "" : undefined}
+                    onPointerDown={event => { if (mdi && !touchShell) dragConversation(event, mdi.store, { ref: { targetId: mdi.document.ref.targetId, workspaceId: project.id, previewProjectId: project.id, previewThreadId: thread.id }, title: thread.title, identity: thread.msgs > 0 ? { sessionId: previewSessionId(thread.id), source: { targetId: null, workspaceId: project.id as WorkspaceId, workspaceName: project.name, previewThreadId: thread.id, title: thread.title }, messages: [] } : undefined }, zh); }}
                     onClick={() => chrome.onSelectPreviewThread(thread.id)}
                   >
                     <ThreadSpin running={running} errored={errored} branch={forkBranch(node)} />

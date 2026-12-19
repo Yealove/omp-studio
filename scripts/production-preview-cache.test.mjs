@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rm, unlink, utimes, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { test } from "node:test";
@@ -50,6 +50,7 @@ async function fixture(t) {
     "apps/desktop/dist/remote-host/host.json": "built remote host",
     "apps/desktop/dist/web-host/host.mjs": "built shared host",
     "apps/renderer/dist/web.html": "built web entry",
+    "apps/renderer/dist/web-mobile.html": "built mobile web entry",
     "apps/desktop/dist/ssh-askpass/omp-ssh-askpass.exe": "built askpass",
     "apps/desktop/resources/icon.ico": "icon",
     "packages/client/src/index.ts": "client source",
@@ -58,7 +59,8 @@ async function fixture(t) {
     "node_modules/.package-lock.json": "installed dependencies",
     "node_modules/example/index.js": "dependency",
     "node_modules/electron/dist/electron.exe": "electron source",
-    "node_modules/electron-winstaller/vendor/rcedit.exe": "editor",
+    "node_modules/resedit/package.json": "resource editor",
+    "node_modules/pe-library/package.json": "pe parser",
     [`${electronDirectory}/OMP Studio.exe`]: "staged electron",
     [`${electronDirectory}/runtime/versions/18.20.2-studio.9/omp.exe`]: "staged runtime",
   })) await put(root, path, contents);
@@ -159,7 +161,7 @@ test("accessing an installed native dependency does not force another build", as
 
 test("the production launcher builds once, reuses it, and rebuilds when source changes", {
   timeout: 90_000,
-  skip: process.platform !== "win32" || !existsSync(join(process.cwd(), "node_modules/electron-winstaller/vendor/rcedit.exe")),
+  skip: process.platform !== "win32" || !existsSync(join(process.cwd(), "node_modules/resedit/package.json")),
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "omp-preview-launch-cache-"));
   t.after(() => removeFixture(root));
@@ -175,10 +177,12 @@ test("the production launcher builds once, reuses it, and rebuilds when source c
   await put(root, "node_modules/.bin/tsc.cmd", "");
   await put(root, "node_modules/.bin/vite.cmd", "");
   await mkdir(join(root, "node_modules/electron/dist"), { recursive: true });
-  await mkdir(join(root, "node_modules/electron-winstaller/vendor"), { recursive: true });
   await mkdir(join(root, "apps/desktop/resources"), { recursive: true });
   await copyFile(process.execPath, join(root, "node_modules/electron/dist/electron.exe"));
-  await copyFile(join(repo, "node_modules/electron-winstaller/vendor/rcedit.exe"), join(root, "node_modules/electron-winstaller/vendor/rcedit.exe"));
+  await Promise.all([
+    cp(join(repo, "node_modules/resedit"), join(root, "node_modules/resedit"), { recursive: true }),
+    cp(join(repo, "node_modules/pe-library"), join(root, "node_modules/pe-library"), { recursive: true }),
+  ]);
   await copyFile(join(repo, "apps/desktop/resources/icon.ico"), join(root, "apps/desktop/resources/icon.ico"));
   await mkdir(join(root, "scripts"));
   await put(root, "omp-patch/vendor/oh-my-pi/package.json", "{}");
@@ -194,7 +198,7 @@ export async function stageProductionPreviewRuntime(runtime,directory){await mkd
   await put(root, "fixture-build.cjs", `
 const fs=require('node:fs');const path=require('node:path');
 fs.appendFileSync('build-count.txt','1');
-for(const file of ['apps/renderer/dist/index.html','apps/renderer/dist/web.html','apps/desktop/dist/src/main.js','apps/desktop/dist/remote-host/host.json','apps/desktop/dist/web-host/host.mjs','apps/desktop/dist/ssh-askpass/omp-ssh-askpass.exe','packages/client/dist/index.js']){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'built');}
+for(const file of ['apps/renderer/dist/index.html','apps/renderer/dist/web.html','apps/renderer/dist/web-mobile.html','apps/desktop/dist/src/main.js','apps/desktop/dist/remote-host/host.json','apps/desktop/dist/web-host/host.mjs','apps/desktop/dist/ssh-askpass/omp-ssh-askpass.exe','packages/client/dist/index.js']){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'built');}
 if(process.env.TEST_BUILD_FAIL==='1')process.exit(23);
 `);
   const launch = promisify(execFile);

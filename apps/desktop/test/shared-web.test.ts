@@ -274,3 +274,37 @@ test("LAN workbench authenticates with its exported CA and issues a Secure pairi
   assert.match(paired.headers["set-cookie"]![0]!, /; Secure/);
   assert.ok(server.fingerprint);
 });
+
+test("serves the mobile workbench entry at /m without changing the desktop entry", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "studio-web-mobile-"));
+  await writeFile(join(directory, "web.html"), "<!doctype html><title>Desktop workbench</title>");
+  await writeFile(join(directory, "web-mobile.html"), "<!doctype html><title>Mobile workbench</title>");
+  const host = {
+    bootstrap: async () => ({ contractVersion: 2 }),
+    subscribe: () => () => {},
+    close: async () => {},
+  } as unknown as ClientTransport;
+  const terminals = new SharedTerminals(async () => directory, {
+    spawn: () => {
+      throw new Error("No terminal needed");
+    },
+  });
+  const server = await startWebServer({
+    host,
+    control: new HostControl(),
+    terminals,
+    stateDirectory: directory,
+    rendererDirectory: directory,
+  });
+  t.after(async () => {
+    await server.close();
+    terminals.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  assert.match(await (await fetch(`${server.origin}/`)).text(), /Desktop workbench/);
+  for (const path of ["/m", "/m/"]) {
+    const response = await fetch(`${server.origin}${path}`);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /Mobile workbench/);
+  }
+});

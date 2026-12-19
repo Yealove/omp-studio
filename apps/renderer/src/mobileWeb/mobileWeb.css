@@ -1,0 +1,883 @@
+/*
+ * Mobile Web presentation shell.
+ *
+ * Only loaded as a display layer for the cloned mobile Web entry; every rule is
+ * scoped to [data-mobile-web="true"] under the tablet/phone breakpoint so the
+ * original desktop Web page and the Electron app keep their exact layout.
+ */
+
+@media (max-width: 1023px), (hover: none) and (pointer: coarse) {
+  html[data-mobile-web="true"] {
+    --mobile-web-topbar-h: calc(54px + env(safe-area-inset-top, 0px));
+  }
+
+  html[data-mobile-web="true"] body,
+  html[data-mobile-web="true"] #root {
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  /* Desktop chrome is replaced by the mobile topbar and drawers. */
+  html[data-mobile-web="true"] :is(
+    .app-titlebar,
+    .app-rail,
+    .topbar,
+    .cw-title-slot,
+    .cw-navigation-slot,
+    .cw-conversation-title-row
+  ) {
+    display: none !important;
+  }
+
+  /* Floating windows, snap layout and the conversation tool rail are desktop
+     surfaces. Mobile uses one conversation column plus full-screen tools. */
+  html[data-mobile-web="true"] :is(
+    .dock-floating-layer,
+    .dock-pinned-capsules,
+    .cw-snap-viewport
+  ),
+  html[data-mobile-web="true"] .convo-wrap :is(
+    .dock-rail,
+    .dock-rail-compact,
+    .dock-rail-expanded,
+    .dock-capsules,
+    .minimap,
+    .minimap-tools
+  ) {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] .bp-reveal {
+    display: none !important;
+  }
+
+  html[data-mobile-web="true"] .conversation-workspace {
+    height: 100dvh;
+    min-width: 0;
+  }
+
+  html[data-mobile-web="true"] .app {
+    height: 100%;
+    min-height: 0;
+    padding-top: var(--mobile-web-topbar-h);
+    box-sizing: border-box;
+  }
+
+  html[data-mobile-web="true"] .app-shell,
+  html[data-mobile-web="true"] .app-body,
+  html[data-mobile-web="true"] .main-col,
+  html[data-mobile-web="true"] .workbench,
+  html[data-mobile-web="true"] .convo-wrap,
+  html[data-mobile-web="true"] .cw-shell,
+  html[data-mobile-web="true"] .cw-shell-main,
+  html[data-mobile-web="true"] .cw-workbench,
+  html[data-mobile-web="true"] .cw-canvas,
+  html[data-mobile-web="true"] .cw-document-body {
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* ---------- Mobile topbar ---------- */
+  .mobile-web-topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 85;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: var(--mobile-web-topbar-h);
+    padding: env(safe-area-inset-top, 0px) 4px 0;
+    background: color-mix(in srgb, var(--bg) 94%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  .mobile-web-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .mobile-web-icon-btn:hover,
+  .mobile-web-icon-btn.is-active {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .mobile-web-icon-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .mobile-web-icon-btn .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .mobile-web-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    padding: 0 2px;
+  }
+  .mobile-web-title > strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .mobile-web-subline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 24px;
+    color: var(--text-3);
+    font-size: 10px;
+  }
+  .mobile-web-env {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .mobile-web-topbar .execution-picker {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .mobile-web-topbar .execution-picker > .ctx-project-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    max-width: 168px;
+    margin-left: -5px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 10px;
+    font-weight: 500;
+  }
+  .mobile-web-topbar .execution-picker > .ctx-project-switch:hover,
+  .mobile-web-topbar .execution-picker > .ctx-project-switch[aria-expanded="true"] {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .mobile-web-topbar .execution-picker > .ctx-project-switch > span:not(.chip):not(.remote-pending):not(.remote-offline) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-web-topbar .execution-picker > .ctx-project-switch > .icon {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+  .mobile-web-topbar .execution-target-static {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 216px;
+    color: var(--text-2);
+    font-size: 10px;
+    font-weight: 500;
+  }
+  .mobile-web-topbar .execution-target-static > .icon,
+  .mobile-web-topbar .execution-target-static > .remote-host-icon {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+  .mobile-web-topbar .execution-target-static > span:not(.chip):not(.remote-pending):not(.remote-offline) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-web-topbar .execution-picker .ctx-project-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 109;
+  }
+  .mobile-web-topbar .execution-picker .execution-menu {
+    position: fixed !important;
+    top: var(--mobile-web-topbar-h) !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-height: calc(100dvh - var(--mobile-web-topbar-h) - 12px) !important;
+    z-index: 110;
+  }
+  .mobile-web-topbar .execution-menu .execution-menu-row {
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .mobile-web-topbar .execution-menu .execution-menu-help {
+    font-size: 12px;
+  }
+  .mobile-web-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-3);
+  }
+  .mobile-web-status > i {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--text-faint);
+  }
+  .mobile-web-status.is-running > i { background: var(--green); }
+  .mobile-web-status.is-waiting > i { background: var(--amber); }
+  .mobile-web-status.is-error > i { background: var(--red); }
+
+  /* ---------- Drawer backdrop + sidebar drawer ---------- */
+  .mobile-web-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    padding: 0;
+    border: 0;
+    background: color-mix(in srgb, #000 42%, transparent);
+    cursor: default;
+  }
+
+  html[data-mobile-web="true"] .conversation-workspace .cw-sidebar-slot {
+    position: fixed !important;
+    inset: 0 auto 0 0 !important;
+    z-index: 95 !important;
+    width: min(88vw, 340px) !important;
+    height: 100dvh;
+    transform: translateX(-105%);
+    visibility: hidden;
+    pointer-events: none;
+    overflow: hidden;
+    background: var(--bg-inset);
+    border-right: 1px solid var(--border-strong);
+    border-radius: 0 16px 16px 0;
+    box-shadow: 16px 0 48px -20px rgb(0 0 0 / 55%) !important;
+    padding-top: env(safe-area-inset-top, 0px);
+    transition: none;
+  }
+  html[data-mobile-web="true"] .conversation-workspace[data-mobile-sidebar-open="true"] .cw-sidebar-slot {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot > .cw-shared-content,
+  html[data-mobile-web="true"] .cw-sidebar-slot .cw-shared-sidebar {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot .sidebar {
+    width: 100% !important;
+    max-width: none;
+    height: 100%;
+    border-radius: inherit;
+    border-right: 0;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot .sidebar-resizer {
+    display: none;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot :is(.thread, .project-head, .sb-project-row, .sb-new, .sb-search) {
+    min-height: 42px;
+  }
+  /* Rows are not drag surfaces here; the drawer itself is the scroller, and a
+     window drag must not claim a vertical touch gesture. */
+  html[data-mobile-web="true"] .cw-sidebar-slot :is(.thread, .project-head, .sb-project-row, .sb-new, .sb-search) {
+    touch-action: pan-y;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot .sb-scroll {
+    overscroll-behavior: contain;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot :is(.thread-row .t-actions, .project-head-row .p-actions, .project-head-row .p-grip) {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+  .mobile-web-drawer-close {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+    left: calc(min(88vw, 340px) + 8px);
+    z-index: 96;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .mobile-web-drawer-close:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .mobile-web-drawer-close .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* Legacy (non-MDI) narrow shell keeps its existing overlay solver, restyled
+     to match the mobile drawer and stay below the fixed topbar. */
+  html[data-mobile-web="true"] .adaptive-workbench[data-layout-overlay="sidebar"] > .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 95;
+    width: min(88vw, 340px) !important;
+    max-width: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    border-radius: 0 16px 16px 0;
+    transition: none;
+  }
+  html[data-mobile-web="true"] .adaptive-workbench .layout-overlay-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+  }
+
+  /* ---------- Tools / more sheets ---------- */
+  .mobile-web-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 99;
+    padding: 0;
+    border: 0;
+    background: color-mix(in srgb, #000 42%, transparent);
+    cursor: default;
+  }
+  .mobile-web-sheet {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    width: min(420px, 92vw);
+    background: var(--bg-inset);
+    border-left: 1px solid var(--border-strong);
+    box-shadow: -16px 0 48px -20px rgb(0 0 0 / 50%);
+    color: var(--text);
+  }
+  .mobile-web-sheet-grip {
+    display: none;
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: 8px auto 2px;
+    border-radius: 999px;
+    background: var(--border-strong);
+  }
+  .mobile-web-sheet-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-height: 52px;
+    padding: env(safe-area-inset-top, 0px) 8px 0 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .mobile-web-sheet-head h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .mobile-web-sheet-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+    scrollbar-width: thin;
+  }
+  .mobile-web-sheet-label {
+    margin: 8px 2px 6px;
+    color: var(--text-3);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .mobile-web-tool-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .mobile-web-tool-tile {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    min-height: 56px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .mobile-web-tool-tile:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-hover);
+  }
+  .mobile-web-tool-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .mobile-web-tool-icon .icon {
+    width: 16px;
+    height: 16px;
+  }
+  .mobile-web-tool-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 550;
+  }
+  .mobile-web-more-list {
+    display: grid;
+    gap: 4px;
+  }
+  .mobile-web-more-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mobile-web-more-row:hover {
+    background: var(--surface-hover);
+  }
+  .mobile-web-more-row > span:nth-child(2) {
+    flex: 1;
+    min-width: 0;
+  }
+  .mobile-web-more-row > .icon:last-child {
+    color: var(--text-faint);
+  }
+
+  /* ---------- Full-screen tool panels ---------- */
+  html[data-mobile-web="true"] .cw-right-slot:not([hidden]),
+  html[data-mobile-web="true"] .cw-bottom-slot:not([hidden]) {
+    position: fixed;
+    top: var(--mobile-web-topbar-h);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 70;
+    display: none !important;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    max-width: none !important;
+    max-height: none !important;
+    background: var(--bg);
+    border: 0;
+    overflow: hidden;
+  }
+  html[data-mobile-web="true"] .cw-right-slot:not([hidden]):has(.side-panel.open),
+  html[data-mobile-web="true"] .cw-bottom-slot:not([hidden]):has(.bottom-panel:not(.closed)) {
+    display: flex !important;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) > .cw-shared-content,
+  html[data-mobile-web="true"] .cw-right-slot .cw-shared-right {
+    display: flex;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+  html[data-mobile-web="true"] .cw-right-slot .side-panel {
+    flex: 1;
+    width: 100% !important;
+    max-width: none;
+    height: 100%;
+    border: 0;
+    transition: none;
+  }
+  html[data-mobile-web="true"] .cw-bottom-slot .bottom-panel {
+    flex: 1;
+    width: 100%;
+    max-width: none;
+    height: 100% !important;
+    min-height: 0;
+    border: 0;
+  }
+  /* Legacy (non-MDI) shell renders its panels inside the workbench column. */
+  html[data-mobile-web="true"] .adaptive-workbench .side-panel.open {
+    position: fixed !important;
+    inset: var(--mobile-web-topbar-h) 0 0 0 !important;
+    z-index: 70;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    border: 0;
+    margin: 0;
+    transition: none;
+  }
+  html[data-mobile-web="true"] .adaptive-workbench .bottom-panel:not(.closed) {
+    position: fixed !important;
+    inset: var(--mobile-web-topbar-h) 0 0 0 !important;
+    z-index: 70;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0;
+    border: 0;
+    transition: none;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) :is(.sp-resizer, .bp-resizer, .dock-group-separator, .dock-toolbar-spacer) {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) .dock-group-region {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) .dock-groups {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) .dock-tab-strip {
+    padding-right: 48px;
+  }
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) :is(.dock-tab, [role="tab"], .dock-icon-button) {
+    min-height: 38px;
+  }
+  .mobile-web-panel-close {
+    position: fixed;
+    top: calc(var(--mobile-web-topbar-h) + 7px);
+    right: 8px;
+    z-index: 88;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .mobile-web-panel-close:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  /* ---------- Secondary pages under the mobile topbar ---------- */
+  html[data-mobile-web="true"] .cw-page-slot.is-open {
+    position: fixed;
+    inset: var(--mobile-web-topbar-h) 0 0 0;
+    z-index: 60;
+    background: var(--bg);
+  }
+
+  /* The compact dock rail is hidden above; cancel the 48px right inset that
+     `:has(> .dock-rail-compact)` still reserves for its floating toolbar. */
+  html[data-mobile-web="true"] .convo-wrap:has(> .dock-rail-compact) > .notice-anchor.is-float {
+    right: var(--sp-10);
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column]:has(> .dock-rail-compact) > .convo-scroll > .convo-doc,
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column]:has(> .dock-rail-compact) > .convo-scroll > .new-content-pill-row {
+    max-width: var(--reading-doc-max);
+    padding-right: var(--reading-gutter);
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column]:has(> .dock-rail-compact) > .composer-region {
+    padding-right: var(--reading-composer-end);
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column]:has(> .dock-rail-compact) > .composer-region > :is(.task-dock, .deck) {
+    right: var(--reading-composer-end);
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column]:has(> .dock-rail-compact) .convo-notice.xdev-mount {
+    right: var(--sp-32);
+  }
+
+  html[data-mobile-web="true"] .convo-wrap > .convo-scroll {
+    overscroll-behavior-y: contain;
+  }
+  html[data-mobile-web="true"] .convo-pull-indicator {
+    position: absolute;
+    top: calc(var(--sp-8) + env(safe-area-inset-top, 0px));
+    left: 50%;
+    z-index: var(--z-scroll-aid);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px var(--sp-12);
+    border: 1px solid var(--border);
+    border-radius: var(--r-full);
+    background: var(--surface);
+    box-shadow: var(--shadow-menu);
+    color: var(--text-2);
+    font-size: var(--fs-12);
+    line-height: 16px;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translateX(-50%);
+  }
+  html[data-mobile-web="true"] .convo-pull-indicator[data-ready="true"] {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  /* Reading mode: scrolling the transcript away from its tail collapses the
+     composer to a single-line field; tapping it restores the full composer. */
+  html[data-mobile-web="true"] .composer-region.mobile-reading-collapsed {
+    padding-top: 0;
+    padding-bottom: calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  }
+  html[data-mobile-web="true"] .composer-region.mobile-reading-collapsed > :is(.task-dock, .composer-queues, .draft-context) {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed {
+    padding-top: 0;
+    cursor: pointer;
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed > :is(.composer-ctx, .composer-bar, .composer-mode-hint, .composer-error, .composer-hint, .composer-recipient, .draft-context) {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed .chip-composer .cm-thumbs:empty {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed .chip-composer-editor {
+    display: none !important;
+  }
+  /* Static summary card standing in for the single-line input. */
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed .composer-placeholder-card {
+    display: flex !important;
+    box-sizing: border-box;
+    align-items: center;
+    height: 44px;
+    min-height: 44px;
+    padding: 10px var(--sp-14);
+    border: 1px solid var(--border) !important;
+    border-radius: 14px !important;
+    background: var(--surface-1);
+    color: var(--text-3);
+    font-size: var(--fs-14);
+    line-height: 22px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed .composer-placeholder-card:not(:has(.composer-placeholder-text))::before {
+    content: attr(data-empty-text);
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-3);
+  }
+  html[data-mobile-web="true"] .composer.mobile-reading-collapsed .composer-placeholder-card .composer-placeholder-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-2);
+  }
+
+  /* Current model and reasoning effort stay visible in a dedicated row above
+     the input instead of collapsing to icon-only pills in the bottom toolbar. */
+  html[data-mobile-web="true"] .composer {
+    padding-top: 40px;
+  }
+  html[data-mobile-web="true"] .composer-bar {
+    position: static !important;
+  }
+  html[data-mobile-web="true"] .composer-bar > .cmp-pill-wrap:has(> .meta-model),
+  html[data-mobile-web="true"] .composer-bar > .cmp-pill-wrap.cmp-thinking-wrap {
+    position: absolute !important;
+    top: 5px;
+    z-index: calc(var(--z-menu) + 10);
+    max-width: calc(100% - 120px);
+  }
+  html[data-mobile-web="true"] .composer-bar > .cmp-pill-wrap:has(> .meta-model) {
+    left: 10px;
+  }
+  html[data-mobile-web="true"] .composer-bar > .cmp-pill-wrap.cmp-thinking-wrap {
+    right: 10px;
+  }
+  html[data-mobile-web="true"] .composer-bar .cmp-pill-wrap > .cmp-responsive-pill {
+    width: auto !important;
+    min-height: 30px !important;
+    height: 30px !important;
+    padding: 0 var(--sp-8) !important;
+    justify-content: center;
+    column-gap: 4px !important;
+    position: static !important;
+    background: var(--surface-2);
+  }
+  html[data-mobile-web="true"] .composer-bar .cmp-pill-wrap :is(.cmp-pill-label, .cmp-pill-caret, .chip) {
+    position: static !important;
+    visibility: visible !important;
+  }
+  html[data-mobile-web="true"] .composer-bar .cmp-pill-wrap .cmp-compact-icon {
+    display: block !important;
+  }
+  html[data-mobile-web="true"] .composer-bar .cmp-thinking-wrap.is-inline > .cmp-thinking-pill {
+    position: static !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+    width: auto !important;
+    min-height: 30px !important;
+    height: 30px !important;
+    padding: 0 var(--sp-8) !important;
+  }
+  html[data-mobile-web="true"] .composer-bar .cmp-thinking-wrap > .cmp-effort-bar {
+    display: none !important;
+  }
+  html[data-mobile-web="true"] .composer-bar > .cmp-pill-wrap:has(> .meta-model) .cmp-menu {
+    left: 0;
+    right: auto;
+  }
+
+  /* ---------- Touch tuning for phone/tablet conversation ---------- */
+  /* No conversation row is a drag surface on touch; vertical gestures belong to
+     the transcript scroller, not to a window drag. */
+  html[data-mobile-web="true"] .convo-scroll {
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  html[data-mobile-web="true"] .convo-wrap .deck :is(.approval-card, .ask-card) button,
+  html[data-mobile-web="true"] .convo-wrap .composer-bar .pill-btn,
+  html[data-mobile-web="true"] .convo-wrap .composer-bar .send-btn {
+    min-height: 36px;
+  }
+   html[data-mobile-web="true"] .composer-region {
+    padding-bottom: calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 720px) {
+  html[data-mobile-web="true"] {
+    --mobile-web-topbar-h: calc(56px + env(safe-area-inset-top, 0px));
+  }
+
+  .mobile-web-topbar .execution-picker > .ctx-project-switch {
+    max-width: 158px;
+  }
+
+  /* Phone: tools/more are a bottom sheet, matching the prototype. */
+  .mobile-web-sheet {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 82dvh;
+    border-left: 0;
+    border-top: 1px solid var(--border-strong);
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -16px 44px -20px rgb(0 0 0 / 50%);
+  }
+  .mobile-web-sheet-grip {
+    display: block;
+  }
+  .mobile-web-sheet-head {
+    min-height: 46px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  html[data-mobile-web="true"] .cw-sidebar-slot .sidebar {
+    border-radius: 0 16px 16px 0;
+  }
+  html[data-mobile-web="true"] .cw-sidebar-slot :is(.thread, .project-head, .sb-project-row, .sb-new, .sb-search) {
+    min-height: 46px;
+  }
+
+  /* iOS zooms any editable control below 16px; keep the composer text at 16px. */
+  html[data-mobile-web="true"] .chip-composer-editor {
+    font-size: 16px;
+    line-height: 22px;
+  }
+  html[data-mobile-web="true"] .chip-composer-editor[data-empty="true"]:before {
+    font-size: 15px;
+    top: 5px;
+  }
+  html[data-mobile-web="true"] .composer-region {
+    padding-top: var(--sp-4);
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column][data-reading-narrow] > .composer-region > .draft-context .ctx-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  html[data-mobile-web="true"] .convo-wrap[data-reading-column] > .composer-region > .draft-context .ctx-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  html[data-mobile-web="true"] :is(.cw-right-slot, .cw-bottom-slot) :is(.dock-tab-strip, .dock-tab, [role="tab"]) {
+    min-height: 42px;
+  }
+  html[data-mobile-web="true"] .mobile-web-panel-close {
+    width: 40px;
+    height: 40px;
+  }
+  html[data-mobile-web="true"] .side-panel :is(button, input, select),
+  html[data-mobile-web="true"] .bottom-panel :is(button, input, select) {
+    min-height: 36px;
+  }
+}

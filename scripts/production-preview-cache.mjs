@@ -17,6 +17,7 @@ const REQUIRED_OUTPUTS = [
   "apps/renderer/dist/index.html", "apps/desktop/dist/src/main.js",
   "apps/desktop/dist/preload.cjs", "apps/desktop/dist/remote-host/host.json",
   "apps/desktop/dist/web-host/host.mjs", "apps/renderer/dist/web.html",
+  "apps/renderer/dist/web-mobile.html",
   "apps/desktop/dist/ssh-askpass/omp-ssh-askpass.exe",
 ];
 
@@ -148,7 +149,7 @@ export function productionPreviewRuntimeKey(runtime) {
 
 export async function productionPreviewStageKey(root, runtime) {
   const inputs = await fingerprint(root, [
-    "node_modules/electron/dist", "node_modules/electron-winstaller/vendor/rcedit.exe",
+    "node_modules/electron/dist", "node_modules/resedit/package.json", "node_modules/pe-library/package.json",
     "apps/desktop/resources/icon.ico", "scripts/preview.mjs", "scripts/production-preview-runtime.mjs",
   ], { metadataOnly: true, skipDirectory: path => path === join(root, "node_modules", "electron", "dist", "runtime") });
   return createHash("sha256").update(`${inputs}\n${productionPreviewRuntimeKey(runtime)}`).digest("hex");

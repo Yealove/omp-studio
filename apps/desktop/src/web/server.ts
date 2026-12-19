@@ -487,12 +487,10 @@ export async function startWebServer(options: WebServerOptions) {
       res.writeHead(405).end();
       return;
     }
-    const file = await realpath(
-      resolve(
-        root,
-        `.${path === "/" || path === "/index.html" ? "/web.html" : decodeURIComponent(path)}`,
-      ),
-    );
+    const entry = path === "/" || path === "/index.html" ? "/web.html"
+      : path === "/m" || path === "/m/" ? "/web-mobile.html"
+      : decodeURIComponent(path);
+    const file = await realpath(resolve(root, `.${entry}`));
     if (!file.startsWith(root + sep)) {
       res.writeHead(403).end();
       return;

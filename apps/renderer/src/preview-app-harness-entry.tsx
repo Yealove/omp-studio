@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { StudioClientImpl } from "@omp-studio/client";
 import type { ClientTransport } from "@omp-studio/client-contract";
 import { createContractFixtureApi } from "@omp-studio/testkit";
+import { MobileWebProvider } from "./mobileWeb/MobileWeb";
 
 import {
   STARTUP_NOTICE_ID,
@@ -35,6 +36,8 @@ const qaDensity = ["compact", "cozy"].includes(qaParams.get("density") ?? "")
   ? qaParams.get("density")!
   : "standard";
 const qaLanguage = qaParams.get("lang") === "en" ? "en" : "zh";
+const qaShell = qaParams.get("shell") === "mobile";
+if (qaShell) document.documentElement.dataset.mobileWeb = "true";
 const qaRoute = [
   "home",
   "history",
@@ -110,11 +113,23 @@ document.documentElement.setAttribute("data-density", qaDensity);
 void import("./App").then(({ App }) => {
   const host = document.getElementById("root");
   if (host === null) return;
-  const transport = createContractFixtureApi() as unknown as ClientTransport;
+  const fixtureApi = createContractFixtureApi();
+  const fixtureTransport = fixtureApi as unknown as ClientTransport;
+  // QA-only: `?mdi=1` exercises the multi-context workspace shell against the fixture transport.
+  const transport: ClientTransport = qaParams.get("mdi") === "1"
+    ? new Proxy(fixtureTransport, {
+      get(target, prop) {
+        if (prop === "supportsContexts") return true;
+        if (prop === "openContext") return async () => fixtureTransport;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    })
+    : fixtureTransport;
   const client = new StudioClientImpl(transport);
   const mounted = createRoot(host);
   let active = true;
-  mounted.render(<App client={client} />);
+  mounted.render(qaShell ? <MobileWebProvider><App client={client} /></MobileWebProvider> : <App client={client} />);
   // Bootstrap is asynchronous. Wait for the actual shell, then for finite
   // entrance animations; live fixture updates must not reset readiness.
   void (async () => {

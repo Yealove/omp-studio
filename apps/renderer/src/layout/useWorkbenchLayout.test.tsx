@@ -21,8 +21,8 @@ const NARROW = CONVERSATION_MIN_WIDTH + SIDE_PANEL_LIMITS.min - 40;
 
 type Layout = ReturnType<typeof useWorkbenchLayout>;
 
-function Probe({ prefs: preferences, onLayout, mounted }: { prefs: WorkbenchPreferences; onLayout: (layout: Layout) => void; mounted: boolean }) {
-  const layout = useWorkbenchLayout(preferences, true);
+function Probe({ prefs: preferences, onLayout, mounted, mobile }: { prefs: WorkbenchPreferences; onLayout: (layout: Layout) => void; mounted: boolean; mobile?: boolean }) {
+  const layout = useWorkbenchLayout(preferences, true, mobile);
   onLayout(layout);
   return mounted ? (
     <div ref={layout.rootRef} className="app-body">
@@ -33,7 +33,7 @@ function Probe({ prefs: preferences, onLayout, mounted }: { prefs: WorkbenchPref
   ) : null;
 }
 
-function harness(width: number, lateMount = false) {
+function harness(width: number, lateMount = false, mobile = false) {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => frames.push(callback));
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -41,8 +41,8 @@ function harness(width: number, lateMount = false) {
   });
   const captured: { layout: Layout } = { layout: undefined as unknown as Layout };
   const capture = (layout: Layout) => { captured.layout = layout; };
-  const view = render(<Probe mounted={!lateMount} prefs={prefs} onLayout={capture} />);
-  if (lateMount) view.rerender(<Probe mounted prefs={prefs} onLayout={capture} />);
+  const view = render(<Probe mounted={!lateMount} prefs={prefs} onLayout={capture} mobile={mobile} />);
+  if (lateMount) view.rerender(<Probe mounted prefs={prefs} onLayout={capture} mobile={mobile} />);
   act(() => { for (const callback of frames.splice(0)) callback(0); });
   return {
     view,
@@ -63,6 +63,14 @@ describe("workbench focus priority", () => {
     f.call(layout => layout.focusPanel("side"));
     expect(f.layout.overlay).toBe("side");
     expect(f.view.container.querySelector<HTMLElement>(".app-body")?.style.getPropertyValue("--panel-w")).not.toBe("");
+  });
+  it("keeps the workspace conversation full width and opens panels as overlays in the mobile shell", () => {
+    const f = harness(768, false, true);
+    expect(f.layout.sidebarShown).toBe(false);
+    f.call(layout => layout.focusPanel("sidebar"));
+    expect(f.layout.overlay).toBe("sidebar");
+    expect(f.layout.sidebarShown).toBe(true);
+    f.view.unmount();
   });
   it("floats the focused panel in a window too narrow to dock it", () => {
     const f = harness(NARROW);

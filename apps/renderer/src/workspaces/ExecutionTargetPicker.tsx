@@ -26,7 +26,7 @@ const DEMO_RUN: Pick<RemoteConnectionStatus, "stage" | "receivedBytes" | "totalB
 ];
 const DEMO_TICK_MS = 480;
 
-export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpen?(): void; otherMenuOpen?: boolean }) {
+export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false, displayOnly = false }: { onOpen?(): void; otherMenuOpen?: boolean; displayOnly?: boolean }) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const target = useExecutionTarget();
@@ -214,6 +214,12 @@ export function ExecutionTargetPicker({ onOpen, otherMenuOpen = false }: { onOpe
       : null;
   const displayError = error || target.inventoryError;
 
+  if (displayOnly) return <span className={`execution-picker${displayOnly ? " execution-target-static" : ""}`} aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}`}>
+    {triggerRemoteIcon ? <RemoteTargetIcon icon={triggerRemoteIcon} size="sm" /> : <Icon name={isWsl ? "layers" : isContainer ? "package" : "terminal"} extra="sm" />}
+    <span>{label}</span>
+    {!preview && target.id && status?.state !== "connected" ? <span className={remoteConnectionPending(status) ? "remote-pending" : "remote-offline"}>{remoteStatusLabel(status, zh)}</span> : null}
+    {preview && marks ? <span className="chip xs">{zh ? "演示" : "Preview"}</span> : null}
+  </span>;
   return <span className="execution-picker">
     <button ref={button} type="button" className="ctx-item ctx-project-switch" aria-label={`${zh ? "工作位置：" : "Execution target: "}${label}${preview && marks ? (zh ? "（演示）" : " (Preview)") : ""}`} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => { onOpen?.(); if (!open) { target.refreshWsl(); target.refreshContainers(); void target.refresh().catch(() => {}); } setOpen(value => !value); setError(""); }}>
       {busy ? <span className="spinner" /> : triggerRemoteIcon ? <RemoteTargetIcon icon={triggerRemoteIcon} size="sm" /> : <Icon name={isWsl ? "layers" : isContainer ? "package" : "terminal"} extra="sm" />}

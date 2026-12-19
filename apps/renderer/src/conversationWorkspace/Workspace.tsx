@@ -38,6 +38,7 @@ import { ToastHost } from "../ToastHost";
 import { partialSessionDeletionNotice } from "../workbench/sessionActions";
 import { useWorkbenchPageMotion } from "./pageMotion";
 import { sessionSwitchPerformance } from "../sessionSwitchPerformance";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import "./workspace.css";
 
 /** Only a single main slot can lag. Metadata, layout changes and independent
@@ -133,9 +134,36 @@ const WorkspaceContents = memo(function WorkspaceContents({ client, renderDocume
     : t(removed.preview ? "history.demoDeleteToast" : "history.deletedSession", { title: removed.title });
   const activeDocument = state.documents.find(record => record.id === state.activeDocumentId);
   const pageVisible = activeDocument?.page === true;
+  const mobileWeb = useMobileWeb();
   useWorkbenchPageMotion(pageVisible, activeDocument?.pagePhase ?? "in");
   const layoutLocked = useConversationLayoutLocked(store, state.activeDocumentId ?? undefined);
   const [dock] = useState(() => new DockStore());
+  const mobileShellEntered = useRef(false);
+  useEffect(() => {
+    if (!mobileWeb) { mobileShellEntered.current = false; return; }
+    if (mobileShellEntered.current) return;
+    mobileShellEntered.current = true;
+    // The desktop preference may leave the sidebar open; on a phone that would
+    // cover the conversation before the user tapped the menu button.
+    if (store.getSnapshot().sidebarVisible) store.shared({ sidebarVisible: false });
+  }, [mobileWeb, store]);
+  const activeDocumentKey = activeDocument
+    ? [activeDocument.id, activeDocument.ref.targetId, activeDocument.ref.workspaceId, activeDocument.ref.sessionId, activeDocument.ref.draftId, activeDocument.ref.historyId, activeDocument.route].join("|")
+    : "";
+  const previousDocumentKey = useRef(activeDocumentKey);
+  useEffect(() => {
+    if (previousDocumentKey.current === activeDocumentKey) return;
+    previousDocumentKey.current = activeDocumentKey;
+    // Selecting a thread, starting a draft, or switching a target from the
+    // drawer closes the mobile drawer; project expansion does not change this key.
+    if (mobileWeb && store.getSnapshot().sidebarVisible) store.shared({ sidebarVisible: false });
+  }, [activeDocumentKey, mobileWeb, store]);
+  useEffect(() => {
+    if (!mobileWeb || pageVisible || !activeDocument) return;
+    if (state.views.some(view => view.placement === "main" && view.documentId === activeDocument.id)) return;
+    const activeView = state.views.find(view => view.documentId === activeDocument.id);
+    if (activeView) store.dock(activeView.id);
+  }, [mobileWeb, pageVisible, activeDocument, state.views, store]);
   const hosts = store.hosts;
   const [slots, setSlots] = useState<Partial<Record<SharedRegion, HTMLElement>>>({});
   const slotRefs = useMemo(() => Object.fromEntries((["title", "navigation", "sidebar", "conversationTitle", "right", "bottom", "bottomReveal", "page", "background"] as SharedRegion[]).map(region => [region, (node: HTMLDivElement | null) => { if (node) setSlots(previous => previous[region] === node ? previous : { ...previous, [region]: node }); }])) as Record<SharedRegion, (node: HTMLDivElement | null) => void>, []);
@@ -169,15 +197,28 @@ const WorkspaceContents = memo(function WorkspaceContents({ client, renderDocume
   const rootStyle = { "--sidebar-w": `${state.sidebarVisible ? state.sidebarWidth : 0}px`, "--panel-w": `${state.panelWidth}px`, "--cw-bottom-height": `${state.bottomHeight}px` } as CSSProperties;
   return <WorkspaceShellProvider store={store} preview={preview}><WindowFocusContext.Provider value={store.windows}><WorkspaceContext.Provider value={context}>
     <ToastHost message={removalMessage} icon={removed?.cleanupWarning !== undefined ? "alert" : "trash"} onDismiss={() => store.setDeletionNotice(null)} />
-    <div className={`conversation-workspace${state.views.some(view => view.placement !== "main") ? " has-conversation-windows" : ""}`} style={rootStyle}>
+    <div
+      className={`conversation-workspace${state.views.some(view => view.placement !== "main") ? " has-conversation-windows" : ""}${mobileWeb ? " is-mobile-web" : ""}`}
+      style={rootStyle}
+      data-mobile-sidebar-open={mobileWeb && state.sidebarVisible ? "true" : undefined}
+    >
       <div ref={slotRefs.background}><WorkbenchShellRegion region="background" /></div>
       <div className="cw-title-slot" ref={slotRefs.title}><WorkbenchShellRegion region="title" /></div>
       <div className="cw-shell" data-dock-workbench>
         <div className="cw-navigation-slot" ref={slotRefs.navigation}><WorkbenchShellRegion region="navigation" /></div>
-        <div className="cw-sidebar-slot" ref={slotRefs.sidebar} hidden={pageVisible} inert={pageVisible}><WorkbenchShellRegion region="sidebar" /></div>
+        <div
+          className="cw-sidebar-slot"
+          id="cw-sidebar"
+          ref={slotRefs.sidebar}
+          hidden={pageVisible && !mobileWeb}
+          inert={(pageVisible && !mobileWeb) || (mobileWeb && !state.sidebarVisible)}
+          aria-hidden={(pageVisible && !mobileWeb) || (mobileWeb && !state.sidebarVisible) ? true : undefined}
+        >
+          <WorkbenchShellRegion region="sidebar" />
+        </div>
         <div className="cw-shell-main">
           <div className={`cw-conversation-title-row${windowed ? " is-windowed" : ""}`} ref={setTitleRow} hidden={pageVisible} inert={pageVisible}>
-            {windowed ? <WindowTabs store={store} addSlot={setTabAdd} /> : null}
+            {windowed && !mobileWeb ? <WindowTabs store={store} addSlot={setTabAdd} /> : null}
             <div className="cw-conversation-title-slot" ref={slotRefs.conversationTitle} />
           </div>
           <div className="cw-workbench">

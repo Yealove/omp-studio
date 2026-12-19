@@ -20,15 +20,17 @@ function visibilityOf(layout: WorkbenchLayout): LayoutVisibility {
 function sameVisibility(a: LayoutVisibility, b: LayoutVisibility): boolean {
   return a.sidebarShown === b.sidebarShown && a.sideShown === b.sideShown && a.bottomVisible === b.bottomVisible && a.bottomOpen === b.bottomOpen && a.overlay === b.overlay && a.railMode === b.railMode;
 }
-function initialGeometry(window: Window): Geometry {
-  return { width: window.innerWidth, height: window.innerHeight - 80, composerHeight: 160 };
+const MOBILE_LAYOUT_WIDTH = 759;
+function initialGeometry(window: Window, mobile: boolean): Geometry {
+  const width = window.innerWidth;
+  return { width: mobile ? Math.min(width, MOBILE_LAYOUT_WIDTH) : width, height: window.innerHeight - 80, composerHeight: 160 };
 }
 
-export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean) {
+export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean, mobile = false) {
   const { document, window } = useConversationDom();
   const [root, rootRef] = useState<HTMLDivElement | null>(null);
   const [priority, setPriority] = useState<LayoutPanel | null>(null);
-  const [visibility, setVisibility] = useState<LayoutVisibility>(() => visibilityOf(fitWorkbench(prefs, initialGeometry(window))));
+  const [visibility, setVisibility] = useState<LayoutVisibility>(() => visibilityOf(fitWorkbench(prefs, initialGeometry(window, mobile))));
   const priorityRef = useRef(priority);
   priorityRef.current = priority;
   const wasActive = useRef(active);
@@ -115,7 +117,8 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean)
       // The following visit to the same narrow preview must still be a change.
       if (force) observedSizes.set(root, { width, height: rect.height });
       const geometry = {
-        width, height: Math.max(0, rect.bottom - (workbench?.getBoundingClientRect().top ?? rect.top + 44)),
+        width: mobile ? Math.min(width, MOBILE_LAYOUT_WIDTH) : width,
+        height: Math.max(0, rect.bottom - (workbench?.getBoundingClientRect().top ?? rect.top + 44)),
         composerHeight: composer ? ((!force && observedSizes.get(composer)?.height) || composer.offsetHeight) : 160,
       };
       cache.geometry = geometry;
@@ -139,7 +142,7 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean)
     measurements.set(root, () => { window.cancelAnimationFrame(frame); measure(true); });
     if (cache.geometry) apply(cache.geometry);
     else {
-      const initial = visibilityOf(fitWorkbench(prefs, initialGeometry(window), priorityRef.current));
+      const initial = visibilityOf(fitWorkbench(prefs, initialGeometry(window, mobile), priorityRef.current));
       setVisibility(current => sameVisibility(current, initial) ? current : initial);
       schedule();
     }
@@ -170,7 +173,7 @@ export function useWorkbenchLayout(prefs: WorkbenchPreferences, active: boolean)
       measurements.delete(root);
       if (!observer) window.removeEventListener("resize", schedule);
     };
-  }, [root, active, prefs.collapsed, prefs.sidebarWidth, prefs.sideOpen, prefs.panelWidth, prefs.bottomVisible, prefs.bottomOpen, prefs.bottomHeight, prefs.railMode, prefs.railWidth, priority]);
+  }, [root, active, mobile, prefs.collapsed, prefs.sidebarWidth, prefs.sideOpen, prefs.panelWidth, prefs.bottomVisible, prefs.bottomOpen, prefs.bottomHeight, prefs.railMode, prefs.railWidth, priority]);
   const previousVisibility = useRef(visibility);
   useLayoutEffect(() => {
     const previous = previousVisibility.current;

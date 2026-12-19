@@ -103,8 +103,8 @@ export function conversationFollowKey(state: { readonly liveTools: Record<string
   for (const message of Object.values(state.liveMessages)) for (const block of message.blocks) { blocks++; chars += block.text.length; }
   return `${tools}:${toolChars}|${blocks}:${chars}`;
 }
-export function useConversationScroll({ scrollerRef, identityKey, itemCount, loadingOlder, pin = "bottom", contentKey = "", settling = false }: {
-  scrollerRef: RefObject<HTMLElement | null>; identityKey: string; itemCount: number; loadingOlder: boolean; pin?: "top" | "bottom"; contentKey?: string; settling?: boolean;
+export function useConversationScroll({ scrollerRef, identityKey, itemCount, loadingOlder, pin = "bottom", contentKey = "", settling = false, onScrollUp }: {
+  scrollerRef: RefObject<HTMLElement | null>; identityKey: string; itemCount: number; loadingOlder: boolean; pin?: "top" | "bottom"; contentKey?: string; settling?: boolean; onScrollUp?: (() => void) | undefined;
 }) {
   const pinned = useRef(pin === "bottom");
   const anchor = useRef<ScrollAnchor | null>(null);
@@ -199,8 +199,10 @@ export function useConversationScroll({ scrollerRef, identityKey, itemCount, loa
       return;
     }
     const distance = distanceFromBottom(el);
+    const movingUp = el.scrollTop < lastScrollTop.current - 0.5;
     const movingDown = el.scrollTop > lastScrollTop.current + 0.5;
     lastScrollTop.current = el.scrollTop;
+    if (!settling && movingUp && distance > FOLLOW_THRESHOLD_PX) onScrollUp?.();
     // 原生滚动条 / minimap 向上拖动没有滚轮手势，在此脱离跟随。
     // Cached text exists before the first measured viewport. Replacing its
     // estimates can clamp scrollTop; that correction is not a user gesture.
@@ -220,7 +222,7 @@ export function useConversationScroll({ scrollerRef, identityKey, itemCount, loa
     } else if (movingDown && (!cooling && shouldFollow(distance))) {
       setPinned(true);
     }
-  }, [pin, setPinned, settling]);
+  }, [pin, setPinned, settling, onScrollUp]);
   useEffect(() => { const el = scrollerRef.current; return el ? bindTailGestures(el, () => pinned.current, () => setPinned(false)) : undefined; }, [identityKey, scrollerRef, setPinned]);
   /* Identity reset must run before the initial ResizeObserver stick. A reader
      may have left the previous session halfway up; the new session still opens

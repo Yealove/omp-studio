@@ -159,6 +159,8 @@ type Props = {
   /** Keep the editor editable while the surrounding surface waits to submit. */
   submitDisabled?: boolean;
   compact?: boolean;
+  /** Mobile reading mode: static single-line card replaces the hidden editor. */
+  collapsedSummary?: string | undefined;
   workspaceId?: string;
   describedBy?: string;
   loadMentions?: (trigger: "@" | "/" | "^", query: string) => Promise<readonly MentionCandidate[]>;
@@ -291,6 +293,7 @@ export const ChipComposer = forwardRef<ChipComposerHandle, Props>(function ChipC
     disabled,
     submitDisabled = false,
     compact,
+    collapsedSummary,
     dictation,
     prediction,
     workspaceId,
@@ -2355,6 +2358,11 @@ export const ChipComposer = forwardRef<ChipComposerHandle, Props>(function ChipC
               </div>
             </figure>
           ))}
+        </div>
+      ) : null}
+      {collapsedSummary !== undefined ? (
+        <div className="composer-placeholder-card" data-empty-text={placeholder} aria-hidden="true">
+          {collapsedSummary.trim() ? <span className="composer-placeholder-text">{collapsedSummary.replace(/\s+/g, " ").trim()}</span> : null}
         </div>
       ) : null}
       <div

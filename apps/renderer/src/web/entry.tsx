@@ -8,8 +8,10 @@ import {
 import { I18nProvider, useI18n } from "../i18n";
 import { App } from "../App";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { MobileWebProvider } from "../mobileWeb/MobileWeb";
 import { installBrowserServices } from "./services";
 import "./web.css";
+import "../mobileWeb/mobileWeb.css";
 
 globalThis.OMP_STUDIO_WEB_ENTRY = true;
 document.documentElement.dataset.webWorkbench = "true";
@@ -277,7 +279,9 @@ void ready.then(() =>
   createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <I18nProvider>
-        <WebEntry />
+        <MobileWebProvider>
+          <WebEntry />
+        </MobileWebProvider>
       </I18nProvider>
     </ErrorBoundary>,
   ),

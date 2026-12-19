@@ -1,4 +1,5 @@
 import { useConversationOwner, useSessionLifetime, useOwnerRef, useOwnerState } from "../conversationWorkspace/SessionSurface";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { InputPreferencesContext, useWorkspaceInputPreferences } from "../composer/InputPreferences";
 import { composerMentionScopes, localAgentMentions, mentionScope, mentionSearch, nativeMentionCandidate } from "../composer/mentionScopes";
 import { composerAgentAddress } from "../composer/agentAddress";
@@ -409,6 +410,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   composerDraftRef.current = composerDraft;
   const persistDraftChanges = useRef(true);
   const persistenceOwnerRef = useOwnerRef<string | undefined>(scope, undefined);
+  const lastDraftOwnerRef = useOwnerRef<string | undefined>(scope, undefined);
   /* 精确草稿不重渲；渲染视图仅在状态边界或停止输入后发布。 */
   const publishDraftView = (next: ComposerSnapshot) => {
     if (persistDraftChanges.current) onComposerDraftPublished?.();
@@ -480,6 +482,14 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   const lastStatusToast = useOwnerRef<{ family: "fast-tier" | "prewalk-noop"; at: number } | undefined>(scope, undefined);
   const [composerSubmitted, setComposerSubmitted] = useOwnerState(scope, false);
   const [composerExpanded, setComposerExpanded] = useOwnerState(scope, true);
+  const mobileWeb = useMobileWeb();
+  /** Mobile default keeps the transcript visible; a tap restores the composer. */
+  const [mobileReadingCollapsed, setMobileReadingCollapsed] = useOwnerState(scope, true);
+  const mobileComposerCollapsed = mobileWeb && mobileReadingCollapsed;
+  const collapseMobileComposer = useCallback(() => setMobileReadingCollapsed(true), []);
+  useEffect(() => {
+    setMobileReadingCollapsed(mobileWeb);
+  }, [owner, mobileWeb, previewThreadId, viewIdentity]);
   const [modeCapsulesPresent, setModeCapsulesPresent] = useState(false);
   const composerInputRef = composerRef;
   const composerActions = {
@@ -586,7 +596,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       }
       const handoff = draftHandoff.current;
       const handoffOwner = handoff.owner;
-      if (handoffOwner && (draftEdited.current || editing !== undefined)) {
+      if (handoffOwner && (draftEdited.current || editing !== undefined || !snapshotIsEmpty(draft))) {
         const pending = pendingDraftPersistence.current;
         handoff.onComposerDraftChange?.(handoffOwner, pending?.owner === handoffOwner && snapshotIsEmpty(draft) ? pending.snapshot : draft);
       }
@@ -635,6 +645,12 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         return;
       }
     }
+    const previousOwner = lastDraftOwnerRef.current;
+    if (previousOwner !== undefined && composerDraftOwner !== undefined && previousOwner !== composerDraftOwner
+      && (draftEdited.current || !snapshotIsEmpty(liveDraft))) {
+      onComposerDraftChange?.(previousOwner, liveDraft);
+    }
+    lastDraftOwnerRef.current = composerDraftOwner;
     draftEdited.current = false;
     restoredDraftOwner.current = undefined;
     const restoredSnapshot = composerDraftRef.current ?? emptySnapshot();
@@ -642,7 +658,10 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     setSubmittedPrompt((current) => current !== undefined && selectedSessionId !== undefined && current.sessionId === selectedSessionId ? current : undefined);
     setComposerError(undefined);
     setQueueEdit(undefined);
-  }, [scope, selectedSessionId, selectedThreadId, viewIdentity]);
+  }, [scope, selectedSessionId, selectedThreadId, viewIdentity, composerDraftOwner, onComposerDraftChange]);
+  useEffect(() => {
+    if (composerDraftOwner !== undefined) lastDraftOwnerRef.current = composerDraftOwner;
+  }, [scope, composerDraftOwner]);
   const snapshot = snapshotFrom(state);
   const terminalConversationId = mdi?.view && mdi.view.placement !== "main" ? mdi.document.id : undefined;
   const terminalSessionId = !pureChat && (terminalConversationId || !mdi) ? snapshot?.sessionId : undefined;
@@ -3068,7 +3087,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
           </form>
         </section>
       </div> : null}
-      {!pureChat ? <WorktreeLaunchGate key={owner + ":WorktreeLaunchGate"} client={client} context={{ sessionId: snapshot?.sessionId, available: hostWritable && runtimeConnected && executionMatches && !connection?.resyncRequired, capabilities }} visible={state.route === "workbench" && hostWritable} onGateChange={changeWorktreeGate} onOpenWorkspace={onOpenWorktree} /> : null}
+      {!pureChat && localHostWritable && executionTarget.kind !== "container" ? <WorktreeLaunchGate key={owner + ":WorktreeLaunchGate"} client={client} context={{ sessionId: snapshot?.sessionId, available: hostWritable && runtimeConnected && executionMatches && !connection?.resyncRequired, capabilities }} visible={state.route === "workbench" && hostWritable} onGateChange={changeWorktreeGate} onOpenWorkspace={onOpenWorktree} /> : null}
       <div className={`workbench${!mdi && sideOpen ? " split-right" : ""}`} id="workbench">
         <div ref={setReadingColumn} className={`convo-wrap${surfaceWelcome ? " is-empty" : ""}`} inert={contentLoading} onBlurCapture={event => {
           if (contentLoading && event.relatedTarget === null && event.target.id === "composerInput") editorBlurredByLoading.current = event.target;
@@ -3116,6 +3135,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
             {...(treeActions.navigating ? { userRestoreDisabledReason: t("conversationTree.working"), userBranchDisabledReason: t("conversationTree.working") } : {})}
             scrollerRef={convoScrollerRef}
             onSurfaceWelcomeChange={setSurfaceWelcome}
+            onScrollUp={mobileWeb ? collapseMobileComposer : undefined}
             {...(!pureChat ? { onReviewChanges: (turnId: string) => openChanges({ turnId }) } : {})}
             planLink={planLink}
             compacting={compactingNow}
@@ -3152,7 +3172,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
           <InlineBtwNotes itemIds={[""]} />
           </CommandBlockProvider>
           </InlineBtwContext.Provider></SpillViewer.Provider>
-          <div className="composer-region" ref={computerApprovalRef}>
+          <div className={`composer-region${mobileComposerCollapsed ? " mobile-reading-collapsed" : ""}`} ref={computerApprovalRef}>
             {!pureChat ? <PtyWaitNotice client={client} available={runtimeConnected && executionMatches && !connection?.resyncRequired} sessionId={preview ? "preview-session" : snapshot?.sessionId}
               waits={preview ? previewPtyInputWaits(previewThreadId) : runtimeConnected && executionMatches && !connection?.resyncRequired ? snapshot?.ptyInputWaits : undefined}
               onReveal={(toolCallId, wait) => preview ? revealConversationTarget(convoScrollerRef.current, { toolCallId }) : revealComputerAction({ sessionId: wait.sourceSessionId ?? wait.sessionId, toolCallId, ...(wait.sourceSessionId && wait.sourceSessionId !== wait.sessionId && wait.ownerAgentId ? { agentId: wait.ownerAgentId } : {}) })} /> : null}
@@ -3636,7 +3656,18 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                 )}
               </button>
             </div> : null}</DraftModeRegion>
-            <div className={`composer${btwMode ? " btw-mode" : ""}${composerRunning ? ` running ${composerExpanded ? "expanded" : "compact"}` : ""}`} id="composer">
+            <div className={`composer${btwMode ? " btw-mode" : ""}${composerRunning ? ` running ${composerExpanded ? " expanded" : " compact"}` : ""}${mobileComposerCollapsed ? " mobile-reading-collapsed" : ""}`} id="composer"
+              onPointerDownCapture={mobileComposerCollapsed ? (event) => {
+                event.stopPropagation();
+              } : undefined}
+              onClickCapture={mobileComposerCollapsed ? (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setMobileReadingCollapsed(false);
+                setComposerExpanded(true);
+                window.requestAnimationFrame(() => composerInputRef.current?.focus());
+              } : undefined}
+            >
               {addressee ? <ComposerRecipient label={addressee.label} agent={addressee.agent} onRemove={() => replaceDraft(addressee.body)} /> : null}
               {execution ? <div className="composer-mode-hint" data-mode={execution.kind} role="status">
                 <span className="composer-mode-badge"><Icon name="terminal" extra="sm" />{execution.kind === "bash" ? "Bash" : "Python"}</span>
@@ -3685,7 +3716,8 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                   openFileInViewer({ path, rect, ...(fileWorkspace === undefined ? {} : { workspaceId: fileWorkspace }), ...(onOpened ? { onOpened } : {}) });
                 } })}
                 submitDisabled={worktreeGated || needsAgentWorkspace || !hostWritable}
-                compact={composerRunning && !composerExpanded}
+                compact={(composerRunning && !composerExpanded) || mobileComposerCollapsed}
+                {...(mobileComposerCollapsed ? { collapsedSummary: queueEdit ? queueEdit.stashed.text : (draftLive.current.text || composerDraftRef.current?.text || "") } : {})}
                 sessionReferences
                 sessionKind={sessionKind}
                 placeholder={queueEdit === undefined ? t(pureChat ? "chatComposer.draftPlaceholder" : "conversation.composerPlaceholder") : t("conversation.editingQueuedMessage")}
@@ -3733,7 +3765,10 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                 approvalPending={pendingInteraction?.kind === "approval"}
                 onApprove={() => { if (pendingInteraction?.kind === "approval") void sessionAction(() => respond("submit", pendingInteraction.approvalType === "configuration" ? "once" : true)); }}
                 running={composerRunning}
-                onFocus={() => setComposerExpanded(true)}
+                onFocus={() => {
+                  setComposerExpanded(true);
+                  setMobileReadingCollapsed(false);
+                }}
                 onPointerDown={(event) => {
                   if (!composerRunning || composerExpanded) return;
                   event.preventDefault();
