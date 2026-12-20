@@ -27,6 +27,7 @@ import { syncDesktopChromeTheme } from "../themeChromeSync";
 import { connectAppUpdateStream, useAppUpdate } from "../settings/appUpdate";
 import { activityHub, projectUpdateActivity, updateReadyTitle } from "./activityStore";
 import { useI18n } from "../i18n";
+import { requestWebNotificationPermission, webNotificationPermission } from "../web/notifications";
 
 export function DesktopShellBridge() {
   const { t } = useI18n();
@@ -70,6 +71,31 @@ export function DesktopShellBridge() {
   }, []);
 
   useEffect(() => preview ? undefined : connectAppUpdateStream(), [preview]);
+
+  // Web access: browsers only show a Notification prompt from a user gesture.
+  // Ask once on the first interaction so background task-completion notices can
+  // actually pop later; settings' test button can ask again if dismissed.
+  useEffect(() => {
+    if (preview || globalThis.OMP_STUDIO_WEB_ENTRY !== true || webNotificationPermission() !== "default") return;
+    const settings = getAppSettings();
+    const wantsNotifications = settings.notifyTaskDone || settings.notifyErrors || settings.notifyConfirmations
+      || settings.notifyPtyWait || settings.notifyBackgroundTasks || settings.notifyLongTasks;
+    if (!wantsNotifications) return;
+    let asked = false;
+    const ask = () => {
+      if (asked) return;
+      asked = true;
+      window.removeEventListener("pointerdown", ask, true);
+      window.removeEventListener("keydown", ask, true);
+      void requestWebNotificationPermission();
+    };
+    window.addEventListener("pointerdown", ask, true);
+    window.addEventListener("keydown", ask, true);
+    return () => {
+      window.removeEventListener("pointerdown", ask, true);
+      window.removeEventListener("keydown", ask, true);
+    };
+  }, [preview]);
 
   useEffect(() => {
     window.addEventListener("storage", activityHub.syncServiceDismissals);

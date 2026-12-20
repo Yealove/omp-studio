@@ -58,6 +58,24 @@ describe("Composer migration controls", () => {
     expect(onRun).toHaveBeenCalledWith("loop.enable", { condition: { command: "test -f done", until: true } });
   });
 
+  it("replaces the mode menu in place when the flyout has no room beside it", () => {
+    const width = vi.spyOn(window, "innerWidth", "get").mockReturnValue(390);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 16, right: 266, top: 500, bottom: 540, width: 250, height: 40, x: 16, y: 500, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      mount();
+      const flyout = screen.getByRole("menu", { name: "更多模式（可多选）" });
+      expect(flyout.className).toContain("side-over");
+      expect(flyout.className).not.toContain("side-left");
+      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      expect(screen.queryByRole("checkbox", { name: /Loop/ })).toBeNull();
+    } finally {
+      width.mockRestore();
+      rect.mockRestore();
+    }
+  });
+
   it("invokes the typed Prewalk restart rather than passing slash text", () => {
     const onRun = mount();
     fireEvent.click(screen.getByRole("button", { name: "重启 Prewalk" }));

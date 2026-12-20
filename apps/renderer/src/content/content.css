@@ -296,6 +296,36 @@ button.md-resource:focus-visible { outline: 2px solid var(--accent); outline-off
 .md-diff-line.hunk { background: var(--diff-hunk-bg); color: var(--syn-keyword); }
 .md-media-source { text-align: end; }
 .convo-md .md-media-source .md-code { margin-top: var(--sp-4); }
+.md-html-preview { border-block-start: 1px solid var(--border); background: #fff; }
+.md-html-preview.is-demo .md-html-preview-viewport { overflow: auto; }
+.md-html-preview-viewport { height: min(72vh, 600px); min-height: 240px; resize: vertical; overflow: hidden; background: #fff; }
+.md-html-preview-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.md-html-preview-status { padding: var(--sp-12); font-size: var(--fs-12); color: var(--text-3); }
+.md-html-preview-status.is-error { color: var(--red); }
+.md-html-preview-diagnostics { padding: var(--sp-6) var(--sp-12) var(--sp-8); background: var(--surface-2); font-size: var(--fs-11); color: var(--text-3); }
+.md-html-preview-diagnostics ul { margin: 0; padding: 0; max-height: 96px; overflow: auto; list-style: none; }
+.md-html-preview-diagnostics li { display: flex; gap: var(--sp-6); }
+.md-html-preview-diagnostics li > span { flex: none; }
+.md-html-preview-diagnostics li.is-error > span { color: var(--red); }
+.md-html-preview-diagnostics code { min-width: 0; overflow-wrap: anywhere; }
+.md-html-preview-diagnostics > button { margin-block-start: var(--sp-6); }
+.md-code.is-fullscreen {
+  position: fixed; inset: 0;
+  z-index: var(--z-modal);
+  display: flex; flex-direction: column;
+  width: auto; height: auto; max-width: none; max-height: none;
+  margin: 0; padding: 0;
+  border: 0; border-radius: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  background: var(--surface);
+}
+.md-code-host { display: contents; }
+.md-code-host.is-fullscreen-host { display: block; }
+.md-code.is-fullscreen .md-code-head { position: static; flex: none; }
+.md-code.is-fullscreen .md-html-preview { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.md-code.is-fullscreen .md-html-preview-viewport { flex: 1; height: auto; min-height: 0; max-height: none; resize: none; }
+.md-code.is-fullscreen .md-html-preview-diagnostics { flex: none; max-height: 160px; overflow: auto; }
 
 /* A table's scrollport is local. Respect GFM alignment on every cell. */
 .md-table-block { margin-block: .85em; }

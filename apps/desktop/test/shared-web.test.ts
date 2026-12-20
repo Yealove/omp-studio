@@ -465,6 +465,59 @@ test("mixed-version Web session: concurrent new and legacy tabs sharing session.
   assert.equal(oldFrames.length, countBeforeSecondChange, "old tab receives zero frames once no new tab is subscribed");
 });
 
+test("serves conversation HTML snippets through the Web access preview route", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "studio-web-snippet-"));
+  await writeFile(join(directory, "web.html"), "<!doctype html><title>Workbench</title>");
+  const host = {
+    bootstrap: async () => ({ contractVersion: 2 }),
+    subscribe: () => () => {},
+    close: async () => {},
+  } as unknown as ClientTransport;
+  const terminals = new SharedTerminals(async () => directory, {
+    spawn: () => {
+      throw new Error("No terminal needed");
+    },
+  });
+  const server = await startWebServer({
+    host,
+    control: new HostControl(),
+    terminals,
+    stateDirectory: directory,
+    rendererDirectory: directory,
+  });
+  t.after(async () => {
+    await server.close();
+    terminals.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  server.adapter.rotatePairingCode();
+  const paired = await fetch(`${server.origin}/api/v1/pair`, {
+    method: "POST",
+    headers: { Origin: server.origin, "content-type": "application/json" },
+    body: JSON.stringify({ code: server.adapter.pairingCode, name: "Browser" }),
+  });
+  const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+  const { csrf } = (await paired.json()) as { csrf: string };
+  const headers = { Cookie: cookie, "X-Studio-CSRF": csrf, Origin: server.origin, "content-type": "application/json" };
+  const html = "<p>Hello</p><script>throw new Error('boom')</script>";
+  const opened = await fetch(`${server.origin}/api/web/html-preview`, {
+    method: "POST", headers, body: JSON.stringify({ kind: "content", html, scriptsEnabled: true }),
+  });
+  assert.equal(opened.status, 200);
+  const handle = (await opened.json()) as { id: string; url: string };
+  assert.match(handle.url, /\/api\/web\/html-preview\/[^/]+\/snippet\.html$/);
+  const entry = await fetch(handle.url, { headers: { Cookie: cookie } });
+  assert.equal(entry.status, 200);
+  assert.match(entry.headers.get("content-security-policy") ?? "", /script-src 'unsafe-inline'/);
+  assert.match(entry.headers.get("content-security-policy") ?? "", /connect-src 'none'/);
+  assert.match(await entry.text(), /Hello/);
+  const released = await fetch(`${server.origin}/api/web/html-preview-release`, {
+    method: "POST", headers, body: JSON.stringify({ id: handle.id }),
+  });
+  assert.equal(released.status, 200);
+  assert.equal((await fetch(handle.url, { headers: { Cookie: cookie } })).status, 404);
+});
+
 test("serves the mobile workbench entry at /m without changing the desktop entry", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "studio-web-mobile-"));
   await writeFile(join(directory, "web.html"), "<!doctype html><title>Desktop workbench</title>");

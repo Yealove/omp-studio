@@ -13,6 +13,7 @@
  */
 
 import { useComposerPopover } from "./composer/useComposerPopover";
+import { flyoutSide as pickFlyoutSide, type FlyoutSide } from "./composer/flyoutSide";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
 import { beginConnectionDisplay, connectionDisplaySource, getConnectionCached } from "./conversationWorkspace/projectReads";
@@ -89,14 +90,15 @@ function modelShortName(selector: string): string {
 }
 
 type ModelFlyout = "models" | "sampling";
-type FlyoutSide = "right" | "left";
 
-function ModelMenuFlyout({ open, side, onHover, onOpen, onLeave, icon, label, badge, role, panelLabel = label, children }: {
+function ModelMenuFlyout({ open, side, onHover, onOpen, onLeave, onBack, backLabel, icon, label, badge, role, panelLabel = label, children }: {
   open: boolean;
   side: FlyoutSide;
   onHover: () => void;
   onOpen: () => void;
   onLeave: () => void;
+  onBack: () => void;
+  backLabel: string;
   icon: IconName;
   label: string;
   badge?: ReactNode;
@@ -111,9 +113,12 @@ function ModelMenuFlyout({ open, side, onHover, onOpen, onLeave, icon, label, ba
     }}>
     <button type="button" className="cmp-more" aria-haspopup={role} aria-expanded={open} aria-controls={panelId} onClick={onOpen}>
       <Icon name={icon} extra="sm" /><span>{label}</span><span className="spacer" />{badge}
-      <Icon name={side === "right" ? "chevron-r" : "chevron-l"} extra="sm" />
+      <Icon name={side === "left" ? "chevron-l" : "chevron-r"} extra="sm" />
     </button>
     <div id={panelId} hidden={!open} className={`menu rms-pop rms-picker-pop cmp-flyout side-${side}`} role={role} aria-label={panelLabel}>
+      {side === "over" ? <button type="button" className="cmp-flyout-back" onClick={onBack}>
+        <Icon name="chevron-l" extra="sm" /><span>{backLabel}</span>
+      </button> : null}
       {children}
     </div>
   </div>;
@@ -232,6 +237,11 @@ export function ComposerModelMenu({
   const flyoutProps = (kind: ModelFlyout) => ({
     open: flyout === kind,
     side: flyoutSide,
+    onBack: () => {
+      window.clearTimeout(flyoutTimer.current);
+      setFlyout(null);
+    },
+    backLabel: t("composer.back"),
     onHover: () => {
       window.clearTimeout(flyoutTimer.current);
       // A diagonal path to the open panel may briefly cross the other trigger.
@@ -255,7 +265,7 @@ export function ComposerModelMenu({
     if (!flyout) return;
     const place = () => {
       const rect = menuRef.current?.getBoundingClientRect();
-      if (rect) setFlyoutSide(rect.right + 8 + FLYOUT_WIDTH <= window.innerWidth - 8 ? "right" : "left");
+      if (rect) setFlyoutSide(pickFlyoutSide(rect, FLYOUT_WIDTH, window.innerWidth));
     };
     place();
     window.addEventListener("resize", place);

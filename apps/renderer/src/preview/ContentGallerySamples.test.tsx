@@ -20,6 +20,7 @@ it("keeps the gallery's expanded source, user action and full output across lang
     <PreviewSurface preview><ContentGallerySamples /></PreviewSurface>
   </I18nProvider>;
   const { container, rerender } = render(gallery("zh"));
+  expect(container.querySelector(".md-html-preview .html-demo-page")).toBeTruthy();
   const toggle = container.querySelector(".md-omission button[aria-expanded]")!;
   fireEvent.click(screen.getByText("取消"));
   fireEvent.click(container.querySelector(".md-show-lines")!);

@@ -61,6 +61,27 @@ it.each([
   expect(input.value).toBe(selector);
 });
 
+it("replaces the model menu in place when the flyout has no room beside it", () => {
+  const width = vi.spyOn(window, "innerWidth", "get").mockReturnValue(390);
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    left: 16, right: 266, top: 500, bottom: 540, width: 250, height: 40, x: 16, y: 500, toJSON: () => ({}),
+  } as DOMRect);
+  try {
+    const data = createPreviewModelConfig(false);
+    render(<I18nProvider forcedLanguage="en"><PreviewModeProvider><ComposerModelMenu data={data} loading={false} loadError={null} preview={false}
+      isRoleSelected={() => false} isModelSelected={() => false} onChooseRole={() => {}} onChooseModel={() => {}} onClose={() => {}} /></PreviewModeProvider></I18nProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /More models/i }));
+    const panel = screen.getByRole("listbox", { name: "All Models" });
+    expect(panel.className).toContain("side-over");
+    expect(panel.className).not.toContain("side-left");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("listbox", { name: "All Models" })).toBeNull();
+  } finally {
+    width.mockRestore();
+    rect.mockRestore();
+  }
+});
+
 it("typed and pasted model selectors honor literal IDs before speed and thinking suffixes", () => {
   const source = createPreviewModelConfig(false);
   const data = { ...source, availableModels: [

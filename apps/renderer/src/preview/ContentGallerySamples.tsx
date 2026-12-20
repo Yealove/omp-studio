@@ -150,6 +150,13 @@ export function ContentGallerySamples() {
       <ContentView preset="demo-preview" text={galleryDiff} />
       <OmissionSamples zh={zh} />
     </div>
+    <div className="ev ev-assistant" data-item-id="content-gallery-html">
+      {marks ? <span className="chip gray xs">{zh ? "演示" : "Demo"}</span> : null}
+      <ContentView preset="demo-preview" text={zh
+        ? "## HTML 实时预览\n\nHTML 代码块默认展开预览并执行沙箱脚本；工具栏的全屏按钮可放大查看。"
+        : "## Live HTML preview\n\nHTML code blocks open a sandboxed preview with scripts enabled by default; the fullscreen button in the toolbar expands the view."} />
+      <ContentView preset="demo-preview" text={"```html\n<!doctype html>\n<html><body><h1>Hello, OMP Studio</h1></body></html>\n```"} />
+    </div>
     <div className="ev ev-assistant" data-item-id="content-gallery-mermaid">
       <ContentView preset="demo-preview" text={zh ? "## 大型 Mermaid 图表\n\n打开图表浮窗，以原尺寸阅读，再用滚轮缩放、拖动平移。" : "## Large Mermaid diagrams\n\nOpen the diagram window to read at actual size, then scroll to zoom and drag to pan."} />
       {marks ? <span className="chip gray xs">{zh ? "演示" : "Demo"}</span> : null}

@@ -11,6 +11,7 @@ import type {
 } from "../../../desktop/src/terminal-shared";
 import { activeLanguage } from "../i18n";
 import { updateControlState } from "./controlState";
+import { showBrowserNotification } from "./notifications";
 
 export async function installBrowserServices(
   transport: BrowserWebClientTransport,
@@ -259,6 +260,7 @@ export async function installBrowserServices(
         link.click();
         return { ok: true, cancelled: false };
       },
+      notify: (payload) => showBrowserNotification(payload),
     };
   globalThis.ompStudioChrome = browserChrome as NonNullable<
     typeof globalThis.ompStudioChrome

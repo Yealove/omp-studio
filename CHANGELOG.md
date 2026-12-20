@@ -5,6 +5,33 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-20
+
+### Added
+
+- 合入上游 OMP Studio `0.2.17`、`0.2.18`、`0.2.19`：纯对话后决定项目、分叉地图与并排比较；SSH / WSL 本机模型网关按连接与供应商授权，支持回环网关、远端同地址与网关管理；会话侧栏虚拟化目录与项目分组；工具参数预览、长输出原地展开、文件变更与计划评审续办；回退重发、Git 工作树基准、指令与多图发送、设备码登录与已禁用供应商恢复。
+- Absorbed upstream OMP Studio 0.2.17, 0.2.18 and 0.2.19: pure chat before choosing a project, branch map and side-by-side comparison; per-connection and per-provider local model gateway authorization for SSH/WSL, including loopback gateways, remote same-address mode and gateway management; virtualized sidebar conversation directory and project grouping; tool argument previews, inline expansion of long output, and resumable file-change/plan reviews; rewind-and-resend, Git worktree base, commands and multi-image sends, device-code sign-in and disabled provider recovery.
+- 对话中的 HTML 代码块支持按需隔离预览：工具栏新增源码 / 预览切换，默认仍是源码；点击「预览 HTML」后才创建沙箱 iframe 并静态显示布局。包含脚本时需再点「运行脚本」，脚本在无同源、无网络、无相对资源的隔离来源中运行。流式输出期间不提供预览，关闭预览或代码更新会立即释放预览。
+- HTML code blocks in conversations can be previewed on demand in isolation: the toolbar toggles between source and preview, with source as the default, and Preview HTML creates the sandboxed iframe only after you ask for it. Blocks with scripts need Run scripts and execute inside an isolated origin without same-origin access, network, or relative resources. No preview is offered while streaming; closing it or changing the code releases the preview immediately.
+- 移动端「更多」菜单新增「用量」分组：Token 用量（当前对话用量与当前供应商套餐额度）、套餐用量（全部账户的套餐与额度窗口，可刷新并进入账户/重置券管理）和用量统计。没有会话数据时仍显示套餐额度，Runtime 不支持时给出明确提示。
+- Added a Usage group to the mobile More menu: Token usage (current conversation usage plus the current provider's plan quotas), Plan usage (plan and quota windows for every account, with refresh and a link to account/reset-voucher management), and Usage statistics. Plan quotas stay visible without session telemetry, and unsupported Runtimes show an explicit message.
+- Web 访问新增浏览器通知：对话任务完成、异常、确认、PTY 等待、长任务与后台任务通知按通知设置、聚焦策略与勿扰弹出；首次交互请求权限，点击通知聚焦标签页并跳回对应会话，设置页「发送测试通知」可重新请求权限。
+- Web access now shows browser notifications for task completion, errors, confirmations, PTY waits, long tasks and background tasks, honoring notification settings, focus policy and DND. Permission is requested on first interaction; clicking focuses the tab and opens the relevant session, and the settings test button can re-request permission.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.40`（patchset `studio.40`），上游固定 `a5f826f` 不变；合入上游 0.2.17–0.2.19 的 overlay 与接缝补丁，保留 fork 的工作位置、Git dock、容器 / SSH / WSL 目标、套餐额度、诊断与发布链。
+- Bundled Runtime is now `19.5.0-studio.40` (patchset `studio.40`) at upstream `a5f826f`; absorbed upstream 0.2.17–0.2.19 overlay and seam patches while keeping the fork's execution targets, Git dock, container/SSH/WSL targets, plan quotas, diagnostics and release chain.
+- Studio 上游基线更新为 `0.2.19`（commit `c0167fb`）；Web / SSH 远端环境、模型网关授权、协议镜像与沙箱 preload 随之上线。
+- Studio upstream baseline moves to 0.2.19 (commit c0167fb); Web/SSH remote environments, model gateway authorization, protocol mirror and sandboxed preload ship with it.
+
+### Fixed
+
+- 修复移动端 Web 布局下「更多模型」和「更多模式」浮层在侧边放不下时仍向左展开、跑出屏幕的问题；空间不足时改为在当前菜单内替换显示并提供返回按钮。
+- Fixed the mobile Web layout opening More Models and More Modes flyouts to the left off-screen when neither side has room; the flyout now replaces the open menu in place with a back control.
+- 修复 HTML 预览在无 `allow-same-origin` 的隔离沙箱中访问 `localStorage`、`sessionStorage` 或 `document.cookie` 抛出 `SecurityError` 的问题；预览现在使用每帧独立的内存存储，不放宽沙箱。
+- Fixed HTML previews throwing `SecurityError` when reading `localStorage`, `sessionStorage` or `document.cookie` inside the opaque sandbox; the preview now gets a per-frame in-memory store without relaxing the sandbox.
+
 ## [0.3.6] - 2026-12-19
 
 ### Added

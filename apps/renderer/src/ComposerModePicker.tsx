@@ -10,6 +10,7 @@
  */
 
 import { useComposerPopover } from "./composer/useComposerPopover";
+import { flyoutSide as pickFlyoutSide, type FlyoutSide } from "./composer/flyoutSide";
 import type { ComposerActions } from "./composer/ComposerShortcuts";
 import { AppSelect } from "./AppSelect";
 import { useOwnerRef, useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
@@ -141,7 +142,7 @@ export function ComposerModePicker({
   const [open, setOpen] = useOwnerState(scope, false);
   const [section, setSection] = useOwnerState<MenuSection>(scope, "all");
   const [togglesOpen, setTogglesOpen] = useOwnerState(scope, false);
-  const [flyoutSide, setFlyoutSide] = useState<"right" | "left">("right");
+  const [flyoutSide, setFlyoutSide] = useState<FlyoutSide>("right");
   const [local, setLocal] = useOwnerState<PreviewLayer3>(scope, PREVIEW_OFF);
   const menuRef = useComposerPopover(open, { align: "left" });
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -208,9 +209,13 @@ export function ComposerModePicker({
   }, [scope, preview, snapshot?.sessionId, snapshot?.loop?.condition?.command, snapshot?.loop?.condition?.until]);
   useLayoutEffect(() => {
     if (!togglesOpen) return;
-    const rect = menuRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setFlyoutSide(rect.right + 8 + TOGGLE_FLYOUT_WIDTH <= window.innerWidth - 8 ? "right" : "left");
+    const place = () => {
+      const rect = menuRef.current?.getBoundingClientRect();
+      if (rect) setFlyoutSide(pickFlyoutSide(rect, TOGGLE_FLYOUT_WIDTH, window.innerWidth));
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
   }, [togglesOpen]);
 
   const committed = preview ? local.session : snapshotSession(snapshot);
@@ -548,7 +553,7 @@ export function ComposerModePicker({
                 >
                   <span>{t("composer.moreModes")}</span>
                   <span className="spacer" />
-                  <Icon name={flyoutSide === "right" ? "chevron-r" : "chevron-l"} extra="sm" />
+                  <Icon name={flyoutSide === "left" ? "chevron-l" : "chevron-r"} extra="sm" />
                 </button>
               </span>
               </> : null}
@@ -561,6 +566,16 @@ export function ComposerModePicker({
                   onMouseEnter={showAutomation ? undefined : keepFlyoutOpen}
                   onMouseLeave={showAutomation ? undefined : scheduleFlyoutClose}
                 >
+                  {!showAutomation && flyoutSide === "over" ? <button
+                    type="button"
+                    className="cmp-flyout-back"
+                    onClick={() => {
+                      window.clearTimeout(flyoutTimer.current);
+                      setTogglesOpen(false);
+                    }}
+                  >
+                    <Icon name="chevron-l" extra="sm" /><span>{t("composer.back")}</span>
+                  </button> : null}
                   <p className="menu-label">{t("composer.multipleSelectable")}</p>
                   <label className={`cmp-mode-check${loopOn ? " selected" : ""}`}>
                     <input type="checkbox" checked={loopOn} disabled={!loopReady || (!loopOn && (loopConditionInvalid || loopLimitInvalid))} onChange={toggleLoop} />

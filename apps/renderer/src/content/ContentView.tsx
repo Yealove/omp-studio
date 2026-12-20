@@ -42,6 +42,7 @@ export const ContentView = memo(function ContentView({
   const parent = useContext(MessagePreset);
   const effective = staticPreview || parent === "static-preview" ? "static-preview" : preset;
   const policy = contentPolicies[effective];
+  const renderPolicy = useMemo(() => streaming && policy.htmlPreview === true ? { ...policy, htmlPreview: false } : policy, [streaming, policy]);
   const live = streaming && policy.interactive;
   const magic = policy.magic && (magicKeywords ?? true);
   const offset = sourceOffset ?? (policy.sourceOffsets ? 0 : undefined);
@@ -59,9 +60,9 @@ export const ContentView = memo(function ContentView({
       const { block, tree, display } = entry;
       return <HastRenderer key={block.key} blockKey={block.key} tree={tree} start={block.sourceStart}
         raw={block.source} display={display} streaming={entry.live && (block.kind !== "code" || isOpenCode(entry))}
-        policy={policy} magic={magic} sourceOffset={offset} map={map} inline={inline} />;
+        policy={renderPolicy} magic={magic} sourceOffset={offset} map={map} inline={inline} />;
     })}
-    <UnifiedFootnotesSection policy={policy} magic={magic} />
+    <UnifiedFootnotesSection policy={renderPolicy} magic={magic} />
   </>;
   const view = <AtomContext.Provider value={bindings}><NoteContext.Provider value={notes}>
     {inline ? <span className="md-inline" onCopy={copyTex}>{contents}</span> :

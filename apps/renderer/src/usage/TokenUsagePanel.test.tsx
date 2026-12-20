@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionTelemetrySnapshot } from "@omp-studio/studio-protocol";
+import type { ClientBootstrap, StudioClient } from "@omp-studio/client-contract";
 import { PreviewModeProvider } from "../preview/PreviewContext";
+import { getPreviewAccountStatus } from "../preview/accountsPreview";
 import { I18nProvider } from "../i18n";
 import { TokenUsagePanel } from "./TokenUsagePanel";
 
@@ -22,9 +24,24 @@ it("shows plan quota alongside token usage", () => {
   mount();
   expect(screen.getByText("套餐额度")).toBeTruthy();
   expect(screen.getByText("Max 20x")).toBeTruthy();
-  expect(screen.getAllByText("5 小时额度").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("每周额度").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("5 小时").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("每周").length).toBeGreaterThan(0);
   expect(screen.getByText("32.0%")).toBeTruthy();
+});
+
+it("keeps plan quotas visible when the conversation has no telemetry", async () => {
+  const status = { ...getPreviewAccountStatus(false), refreshedAt: Date.now() };
+  const commands: Record<string, unknown> = { status: { status: "completed", result: { result: status } } };
+  const client = {
+    command: vi.fn(async () => ({ requestId: "status" })),
+    getState: () => ({ commands }),
+    subscribe: () => () => {},
+  } as unknown as StudioClient;
+  const capabilities = { capabilities: [{ id: "accounts.status", grade: "stable" }] } as ClientBootstrap["capabilityManifest"];
+  render(<PreviewModeProvider><I18nProvider forcedLanguage="en"><TokenUsagePanel telemetry={null} view={undefined} client={client} capabilities={capabilities} onClose={() => {}} onOpenCounter={() => {}} /></I18nProvider></PreviewModeProvider>);
+  expect(screen.getByText("No usage recorded")).toBeTruthy();
+  expect(await screen.findByText("Max 20x")).toBeTruthy();
+  expect(client.command).toHaveBeenCalledWith("accounts.status", { refresh: false });
 });
 
 it("launches the separate counter without embedding tools or context actions in usage", () => {

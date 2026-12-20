@@ -13,6 +13,7 @@ export interface ContentPolicy {
   readonly magic: boolean;
   readonly sourceOffsets: boolean;
   readonly interactive: boolean;
+  readonly htmlPreview?: boolean;
 }
 
 export interface CodeFenceMeta { language: string; filename?: string }

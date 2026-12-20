@@ -17,7 +17,7 @@ type Sheet = "tools" | "more" | null;
  * every tool renders through the original dock panel definitions. */
 export function MobileWebChrome({
   title, status, sidebarOpen, onToggleSidebar, panelOpen, onClosePanel, onOpenBottom, pageOpen,
-  onOpenPalette, onRoute, onToggleTheme, theme, pureChat,
+  onOpenPalette, onRoute, onToggleTheme, theme, pureChat, onOpenTokenUsage, onOpenPlanUsage,
 }: {
   title: string;
   status: MobileWebStatus | undefined;
@@ -33,6 +33,8 @@ export function MobileWebChrome({
   onToggleTheme: () => void;
   theme: "light" | "dark";
   pureChat: boolean;
+  onOpenTokenUsage: () => void;
+  onOpenPlanUsage: () => void;
 }) {
   const { resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -64,6 +66,12 @@ export function MobileWebChrome({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [sheet, sidebarOpen, panelOpen, onToggleSidebar, onClosePanel]);
+
+  const usageItems: ReadonlyArray<{ icon: IconName; label: string; run: () => void }> = [
+    { icon: "chart", label: zh ? "Token 用量" : "Token usage", run: () => { setSheet(null); onOpenTokenUsage(); } },
+    { icon: "package", label: zh ? "套餐用量" : "Plan usage", run: () => { setSheet(null); onOpenPlanUsage(); } },
+    { icon: "timeline", label: zh ? "用量统计" : "Usage statistics", run: () => { setSheet(null); onRoute("statistics"); } },
+  ];
 
   const moreItems: ReadonlyArray<{ icon: IconName; label: string; run: () => void }> = [
     { icon: "search", label: zh ? "命令面板" : "Command palette", run: () => { setSheet(null); onOpenPalette(); } },
@@ -202,6 +210,16 @@ export function MobileWebChrome({
               </div>
             ) : (
               <div className="mobile-web-sheet-body">
+                <div className="mobile-web-sheet-label">{zh ? "用量" : "Usage"}</div>
+                <div className="mobile-web-more-list">
+                  {usageItems.map(item => (
+                    <button key={item.label} type="button" className="mobile-web-more-row" onClick={item.run}>
+                      <span className="mobile-web-tool-icon"><Icon name={item.icon} /></span>
+                      <span>{item.label}</span>
+                      <Icon name="chevron-r" extra="sm" />
+                    </button>
+                  ))}
+                </div>
                 <div className="mobile-web-more-list">
                   {moreItems.map(item => (
                     <button key={item.label} type="button" className="mobile-web-more-row" onClick={item.run}>

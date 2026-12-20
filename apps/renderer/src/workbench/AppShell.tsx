@@ -5,6 +5,10 @@ import { revealWorkspaceFile } from "../fileBrowser/fileBrowserLinks";
 import { Runtime195Provider } from "../client/Runtime195Context";
 import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { MobileWebChrome, type MobileWebStatus } from "../mobileWeb/MobileWebChrome";
+import { MobileUsageSheet, type MobileUsageSheetKind } from "../mobileWeb/MobileUsageSheet";
+import { useViewedSessionTelemetry } from "../telemetry/useViewedSessionTelemetry";
+import { conversationProvider } from "../usage/conversationProvider";
+import { previewChatInspector } from "../preview/chatModePreview";
 import { useRuntime195Value } from "./Runtime195Surfaces";
 import { useSessionLifetime, useOwnerRef, useOwnerState } from "../conversationWorkspace/SessionSurface";
 import { openReadyConversation } from "../conversationWorkspace/client";
@@ -673,6 +677,7 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return compactCancelledTokensRef.current.has(effective);
   }, [scope]);
   const [telemetryRefreshToken, setTelemetryRefreshToken] = useOwnerState(scope, 0);
+  const [mobileUsageSheet, setMobileUsageSheet] = useOwnerState<MobileUsageSheetKind | null>(scope, null);
   const refreshViewedTelemetry = useCallback(() => {
     setTelemetryRefreshToken((value) => value + 1);
   }, [scope]);
@@ -870,6 +875,16 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return full ?? (indexedEntry?.historyId === selectedHistoryId ? indexedEntry : undefined);
   })();
   const viewedSessionId = selected?.sessionId ?? snapshot?.sessionId;
+  const mobileUsageView = useViewedSessionTelemetry({
+    client: previewMode.preview ? null : client,
+    preview: previewMode.preview,
+    enabled: mobileShell && mobileUsageSheet === "tokens",
+    viewedSessionId: selected?.sessionId,
+    liveSessionId: previewMode.preview ? undefined : snapshot?.sessionId,
+    liveTelemetry: previewMode.preview ? undefined : (state.clientState?.entities.telemetry ?? undefined),
+    refreshToken: telemetryRefreshToken,
+  });
+  useEffect(() => { setMobileUsageSheet(null); }, [state.route, viewedSessionId]);
   const deletionView = useOwnerRef(scope, { historyId: selectedHistoryId, sessionId: dockSelection.draft ? undefined : dockSelection.session });
   deletionView.current = { historyId: selectedHistoryId, sessionId: selectedBoundSessionId ?? (dockSelection.draft ? undefined : dockSelection.session) };
   const btwTargetId = selectedBoundSessionId ?? viewedSessionId;
@@ -3786,6 +3801,17 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     return () => mdi.store.shellBridge.release(mdi.document.id);
   }, [mdi?.store, mdi?.document.id]);
   useLayoutEffect(focusPendingComposer);
+  const mobileUsageTelemetry = previewMode.preview ? null : (mobileUsageView.telemetry ?? null);
+  const mobileUsagePreviewTelemetry = previewMode.preview && pureChat
+    ? previewChatInspector(previewThreadId, mdi?.document.ref.chatSystemPrompt, zh).telemetry
+    : undefined;
+  const mobileUsageProvider = previewMode.preview ? undefined : conversationProvider({
+    liveSessionId: snapshot?.sessionId,
+    viewedSessionId: selected?.sessionId,
+    liveProvider: snapshot?.model?.provider,
+    servedModel: mobileUsageTelemetry?.servedModel,
+    requestedModel: mobileUsageTelemetry?.requestedModel,
+  });
   let mobileStatus: MobileWebStatus | undefined;
   const mobileRuntime = state.clientState?.connection.runtime ?? state.bootstrap?.runtime;
   if (!previewMode.preview && mobileRuntime?.status !== "connected") mobileStatus = { tone: "error", label: zh ? "未连接" : "Disconnected" };
@@ -3817,6 +3843,32 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           onToggleTheme={chrome.onToggleTheme}
           theme={theme}
           pureChat={pureChat}
+          onOpenTokenUsage={() => setMobileUsageSheet("tokens")}
+          onOpenPlanUsage={() => setMobileUsageSheet("plan")}
+        />
+      ) : null}
+      {mobileShell && (!mdi || mdi.active) && mobileUsageSheet !== null ? (
+        <MobileUsageSheet
+          kind={mobileUsageSheet}
+          telemetry={mobileUsageTelemetry}
+          previewTelemetry={mobileUsagePreviewTelemetry}
+          view={mobileUsageView}
+          client={previewMode.preview ? undefined : client}
+          capabilities={capabilities}
+          currentProvider={mobileUsageProvider}
+          onClose={() => setMobileUsageSheet(null)}
+          onOpenCounter={() => {
+            setMobileUsageSheet(null);
+            if (showPage) go("workbench");
+            if (dock.store.getSnapshot().preferences.locked) dock.store.dispatch({ type: "open", panel: "token-counter" });
+            else dock.store.openIn("token-counter", { region: "right" });
+          }}
+          onManageAccounts={() => {
+            setMobileUsageSheet(null);
+            setModelConfigIntent({ tab: "accounts" });
+            setMcNonce((value) => value + 1);
+            go("model-config");
+          }}
         />
       ) : null}
       {!mdi ? <Titlebar {...titlebarProps} /> : null}

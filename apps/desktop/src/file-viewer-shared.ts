@@ -2,7 +2,9 @@ import type { SystemFileInfo } from "@omp-studio/client-contract";
 
 export interface FileResourceTarget { targetId: string | null; workspaceId: string; path: string; source?: "system" }
 export interface FileResource { id: string; url: string; file: SystemFileInfo }
-export interface HtmlPreviewOpenInput { targetId: string | null; workspaceId: string; path: string; source?: "system"; html: string; scriptsEnabled: boolean }
+export interface HtmlFilePreviewOpenInput { kind?: "file"; targetId: string | null; workspaceId: string; path: string; source?: "system"; html: string; scriptsEnabled: boolean }
+export interface HtmlContentPreviewOpenInput { kind: "content"; html: string; scriptsEnabled: boolean }
+export type HtmlPreviewOpenInput = HtmlFilePreviewOpenInput | HtmlContentPreviewOpenInput;
 export interface HtmlPreviewHandle { id: string; url: string }
 export interface OfficeComponentState {
   id: "office-preview";

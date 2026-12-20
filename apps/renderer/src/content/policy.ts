@@ -4,8 +4,8 @@ const restricted: ContentPolicy = {
   files: false, terminal: false, resources: "none", repairOrphanFences: false,
   magic: false, sourceOffsets: false, interactive: true,
 };
-const user = { ...restricted, files: true, resources: "open", magic: true } as const;
-const model = { ...user, terminal: true, repairOrphanFences: true };
+const user = { ...restricted, files: true, resources: "open", magic: true, htmlPreview: true } as const;
+const model = { ...user, terminal: true, repairOrphanFences: true, htmlPreview: true };
 const readOnly = { ...restricted, files: true, resources: "read" } as const;
 
 export const contentPolicies = {

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import type { ClientTransport } from "@omp-studio/client-contract";
 import { encodePreviewUrlPath, HtmlPreviewResources } from "../src/html-preview.js";
 
@@ -46,6 +47,26 @@ function createPreview(files: Record<string, string>) {
 }
 
 const html = "<!doctype html><html><head><link rel=\"stylesheet\" href=\"./styles.css\"></head><body>Hello <script>console.log('ok')</script></body></html>";
+
+interface PreviewStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  clear(): void;
+  key(index: number): string | null;
+  length: number;
+  [key: string]: unknown;
+}
+
+function isPreviewStorage(value: unknown): value is PreviewStorage {
+  if (!value || typeof value !== "object") return false;
+  return "getItem" in value && typeof value.getItem === "function"
+    && "setItem" in value && typeof value.setItem === "function"
+    && "removeItem" in value && typeof value.removeItem === "function"
+    && "clear" in value && typeof value.clear === "function"
+    && "key" in value && typeof value.key === "function"
+    && "length" in value && typeof value.length === "number";
+}
 
 test("serves the draft HTML entry with a sandboxed CSP and relative workspace assets", async () => {
   const preview = createPreview({
@@ -102,10 +123,77 @@ test("system-file previews serve the draft entry but do not grant adjacent file 
   assert.equal((await preview.response(id, "tmp/demo/app.js", "GET", base)).status, 403);
 });
 
+test("serves an in-memory snippet without touching workspace files and blocks relative resources", async () => {
+  const preview = new HtmlPreviewResources(() => ({ query: async () => { throw new Error("unexpected query"); } }) as unknown as Pick<ClientTransport, "query">,
+    run => `omp-html://${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`);
+  const handle = await preview.open({ kind: "content", html, scriptsEnabled: true }, 3);
+  const id = new URL(handle.url).hostname;
+  const base = `omp-html://${id}`;
+  assert.equal(handle.url, `omp-html://${id}/snippet.html`);
+  const entry = await preview.response(id, "snippet.html", "GET", base);
+  assert.equal(entry.status, 200);
+  assert.match(entry.headers["Content-Security-Policy"] ?? "", /script-src 'unsafe-inline'/);
+  assert.match(entry.headers["Content-Security-Policy"] ?? "", /connect-src 'none'/);
+  assert.match(entry.headers["Content-Security-Policy"] ?? "", /frame-src 'none'/);
+  assert.match(entry.body?.toString("utf8") ?? "", /data-omp-html-preview/);
+  assert.equal((await preview.response(id, "styles.css", "GET", base)).status, 403);
+  assert.equal((await preview.response(id, "snippet.html", "GET", base)).status, 200);
+});
+
+test("previews in the opaque sandbox get in-memory storage instead of SecurityError", async () => {
+  const preview = new HtmlPreviewResources(() => ({ query: async () => { throw new Error("unexpected query"); } }) as unknown as Pick<ClientTransport, "query">,
+    run => `omp-html://${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`);
+  const handle = await preview.open({ kind: "content", html: "<!doctype html><html><body><script>localStorage.getItem('saved')</script></body></html>", scriptsEnabled: true }, 2);
+  const id = new URL(handle.url).hostname;
+  const entry = await preview.response(id, "snippet.html", "GET", `omp-html://${id}`);
+  const body = entry.body?.toString("utf8") ?? "";
+  assert.match(entry.headers["Content-Security-Policy"] ?? "", /connect-src 'none'/);
+  const script = /<script data-omp-html-preview>([\s\S]*?)<\/script>/.exec(body)?.[1];
+  assert.ok(script);
+  const posted: unknown[] = [];
+  const hostWindow: { addEventListener(): void; localStorage?: unknown; sessionStorage?: unknown } = { addEventListener() {} };
+  const hostDocument: { cookie?: string } = {};
+  runInNewContext(script, { window: hostWindow, document: hostDocument, parent: { postMessage: (message: unknown) => posted.push(message) } });
+  assert.ok(isPreviewStorage(hostWindow.localStorage));
+  const storage = hostWindow.localStorage;
+  assert.equal(storage.getItem("saved"), null);
+  storage.setItem("saved", "yes");
+  assert.equal(storage.getItem("saved"), "yes");
+  assert.equal(storage.length, 1);
+  assert.equal(storage.key(0), "saved");
+  storage.expando = 7;
+  assert.equal(storage.getItem("expando"), "7");
+  assert.deepEqual(Object.keys(storage).sort(), ["expando", "saved"]);
+  storage.removeItem("saved");
+  assert.equal(storage.getItem("saved"), null);
+  storage.clear();
+  assert.equal(storage.length, 0);
+  assert.ok(isPreviewStorage(hostWindow.sessionStorage));
+  hostWindow.sessionStorage.setItem("tab", "1");
+  assert.equal(hostWindow.sessionStorage.getItem("tab"), "1");
+  assert.equal(hostDocument.cookie, "");
+  hostDocument.cookie = "theme=dark";
+  assert.equal(hostDocument.cookie, "theme=dark");
+  assert.equal(posted.length, 1);
+  assert.ok(posted[0] && typeof posted[0] === "object" && "kind" in posted[0] && posted[0].kind === "omp-html-ready");
+});
+
+test("snippet previews stay static without permission and enforce the 1 MiB cap", async () => {
+  const preview = new HtmlPreviewResources(() => ({ query: async () => { throw new Error("unexpected query"); } }) as unknown as Pick<ClientTransport, "query">,
+    run => `omp-html://${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`);
+  await assert.rejects(() => preview.open({ kind: "content", html: "x".repeat(1024 * 1024 + 1), scriptsEnabled: false }, 1), /1 MiB/);
+  const handle = await preview.open({ kind: "content", html, scriptsEnabled: false }, 1);
+  const id = new URL(handle.url).hostname;
+  const entry = await preview.response(id, "snippet.html", "GET", `omp-html://${id}`);
+  assert.match(entry.headers["Content-Security-Policy"] ?? "", /script-src 'none'/);
+  assert.doesNotMatch(entry.body?.toString("utf8") ?? "", /data-omp-html-preview/);
+});
+
 test("rejects invalid preview inputs and releases runs only for their owner", async () => {
   const preview = createPreview({ "index.html": "old" });
   await assert.rejects(() => preview.open({ targetId: null, workspaceId: "workspace", path: "notes.txt", html: "", scriptsEnabled: false }, 1));
   await assert.rejects(() => preview.open({ targetId: null, workspaceId: "workspace", path: "index.html", html: "x".repeat(8 * 1024 * 1024 + 1), scriptsEnabled: false }, 1));
+  await assert.rejects(() => preview.open({ kind: "content", html: 1 as unknown as string, scriptsEnabled: false }, 1));
   const handle = await preview.open({ targetId: null, workspaceId: "workspace", path: "index.html", html, scriptsEnabled: false }, 2);
   const id = new URL(handle.url).hostname;
   const base = `omp-html://${id}`;

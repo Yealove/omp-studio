@@ -8,6 +8,9 @@
   border-radius: var(--r-12);
 }
 .usage-panel { display: flex; flex-direction: column; max-height: inherit; min-height: 0; color: var(--text); font-size: var(--fs-12); }
+.usage-panel.is-embedded { flex: 1; max-height: none; }
+.usage-panel.is-embedded .usage-scroll { flex: 1; min-height: 0; }
+.usage-embedded-status { flex: none; padding: 0 16px 6px; }
 .usage-header { display: flex; align-items: center; gap: 7px; flex: none; padding: 12px 14px 10px; }
 .usage-header > .icon { color: var(--accent); }
 .usage-header h2 { font-size: var(--fs-13); font-weight: var(--fw-semibold); margin-right: auto; }

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ClientTransport, WorkspaceId } from "@omp-studio/client-contract";
-import type { HtmlPreviewHandle, HtmlPreviewOpenInput } from "./file-viewer-shared.js";
+import type { HtmlContentPreviewOpenInput, HtmlPreviewHandle, HtmlPreviewOpenInput } from "./file-viewer-shared.js";
 import { desktopText } from "./desktop-language-shared.js";
 
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
+const MAX_SNIPPET_BYTES = 1024 * 1024;
+const SNIPPET_ENTRY = "snippet.html";
 const MAX_RESOURCE_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 512 * 1024;
 
@@ -75,6 +77,10 @@ function extensionOf(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
+function isContentPreview(input: HtmlPreviewOpenInput): input is HtmlContentPreviewOpenInput {
+  return input.kind === "content";
+}
+
 function isHtmlEntry(path: string): boolean {
   const extension = extensionOf(path);
   return extension === "html" || extension === "htm";
@@ -94,8 +100,15 @@ function systemTarget(run: HtmlPreviewRun, relative: string): string {
   return relative;
 }
 
-/** Instrument rendered copies so script errors and failed local resources reach the viewer. */
-const DIAGNOSTICS = `<script data-omp-html-preview>(function(){var post=function(message){try{parent.postMessage(message,"*")}catch(error){}};window.addEventListener("error",function(event){var target=event.target;if(target&&target!==window&&(target.src||target.href)){post({kind:"omp-html-resource-error",path:String(target.src||target.href)});return}post({kind:"omp-html-error",message:String(event.message||event.error||"Script error"),line:event.lineno||undefined})},true);window.addEventListener("unhandledrejection",function(event){post({kind:"omp-html-error",message:String(event.reason&&event.reason.message||event.reason||"Unhandled rejection")})});post({kind:"omp-html-ready"});})();</script>`;
+/**
+ * Instrument rendered copies so script errors and failed local resources reach
+ * the viewer. The sandbox is intentionally opaque (no allow-same-origin), where
+ * Web Storage and document.cookie throw SecurityError on read; provide an
+ * in-memory stand-in so ordinary saved demos still run without escaping the
+ * sandbox or persisting data.
+ */
+const STORAGE_SHIM = `function memoryStorage(){var data=Object.create(null);var api={getItem:function(key){key=String(key);return Object.prototype.hasOwnProperty.call(data,key)?data[key]:null},setItem:function(key,value){data[String(key)]=String(value)},removeItem:function(key){delete data[String(key)]},clear:function(){for(var key in data)delete data[key]},key:function(index){var keys=Object.keys(data);index=Number(index)||0;return index>=0&&index<keys.length?keys[index]:null}};Object.defineProperty(api,"length",{get:function(){return Object.keys(data).length},configurable:true});return new Proxy(api,{get:function(target,key){if(typeof key==="symbol")return target[key];if(Object.prototype.hasOwnProperty.call(target,key))return target[key];return Object.prototype.hasOwnProperty.call(data,key)?data[key]:undefined},set:function(target,key,value){if(typeof key!=="string")return false;data[key]=String(value);return true},deleteProperty:function(target,key){if(typeof key==="string")delete data[key];return true},ownKeys:function(){return Object.keys(data)},getOwnPropertyDescriptor:function(target,key){if(typeof key==="string"&&Object.prototype.hasOwnProperty.call(data,key))return{configurable:true,enumerable:true,writable:true,value:data[key]};return undefined},defineProperty:function(target,key,desc){if(typeof key==="string"&&desc&&"value" in desc){data[key]=String(desc.value);return true}return false}})}try{Object.defineProperty(window,"localStorage",{value:memoryStorage(),configurable:true})}catch(error){}try{Object.defineProperty(window,"sessionStorage",{value:memoryStorage(),configurable:true})}catch(error){}var cookieJar="";try{Object.defineProperty(document,"cookie",{get:function(){return cookieJar},set:function(value){cookieJar=String(value)},configurable:true})}catch(error){}`;
+const DIAGNOSTICS = `<script data-omp-html-preview>(function(){${STORAGE_SHIM}var post=function(message){try{parent.postMessage(message,"*")}catch(error){}};window.addEventListener("error",function(event){var target=event.target;if(target&&target!==window&&(target.src||target.href)){post({kind:"omp-html-resource-error",path:String(target.src||target.href)});return}post({kind:"omp-html-error",message:String(event.message||event.error||"Script error"),line:event.lineno||undefined})},true);window.addEventListener("unhandledrejection",function(event){post({kind:"omp-html-error",message:String(event.reason&&event.reason.message||event.reason||"Unhandled rejection")})});post({kind:"omp-html-ready"});})();</script>`;
 
 function injectDiagnostics(html: string): string {
   const doctype = /<!doctype[^>]*>/i.exec(html);
@@ -119,13 +132,29 @@ export class HtmlPreviewResources {
 
   async open(input: HtmlPreviewOpenInput, ownerId: number | string): Promise<HtmlPreviewHandle> {
     if (!input || typeof input !== "object") throw new Error(desktopText("无效的预览请求", "Invalid preview request"));
-    if (typeof input.path !== "string" || !input.path || input.path.includes("\0")) throw new Error(desktopText("文件路径无效", "Invalid file path"));
     if (typeof input.html !== "string") throw new Error(desktopText("预览内容无效", "Invalid preview content"));
+    if (typeof input.scriptsEnabled !== "boolean") throw new Error(desktopText("无效的脚本设置", "Invalid script setting"));
+    if (isContentPreview(input)) {
+      if (Buffer.byteLength(input.html, "utf8") > MAX_SNIPPET_BYTES) throw new Error(desktopText("HTML 片段超过 1 MiB 的预览限制", "HTML snippet exceeds the 1 MiB preview limit"));
+      const snippet: HtmlPreviewRun = {
+        id: randomUUID(),
+        ownerId,
+        targetId: null,
+        workspaceId: "",
+        source: "system",
+        entryPath: SNIPPET_ENTRY,
+        entryUrlPath: SNIPPET_ENTRY,
+        html: input.html,
+        scriptsEnabled: input.scriptsEnabled,
+      };
+      this.runs.set(snippet.id, snippet);
+      return { id: snippet.id, url: this.urlBase(snippet) };
+    }
+    if (typeof input.path !== "string" || !input.path || input.path.includes("\0")) throw new Error(desktopText("文件路径无效", "Invalid file path"));
     if (Buffer.byteLength(input.html, "utf8") > MAX_HTML_BYTES) throw new Error(desktopText("文件超过内置 HTML 预览的 8 MiB 限制", "File exceeds the 8 MiB built-in HTML preview limit"));
     if (!isHtmlEntry(input.path)) throw new Error(desktopText("只能预览 HTML 文件", "Only HTML files can be previewed"));
     if (input.source !== undefined && input.source !== "system") throw new Error(desktopText("无效的文件来源", "Invalid file source"));
     if (typeof input.workspaceId !== "string") throw new Error(desktopText("无效的工作区", "Invalid workspace"));
-    if (typeof input.scriptsEnabled !== "boolean") throw new Error(desktopText("无效的脚本设置", "Invalid script setting"));
     const source = input.source === "system" ? "system" : "workspace";
     if (source === "workspace" && !input.workspaceId) throw new Error(desktopText("无效的工作区", "Invalid workspace"));
     const query = this.query(input.targetId);
