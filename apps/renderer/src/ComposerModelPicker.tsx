@@ -14,6 +14,7 @@
 
 import { useComposerPopover } from "./composer/useComposerPopover";
 import { flyoutSide as pickFlyoutSide, type FlyoutSide } from "./composer/flyoutSide";
+import { useMobileWeb } from "./mobileWeb/MobileWeb";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useOwnerState, useSessionLifetime } from "./conversationWorkspace/SessionSurface";
 import { beginConnectionDisplay, connectionDisplaySource, getConnectionCached } from "./conversationWorkspace/projectReads";
@@ -171,11 +172,15 @@ export function ComposerModelMenu({
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const { marks } = usePreviewMode();
+  const mobileWeb = useMobileWeb();
   const [flyout, setFlyout] = useState<ModelFlyout | null>(null);
   const [flyoutSide, setFlyoutSide] = useState<FlyoutSide>("right");
   if (flyout === "sampling" && !sampling) setFlyout(null);
   const flyoutTimer = useRef<number | undefined>(undefined);
-  const menuRef = useComposerPopover(true, { align: placement === "down" ? "left" : "right", placement });
+  const menuRef = useComposerPopover(true, {
+    align: mobileWeb ? "center" : placement === "down" ? "left" : "right",
+    placement,
+  });
 
   useEffect(() => () => window.clearTimeout(flyoutTimer.current), []);
 
@@ -264,19 +269,25 @@ export function ComposerModelMenu({
   useLayoutEffect(() => {
     if (!flyout) return;
     const place = () => {
+      // On mobile the flyout inherits the centered model popover instead of
+      // opening beside it, keeping both panels the same width.
+      if (mobileWeb) {
+        setFlyoutSide("over");
+        return;
+      }
       const rect = menuRef.current?.getBoundingClientRect();
       if (rect) setFlyoutSide(pickFlyoutSide(rect, FLYOUT_WIDTH, window.innerWidth));
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [flyout]);
+  }, [flyout, mobileWeb]);
 
   return (
     <>
       <div className="approval-menu-backdrop" onClick={onClose} />
       <div
-        className="cmp-menu"
+        className="cmp-menu cmp-model-menu"
         role="menu"
         aria-label={t("composer.selectModel")}
         ref={menuRef}
@@ -385,19 +396,26 @@ export function ComposerModelMenu({
                   </div>
                   {group.models.map((model) => {
                     const on = isModelSelected(model.selector);
+                    const showCaps = Boolean(data && !("configuredOnly" in data));
                     return (
                       <button
                         type="button"
                         key={model.selector}
                         role="option"
                         aria-selected={on}
-                        className={`menu-item rms-option${on ? " is-on" : ""}`}
+                        className={`menu-item rms-option rms-option-stacked${on ? " is-on" : ""}`}
                         disabled={disabled}
                         onClick={() => onChooseModel(parsedSelector?.model.selector === model.selector ? search.trim() : model.selector, effort)}
                       >
-                        <ModelPickCopy model={model} />
-                        {data && !("configuredOnly" in data) && <ModelPickCaps model={model} />}
-                        {on ? <Icon name="check" extra="sm" /> : null}
+                        <span className="rms-option-main">
+                          <ModelPickCopy model={model} />
+                        </span>
+                        {showCaps || on ? (
+                          <span className="rms-option-meta">
+                            {showCaps ? <ModelPickCaps model={model} /> : null}
+                            {on ? <Icon name="check" extra="sm" /> : null}
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}

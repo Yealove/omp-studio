@@ -51,10 +51,13 @@ export function readingColumnGeometry(
   welcome: boolean,
   densityScale = 1,
   nativeScrollbar = 0,
+  mobileOverlay = false,
 ): ReadingColumnGeometry {
   const gutter = (containerWidth >= 720 ? 32 : containerWidth >= 480 ? 16 : 12) * densityScale;
-  const minimap = containerWidth >= 720 && !welcome;
-  const rail = minimap ? 44 : 0;
+  /* Mobile Web overlays its own minimap on the transcript and hides the native
+     scrollbar, so it reserves neither the desktop rail nor a scrollbar gutter. */
+  const minimap = mobileOverlay ? true : containerWidth >= 720 && !welcome;
+  const rail = mobileOverlay ? 0 : minimap ? 44 : 0;
   const scrollbar = minimap ? 0 : Math.max(0, nativeScrollbar);
   const available = Math.max(0, containerWidth - gutter * 2 - rail - scrollbar);
   const cap = preference.mode === "standard" ? 768
@@ -75,9 +78,10 @@ export function useReadingColumn(
   ref: RefObject<HTMLDivElement | null>,
   preference: { mode: "standard" | "wide" | "full" | "custom"; customWidth: number },
   welcome: boolean,
+  mobileOverlay = false,
 ): void {
   const { document, window } = useConversationDom();
-  const input = useRef({ preference, welcome });
+  const input = useRef({ preference, welcome, mobileOverlay });
   const measureRef = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
@@ -92,7 +96,7 @@ export function useReadingColumn(
     let previousQueueHeight = -1;
     let frame: number | null = null;
     const measure = () => {
-      const { preference: current, welcome: isWelcome } = input.current;
+      const { preference: current, welcome: isWelcome, mobileOverlay: isMobileOverlay } = input.current;
       // The floating cards live inside the conversation. Its reading surface
       // can be narrower than the outer container without creating another Part.
       const containerWidth = scroller?.offsetWidth ?? element.clientWidth;
@@ -101,7 +105,7 @@ export function useReadingColumn(
       if (containerWidth === 0) return;
       const scale = Number.parseFloat(getComputedStyle(element).getPropertyValue("--density-scale")) || 1;
       const nativeScrollbar = () => scroller === null ? 0 : Math.max(0, scroller.offsetWidth - scroller.clientWidth);
-      let geometry = readingColumnGeometry(containerWidth, current, isWelcome, scale, nativeScrollbar());
+      let geometry = readingColumnGeometry(containerWidth, current, isWelcome, scale, nativeScrollbar(), isMobileOverlay);
       const minimap = geometry.minimap ? "on" : "off";
       const markersChanged = element.dataset.readingMinimap !== minimap;
       const narrow = containerWidth <= NARROW_COLUMN_MAX;
@@ -129,7 +133,7 @@ export function useReadingColumn(
             // Switching to native scrollbars changes the scroller's clientWidth.
             // Read the real gutter after the marker, within this same transaction.
             if (!geometry.minimap) {
-              geometry = readingColumnGeometry(containerWidth, current, isWelcome, scale, nativeScrollbar());
+              geometry = readingColumnGeometry(containerWidth, current, isWelcome, scale, nativeScrollbar(), isMobileOverlay);
             }
           }
           element.style.setProperty("--conversation-width", `${geometry.width}px`);
@@ -188,7 +192,7 @@ export function useReadingColumn(
   }, [ref]);
 
   useLayoutEffect(() => {
-    input.current = { preference, welcome };
+    input.current = { preference, welcome, mobileOverlay };
     measureRef.current?.();
-  }, [preference.mode, preference.customWidth, welcome, ref]);
+  }, [preference.mode, preference.customWidth, welcome, mobileOverlay, ref]);
 }

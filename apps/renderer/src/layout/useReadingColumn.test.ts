@@ -71,6 +71,13 @@ describe("main reading column geometry", () => {
     expect(readingColumnGeometry(900, standard, false, 1, 8)).toMatchObject({ width: 768, scrollbar: 0 });
   });
 
+  it("uses an overlay custom scrollbar without reserving a rail or scrollbar on mobile", () => {
+    expect(readingColumnGeometry(390, standard, false, 1, 16, true))
+      .toEqual({ width: 366, gutter: 12, rail: 0, scrollbar: 0, minimap: true });
+    expect(readingColumnGeometry(390, standard, true, 1, 16, true))
+      .toMatchObject({ width: 366, gutter: 12, rail: 0, scrollbar: 0, minimap: true });
+  });
+
   it("classifies short reading column heights into compact and tight tiers with hysteresis", () => {
     expect(readingColumnHeightTier(0)).toBeUndefined();
     expect(readingColumnHeightTier(SHORT_COLUMN_MAX + 1)).toBeUndefined();

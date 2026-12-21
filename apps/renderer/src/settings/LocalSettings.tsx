@@ -4,8 +4,10 @@ import { AppSelect } from "../AppSelect";
 import { useI18n } from "../i18n";
 import { detectPlatform } from "../platform";
 import { ConversationWidthSettings } from "./ConversationWidthSettings";
+import { QuickSendSettings } from "./QuickSendSettings";
 import { CONVERSATION_WIDTH_KEYS, DEFAULT_APP_SETTINGS, LONG_TASK_MINUTES, type AppSettings, type LongTaskThresholdMinutes } from "./appSettings";
 import { sendTestDesktopNotification } from "./desktopNotice";
+import { webNotificationPermission } from "../web/notifications";
 import { pushGlobalToast } from "../ToastHost";
 import { SettingRow, SettingSection, Switch } from "./SettingRow";
 import type { SettingsCtl } from "./tabs";
@@ -65,6 +67,7 @@ export function LocalSettings({ ctl, section }: { ctl: SettingsCtl; section: "ge
         <Select label={t("settings.general.toolActivity")} value={app.toolActivity} options={[["full", t("settings.general.toolFull")], ["concise", t("settings.general.toolConcise")], ["hidden", t("settings.general.toolHidden")]]} onChange={toolActivity => updateApp({ toolActivity })} />
       </SettingRow>
     </SettingSection>
+    <QuickSendSettings ctl={ctl} />
   </>;
 
   return <>
@@ -174,8 +177,14 @@ export function LocalSettings({ ctl, section }: { ctl: SettingsCtl; section: "ge
             }
             setTestingNotify(true);
             void sendTestDesktopNotification(zh).then((sent) => {
+              let message = sent ? t("settings.general.notifyTestSent") : t("settings.general.notifyTestUnavailable");
+              if (!sent && globalThis.OMP_STUDIO_WEB_ENTRY === true) {
+                const permission = webNotificationPermission();
+                if (permission === "unsupported") message = t("settings.general.notifyTestNeedsSecure");
+                else if (permission === "default" || permission === "denied") message = t("settings.general.notifyTestBlocked");
+              }
               pushGlobalToast({
-                message: sent ? t("settings.general.notifyTestSent") : t("settings.general.notifyTestUnavailable"),
+                message,
                 icon: sent ? "bell" : "info",
               });
             }).finally(() => setTestingNotify(false));

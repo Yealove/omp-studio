@@ -179,4 +179,59 @@
 }
 .rms-option.is-missing { padding-left: var(--sp-10); }
 .rms-option > .icon { color: var(--accent); flex: none; }
+.rms-option-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 10px 8px 40px;
+}
+.rms-option-stacked.is-missing { padding-left: var(--sp-10); }
+.rms-option-main {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+}
+.rms-option-stacked .rms-option-copy {
+  flex: 1;
+  min-width: 0;
+}
+.rms-option-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 20px;
+}
+.rms-option-meta .rms-option-caps {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-right: auto;
+}
+.rms-option-meta > .icon {
+  margin-left: auto;
+  color: var(--accent);
+  flex: none;
+}
+/* Mobile Web flyouts can inherit centered chip/button layouts; keep the
+   capability row flush left and the selection check flush right. */
+html[data-mobile-web="true"] .rms-option-stacked .rms-option-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+html[data-mobile-web="true"] .rms-option-stacked .rms-option-meta .rms-option-caps {
+  justify-content: flex-start;
+  margin-right: auto;
+  margin-left: 0;
+}
+html[data-mobile-web="true"] .rms-option-stacked .rms-option-meta > .icon {
+  margin-left: auto;
+  margin-right: 0;
+  flex: none;
+}
 

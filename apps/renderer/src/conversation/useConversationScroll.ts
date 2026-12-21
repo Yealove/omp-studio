@@ -41,10 +41,12 @@ function nestedScrollChain(target: EventTarget | null, root: HTMLElement): Scrol
   }
   return boxes;
 }
-export function bindTailGestures(el: HTMLElement, pinned: () => boolean, unpin: () => void): () => void {
+export function bindTailGestures(el: HTMLElement, pinned: () => boolean, unpin: () => void, onUpGesture?: () => void): () => void {
   const canScroll = () => el.scrollHeight > el.clientHeight + 1;
   const wheel = (event: WheelEvent) => {
-    if (pinned() && canScroll() && event.deltaY < 0 && !innerAbsorbsScroll(nestedScrollChain(event.target, el), "up")) unpin();
+    if (!canScroll() || event.deltaY >= 0 || innerAbsorbsScroll(nestedScrollChain(event.target, el), "up")) return;
+    if (pinned()) unpin();
+    onUpGesture?.();
   };
   const key = (event: KeyboardEvent) => {
     if (pinned() && canScroll() && keyScrollDirection(event.key) === "up") unpin();
@@ -53,10 +55,23 @@ export function bindTailGestures(el: HTMLElement, pinned: () => boolean, unpin: 
     if (event.target === el && pinned() && canScroll() && event.clientX >= el.getBoundingClientRect().right - Math.max(12, el.offsetWidth - el.clientWidth)) unpin();
   };
   let touchY: number | null = null;
-  const touchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY ?? null; };
+  let touchAbsorbsUp = false;
+  let touchNotified = false;
+  const touchStart = (event: TouchEvent) => {
+    touchY = event.touches[0]?.clientY ?? null;
+    touchAbsorbsUp = innerAbsorbsScroll(nestedScrollChain(event.target, el), "up");
+    touchNotified = false;
+  };
   const touchMove = (event: TouchEvent) => {
     const y = event.touches[0]?.clientY;
-    if (pinned() && canScroll() && touchY !== null && y !== undefined && y > touchY + 2) unpin();
+    const movingUp = touchY !== null && y !== undefined && y > touchY + 2;
+    if (movingUp && canScroll() && !touchAbsorbsUp) {
+      if (pinned()) unpin();
+      if (!touchNotified) {
+        touchNotified = true;
+        onUpGesture?.();
+      }
+    }
     if (y !== undefined) touchY = y;
   };
   el.addEventListener("wheel", wheel, { passive: true });
@@ -262,7 +277,7 @@ export function useConversationScroll({ scrollerRef, identityKey, itemCount, loa
     const movingUp = el.scrollTop < lastScrollTop.current - 0.5;
     const movingDown = el.scrollTop > lastScrollTop.current + 0.5;
     lastScrollTop.current = el.scrollTop;
-    if (!settling && movingUp && distance > FOLLOW_THRESHOLD_PX) onScrollUp?.();
+    if (!settling && movingUp) onScrollUp?.();
     // 原生滚动条 / minimap 向上拖动没有滚轮手势，在此脱离跟随。
     // Cached text exists before the first measured viewport. Replacing its
     // estimates can clamp scrollTop; that correction is not a user gesture.
@@ -283,7 +298,7 @@ export function useConversationScroll({ scrollerRef, identityKey, itemCount, loa
       setPinned(true);
     }
   }, [pin, setPinned, settling, onScrollUp]);
-  useEffect(() => { const el = scrollerRef.current; return el ? bindTailGestures(el, () => pinned.current, () => setPinned(false)) : undefined; }, [identityKey, scrollerRef, setPinned]);
+  useEffect(() => { const el = scrollerRef.current; return el ? bindTailGestures(el, () => pinned.current, () => setPinned(false), onScrollUp) : undefined; }, [identityKey, scrollerRef, setPinned, onScrollUp]);
   /* Identity reset must run before the initial ResizeObserver stick. A reader
      may have left the previous session halfway up; the new session still opens
      at its own tail before it becomes visible. */

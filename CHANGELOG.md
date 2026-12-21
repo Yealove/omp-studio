@@ -5,6 +5,40 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- 新增可自定义的快捷发送按钮，默认「继续」（英文界面为 Continue）：点击后直接发送对应文字，不清空输入框里的现有草稿；可在「设置 → 对话与输入 → 快捷发送」中增删（最多 4 个、每个 40 字）或恢复默认。桌面端悬浮在输入框右上角，仅当输入文字实际延伸到按钮下方时缩小并半透明 30%，悬停在单个按钮上时该按钮不透明并显示强调色边框；移动端悬浮在折叠输入卡片内部右上方，不单独占行、不增加输入框高度，最多占一半宽度，多个按钮时显示右侧展开图标，展开输入框后隐藏。
+- Added customizable quick-send buttons, defaulting to 继续 for Chinese and Continue for English: clicking sends the phrase directly without clearing the current draft; add, remove (up to 4, 40 characters each) or reset them in Settings → Conversation and input → Quick send. On desktop they float in the top-right corner of the composer, shrinking to 30% opacity only when typed text actually reaches beneath the buttons, and the hovered button becomes opaque with an accent border; on mobile they float at the top-right inside the collapsed composer card without adding a row or height, take at most half the width, show a right-side expand icon when multiple buttons exist, and hide when the composer is expanded. Clicking a quick-send button without workbench control shows a not-in-control notice instead of sending.
+- 快捷发送设置支持用每行左侧的上下箭头调整短语顺序，调整后的顺序会同步到输入框的快捷按钮；首项上移和末项下移在边界处禁用。
+- Quick-send settings now include up/down buttons on each row to reorder phrases; the new order applies to the composer quick-send buttons, with move-up disabled on the first row and move-down disabled on the last.
+- 未接管工作台时点击快捷发送按钮会提示「未接管工作台，请先接管后再发送」，不会直接发送消息；Web 端（含移动端）即使当前工作位置是远程目标，也以本机工作台接管状态为准。
+- Clicking a quick-send button without workbench control shows a not-in-control notice instead of sending; Web clients, including mobile, require local workbench control even when the active execution target is remote.
+- 移动端新增对话 minimap：对话区域右侧悬浮窄刻度轨与 44px 拖动手柄，关键事件与当前位置按比例显示；拖动握把可实时快滑并显示事件预览，轻点握把打开底部「对话时间线」面板，可按全部 / 用户 / 命令 / 错误 / 关键筛选、跳转到指定事件、回到最新或跳到下一个用户消息 / 错误。
+- Added a mobile conversation minimap: a slim floating tick rail and 44px drag handle on the right edge of the transcript show key events and current position; dragging the handle scrubs the conversation with an event preview, while tapping it opens a bottom Conversation timeline sheet with All / User / Commands / Errors / Key filters, jump-to-event, jump to latest, and next user message / error actions.
+
+### Fixed
+
+- 修复 Web 访问通知在 Chrome Android 等不支持 `Notification` 构造器的浏览器中无法弹出的问题：改用 Service Worker 显示通知并保留点击跳回会话；设置页「发送测试通知」在权限被拒绝或非安全上下文时给出具体原因。
+- Fixed Web access notifications on browsers such as Chrome Android where the `Notification` constructor is unavailable: notifications now use a Service Worker and still jump back to the session on click; the settings test button reports missing permission or a non-secure context.
+- 移动端「选择模型」弹窗与「更多模型」面板改为和思考强度弹窗同宽（340px，窄屏为视口宽减 32px），并在视口内水平居中；移动端「更多模型」在当前菜单内原位覆盖显示。
+- On mobile, the model picker and its More Models flyout now match the reasoning-effort popover width (340px, or viewport width minus 32px on narrow screens) and are horizontally centered; More Models replaces the picker in place.
+- 修复移动端展开输入框发送或滚动对话后不自动折叠的问题：发送/滚动折叠不再依赖滚动距离超过跟随阈值，触摸上滑、滚轮与滚动事件都会触发折叠；浏览器或键盘在停止输入后恢复焦点不会再把已折叠的输入框重新展开。
+- Fixed the expanded mobile composer not collapsing after sending or scrolling: upward touch, wheel and scroll gestures now fold it without waiting past the follow threshold, and browser or keyboard focus restoration after input stops no longer reopens the folded composer.
+- 修复移动端输入框折叠后「回到最新」按钮被一并隐藏的问题：折叠时保留该按钮并只隐藏队列托盘内容。
+- Fixed the mobile back-to-latest button disappearing when the composer was collapsed: the button now stays visible while only the queue tray contents are hidden.
+- 修复移动端「送达待核对」的「核对」按钮在未接管工作台时点击无反馈的问题：未接管时提示先接管且不发送控制命令；折叠输入栏下的队列操作失败改用 Toast 提示，并增大移动端核对按钮的触控区域。
+- Fixed the mobile Check delivery action doing nothing without workbench control: it now shows a takeover notice and skips the control command; queue action failures in the collapsed mobile composer surface as a toast, and the mobile Check delivery button has a larger touch target.
+- 修复移动端新增对话 minimap 后右侧出现双滚动条的问题：移动端 Web 隐藏对话区原生滚动条并按覆盖式 minimap 计算阅读列宽度；将视口指示器与拖动手柄合并为与 minimap 同宽的单个指示条，最小高度提升到 56px，更易拖动和点按，圆角改为 4px 更方正。
+- Fixed double scrollbars at the right edge of the new mobile conversation minimap: mobile Web now hides the transcript's native scrollbar and computes the reading column for an overlay minimap; the viewport indicator and drag handle are merged into one minimap-width bar with a 56px minimum height and 4px corners for easier dragging and tapping.
+- 优化移动端「套餐用量」弹窗：同厂商账户相邻排列并在厂商内优先显示当前账户；每个账户改为独立描边卡片，强化账户名、厂商标签和账户头部分隔线，账户间距与额度行更易扫读。
+- Improved the mobile Plan usage sheet: accounts from the same provider are grouped together with the active account first; each account is a distinct bordered card with a stronger account name, provider tag and header divider, and clearer spacing between accounts and quota rows.
+- 移动端展开输入框发送消息后，发送成功会自动折叠回输入栏，不再停留在展开状态。
+- Sending from the expanded mobile composer now collapses it back to the compact input bar after the send succeeds.
+- 「更多模型」列表改为两层布局：模型名称和模型标识占上方整行，能力图标与选中勾选移到下方一行；桌面端和移动端一致，移动端能力标签保持左对齐、选中勾选保持右对齐。
+- The More Models list now uses two rows per model: the model name and selector occupy the top row, while capability badges and the selection check sit on a row beneath, on both desktop and mobile; on mobile the capability badges stay left-aligned and the selection check stays right-aligned.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

@@ -12,6 +12,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { LIGHT_LEVELS, type LightLevel } from "../lux/lightLevel";
 import { clearArchiveConfirmationSuppression } from "./archiveConfirmation";
+import { parseStoredQuickSendPhrases } from "../composer/quickSend";
 
 export type AppLanguage = "system" | "zh" | "en";
 export type AppTheme = "light" | "dark";
@@ -90,6 +91,8 @@ export interface AppSettings {
   readonly showToolIntent: boolean;
   /** 预留：对话内 Token 用量视图尚未实现，控件显示「尚未接入」。 */
   readonly showTokenUsage: boolean;
+  /** 输入框右侧快捷发送短语；null 表示跟随界面语言的默认短语。 */
+  readonly quickSendPhrases: readonly string[] | null;
 }
 
 export type ConversationWidthPreferences = Pick<AppSettings, typeof CONVERSATION_WIDTH_KEYS[number]>;
@@ -144,6 +147,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showThinkingSummary: true,
   showToolIntent: true,
   showTokenUsage: false,
+  quickSendPhrases: null,
 };
 
 const APP_SETTINGS_STORAGE_KEY = "omp.appSettings";
@@ -242,6 +246,7 @@ function parseStoredSettings(raw: string | null): AppSettings {
       showThinkingSummary: pickBoolean(value.showThinkingSummary) ?? DEFAULT_APP_SETTINGS.showThinkingSummary,
       showToolIntent: pickBoolean(value.showToolIntent) ?? DEFAULT_APP_SETTINGS.showToolIntent,
       showTokenUsage: pickBoolean(value.showTokenUsage) ?? DEFAULT_APP_SETTINGS.showTokenUsage,
+      quickSendPhrases: parseStoredQuickSendPhrases(value.quickSendPhrases),
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

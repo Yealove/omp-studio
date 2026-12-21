@@ -91,6 +91,7 @@ const extras: SettingSearchItem[] = [
   { id:"dock", group:"appearance", zh:"工作台布局", en:"Workbench layout", targetZh:"工作台布局", targetEn:"Workbench layout", keywords:"dock layout 工作台布局 停靠 面板" },
   { id:"dictation", group:"voice", zh:"语音输入", en:"Voice input", targetZh:"语音输入", targetEn:"Voice input", keywords:"dictation microphone 听写 麦克风 快捷键" },
   { id:"prediction", group:"interaction", zh:"预测输入", en:"Predictive input", targetZh:"预测输入", targetEn:"Predictive input", keywords:"input prediction completion autocomplete 补全 引擎" },
+  { id:"quick-send", group:"interaction", zh:"快捷发送", en:"Quick send", targetZh:"快捷发送", targetEn:"Quick send", keywords:"quickSendPhrases composer 继续 continue 快捷发送 按钮 quick send" },
   { id:"advisor.config", group:"tasks", zh:"WATCHDOG 审阅代理", en:"WATCHDOG advisors", targetZh:"WATCHDOG 审阅代理", targetEn:"WATCHDOG advisors", keywords:"advisor watchdog review agents" },
   { id:"storage.artifact", group:"maintenance", zh:translate("zh", "media.storage"), en:translate("en", "media.storage"), targetZh:translate("zh", "media.storage"), targetEn:translate("en", "media.storage"), keywords:"artifacts 产物存储 媒体 文件" },
   { id:"updates", group:"maintenance", zh:translate("zh", "updates.section"), en:translate("en", "updates.section"), targetZh:translate("zh", "updates.section"), targetEn:translate("en", "updates.section"), keywords:"update 软件更新 更新 channel 镜像" },

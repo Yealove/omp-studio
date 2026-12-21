@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.4.0** absorbs upstream OMP Studio 0.2.17–0.2.19: per-connection and per-provider local model gateways for SSH/WSL, a virtualized conversation sidebar, inline expansion of long tool output and resumable plan reviews, rewind-and-resend and Git worktree bases. It adds isolated preview of HTML code blocks in conversations, mobile Token usage / Plan usage / Usage statistics, and browser notifications for Web access, and fixes off-screen mobile flyouts and sandboxed HTML preview storage. Bundled Runtime is now `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.4.0)
+> **0.5.0** adds customizable quick-send buttons with settings reordering, a mobile conversation minimap, automatic mobile composer folding after send or scroll with Back to latest kept visible, and polishes mobile model/mode popovers, model rows and plan usage cards while fixing Web notifications on mobile browsers. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.5.0)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
@@ -80,7 +80,8 @@ How sync works: upstream changes that merge cleanly are taken through ordinary m
 | Sidebar and workbench | Tabbed left panel switching between the project page and tool tabs; grouping by execution environment; forked conversations nested under their source; session transfer, sidebar ordering and project rename; auto-expand single-child folder chains in Explorer |
 | Usage and models | Plan quotas in the token usage popup (scoped to the conversation's provider, cached refresh, localized reset countdowns); mobile More → Usage offers Token usage, Plan usage and Usage statistics; provider API keys and credentials stay in sync when saving models |
 | Diagnostics and updates | Conversation open / first-paint latency tracing; renderer performance sample validation; reload the main window from the tray; local Runtime update script |
-| Web | Optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work; `/m` phone/tablet layout; browser notifications for task completion and other notices |
+| Web | Optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work; `/m` phone/tablet layout; browser notifications for task completion and other notices, including a Service Worker path for mobile browsers |
+| Conversation and input | Customizable quick-send buttons with reordering in Settings; a mobile conversation minimap with drag scrubbing and a bottom timeline sheet; automatic mobile composer folding after send or upward scroll while keeping Back to latest visible |
 | Conversation content | HTML code blocks preview on demand in an isolated iframe; source stays the default, scripts run only on request and cannot reach the network or same-origin storage |
 | Misc | Request text on time-travel checkpoint cards; turn-completion notification and decode speed; stabilized native browser frames |
 

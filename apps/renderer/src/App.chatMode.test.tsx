@@ -4,6 +4,7 @@ import { CHAT_WORKSPACE_ID, type SessionHistoryEntry } from "@omp-studio/client-
 import { __resetComposerDraftBooksForTests } from "./composer/draftStore";
 import { __resetAppSettingsForTests, updateAppSettings } from "./settings/appSettings";
 import { closeConversationTestClients, host, mount } from "./test/conversationHost";
+import { updateControlState } from "./web/controlState";
 
 vi.mock("./TerminalPane", () => ({ TerminalPane: () => null }));
 vi.setConfig({ testTimeout: 25_000 });
@@ -36,6 +37,24 @@ function typeMessage(text: string): void {
   window.getSelection()!.addRange(range);
   fireEvent.input(editor);
 }
+
+it("collapses the mobile composer after sending from the expanded input", async () => {
+  vi.spyOn(window, "innerWidth", "get").mockReturnValue(390);
+  const h = host();
+  await mount(h.client, { preview: true, mobile: true, language: "zh" });
+  const composer = document.querySelector<HTMLElement>("#composer")!;
+  await waitFor(() => expect(composer.classList.contains("mobile-reading-collapsed")).toBe(true));
+  fireEvent.click(composer.querySelector(".composer-placeholder-card")!);
+  await waitFor(() => expect(composer.classList.contains("mobile-reading-collapsed")).toBe(false));
+  typeMessage("hello mobile");
+  fireEvent.click(within(composer).getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(composer.classList.contains("mobile-reading-collapsed")).toBe(true));
+  expect(currentEditor().textContent).toBe("");
+  // Restoring focus to the editor after send must not reopen the folded composer.
+  currentEditor().focus();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(composer.classList.contains("mobile-reading-collapsed")).toBe(true);
+});
 
 it.each([false, true])("keeps a bilingual Chat draft while switching its workspace (preview=%s)", async preview => {
   const h = host();
@@ -201,4 +220,77 @@ it("continues a preview Chat in a selected project without touching the Host", a
   fireEvent.click(within(dialog).getByRole("button", { name: /Fork/ }));
   await waitFor(() => expect(document.querySelector(".crumb-project-label")?.textContent).toContain("pi-web (upstream)"));
   expect(h.calls.some(call => call.name === "session.fork" || call.name === "workspace.open")).toBe(false);
+});
+
+it("shows a not-in-control notice when Check delivery is clicked without workbench control", async () => {
+  const h = host();
+  h.setWorkspaces({ chatWorkspaceId: CHAT_WORKSPACE_ID, workspaces: [] });
+  const saved: SessionHistoryEntry = {
+    historyId: "hist-uncertain" as SessionHistoryEntry["historyId"],
+    threadId: "thread-uncertain" as SessionHistoryEntry["threadId"],
+    sessionId: "session-uncertain" as NonNullable<SessionHistoryEntry["sessionId"]>,
+    environmentId: "local" as SessionHistoryEntry["environmentId"],
+    title: "Uncertain delivery", sessionKind: "chat", startedAt: "2026-12-01", lastActiveAt: "2026-12-02",
+    messageCount: 2, status: "active",
+  };
+  h.setHistory({ total: 1, entries: [saved] });
+  h.setOutbox([{ id: "uncertain-1", workspaceId: CHAT_WORKSPACE_ID, sessionId: saved.sessionId!, phase: "unknown" }]);
+  await mount(h.client);
+  const chat = within(await directory().findByRole("region", { name: "Chat" }));
+  fireEvent.click(await chat.findByRole("button", { name: /Uncertain delivery/ }));
+  await waitFor(() => expect(document.querySelector(".topbar .tb-crumb .chip")?.textContent).toBe("Chat"));
+  await waitFor(() => expect(currentEditor()).toBeTruthy());
+  try {
+    act(() => updateControlState({ version: "" }, "other-device"));
+    await waitFor(() => expect(document.querySelector(".prompt-recovery-actions")).toBeTruthy());
+    fireEvent.click([...document.querySelectorAll<HTMLButtonElement>(".prompt-recovery-actions button")].find(button => button.textContent === "Check delivery")!);
+    expect(await screen.findByText("Not in control. Take control of the workbench before continuing.")).toBeTruthy();
+    expect(document.querySelector("#composer .composer-notice")?.textContent).toContain("Not in control. Take control of the workbench before continuing.");
+    expect(h.calls.some(call => call.name === "conversation.outbox.control")).toBe(false);
+  } finally {
+    act(() => updateControlState({ version: "", owner: { id: "restore", name: "restore" } }, "restore"));
+  }
+});
+
+it("shows a not-in-control notice instead of submitting when quick-send is clicked without workbench control", async () => {
+  const h = host();
+  h.setWorkspaces({ chatWorkspaceId: CHAT_WORKSPACE_ID, workspaces: [] });
+  await mount(h.client);
+  fireEvent.click(await directory().findByRole("button", { name: "Start a chat" }));
+  await waitFor(() => expect(currentEditor()).toBeTruthy());
+  try {
+    act(() => {
+      updateAppSettings({ quickSendPhrases: ["继续"] });
+      updateControlState({ version: "" }, "other-device");
+    });
+    const quick = await screen.findByRole("button", { name: "Quick send: 继续" });
+    expect((quick as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(quick);
+    expect(await screen.findByText("Not in control. Take control of the workbench before sending.")).toBeTruthy();
+    expect(document.querySelector("#composer .composer-notice")?.textContent).toContain("Not in control. Take control of the workbench before sending.");
+    expect(document.querySelector(".toast-wrap .toast")).toBeNull();
+    expect(h.calls.filter(call => call.name === "conversation.submit")).toHaveLength(0);
+  } finally {
+    act(() => updateControlState({ version: "", owner: { id: "restore", name: "restore" } }, "restore"));
+  }
+});
+
+it("sends a quick-send phrase directly without clearing the draft", async () => {
+  const h = host();
+  h.setWorkspaces({ chatWorkspaceId: CHAT_WORKSPACE_ID, workspaces: [] });
+  await mount(h.client);
+  fireEvent.click(await directory().findByRole("button", { name: "Start a chat" }));
+  await waitFor(() => expect(currentEditor()).toBeTruthy());
+  act(() => updateAppSettings({ quickSendPhrases: ["继续"] }));
+  typeMessage("Hello");
+  fireEvent.keyDown(currentEditor(), { key: "Enter", code: "Enter" });
+  await waitFor(() => expect(h.calls.filter(call => call.name === "conversation.submit")).toHaveLength(1));
+  await screen.findByText("Fixture response");
+  typeMessage("Keep this draft");
+  const quick = await screen.findByRole("button", { name: "Quick send: 继续" });
+  expect((quick as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(quick);
+  await waitFor(() => expect(h.calls.filter(call => call.name === "conversation.submit")).toHaveLength(2));
+  expect(h.calls.filter(call => call.name === "conversation.submit")[1]?.input).toMatchObject({ prompt: { text: "继续" } });
+  await waitFor(() => expect(currentEditor().textContent).toContain("Keep this draft"));
 });

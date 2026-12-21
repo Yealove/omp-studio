@@ -74,6 +74,7 @@ export const PREVIEW_APP_SETTINGS: AppSettings = {
   showThinkingSummary: true,
   showToolIntent: true,
   showTokenUsage: false,
+  quickSendPhrases: null,
 };
 
 /** Demo catalog only; never presented as an inventory of the user's system. */

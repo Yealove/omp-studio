@@ -2,12 +2,13 @@ import { render, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import { StudioClientImpl } from "@omp-studio/client";
 import { contractFixtures } from "@omp-studio/testkit";
-import type { AgentDefinitionsReadModel, ClientBootstrap, ClientContextScope, ClientEvent, ClientTransport, CommandInput, ComposerPolishResult, ComposerPolishSettings, ConversationMessageItem, ModelConfigReadModel, QueryInput, SessionHistoryReadModel, WorkspaceListReadModel } from "@omp-studio/client-contract";
+import type { AgentDefinitionsReadModel, ClientBootstrap, ClientContextScope, ClientEvent, ClientTransport, CommandInput, ComposerPolishResult, ComposerPolishSettings, ConversationMessageItem, ModelConfigReadModel, OutboxEntry, QueryInput, SessionHistoryReadModel, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import type { OperatorCommandManifest } from "@omp-studio/studio-protocol";
 import { App } from "../App";
 import { __resetAppSettingsForTests } from "../settings/appSettings";
 import { STARTUP_NOTICE_ID, STARTUP_NOTICE_STORAGE_KEY } from "../settings/startupNotice";
 import { PREVIEW_MODE_STORAGE_KEY } from "../preview/mode";
+import { MobileWebProvider } from "../mobileWeb/MobileWeb";
 
 export const selector = "test/chosen";
 const clients: StudioClientImpl[] = [];
@@ -29,6 +30,7 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
   const delivered = new Map<string, ConversationMessageItem[]>();
   let history: SessionHistoryReadModel = { entries: [], total: 0 };
   let workspaces: WorkspaceListReadModel = { workspaces: [], activeWorkspaceId: workspaceId };
+  let outboxEntries: readonly OutboxEntry[] = [];
   let failCommand: string | undefined;
   let polishSettings: ComposerPolishSettings = {
     enabled: false,
@@ -131,6 +133,7 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
         }
         if (request.queryName === "history.list") response.result = history;
         if (request.queryName === "projects.list") response.result = workspaces;
+        if (request.queryName === "conversation.outbox.get") response.result = outboxEntries;
         if (request.queryName === "conversation.open") {
           const target = (request.input as QueryInput<"conversation.open">).target;
           const sessionId = target.kind === "session" ? target.sessionId : target.parentSessionId;
@@ -306,13 +309,14 @@ export function host(createReady?: Promise<void>, atomicPreset = true, coldManif
     delayBootstrap: (pending: Promise<void>) => { bootstrapReady = pending; },
     setHistory: (next: SessionHistoryReadModel) => { history = next; },
     setWorkspaces: (next: WorkspaceListReadModel) => { workspaces = next; },
+    setOutbox: (entries: readonly OutboxEntry[]) => { outboxEntries = entries; },
     onBeforeModeReceipt: (work: NonNullable<typeof beforeModeReceipt>) => { beforeModeReceipt = work; },
     failNextCommand: (name: string) => { failCommand = name; },
     get polishReads() { return polishReads; },
     setPolish: (settings: ComposerPolishSettings, result: ComposerPolishResult = { status: "unchanged" }) => { polishSettings = settings; polishResult = result; },
   };
 }
-export async function mount(client: StudioClientImpl, options: { language?: "zh" | "en"; preview?: boolean; marks?: boolean } = {}) {
+export async function mount(client: StudioClientImpl, options: { language?: "zh" | "en"; preview?: boolean; marks?: boolean; mobile?: boolean } = {}) {
   localStorage.setItem(STARTUP_NOTICE_STORAGE_KEY, STARTUP_NOTICE_ID);
   localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, options.preview ? "1" : "0");
   if (options.preview) window.history.replaceState(null, "", `/?preview=1${options.marks === false ? "&marks=off" : ""}`);
@@ -321,7 +325,8 @@ export async function mount(client: StudioClientImpl, options: { language?: "zh"
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   HTMLElement.prototype.scrollIntoView = vi.fn();
   HTMLElement.prototype.scrollTo = vi.fn();
-  render(<App client={client} />);
+  const app = <App client={client} />;
+  render(options.mobile ? <MobileWebProvider>{app}</MobileWebProvider> : app);
   await waitFor(() => expect(document.querySelector("#workbench")).not.toBeNull());
   await waitFor(() => expect(document.querySelector('.cw-document [aria-busy="true"]#appRoot')).toBeNull());
 }

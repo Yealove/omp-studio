@@ -323,8 +323,10 @@ export async function sendTestDesktopNotification(zh: boolean): Promise<boolean>
     body,
     read: true,
   });
+  const chrome = globalThis.ompStudioChrome;
+  if (typeof chrome?.notify !== "function") return false;
   try {
-    const result = await globalThis.ompStudioChrome?.notify?.({
+    const result = await chrome.notify({
       title,
       body,
       kind: "system",

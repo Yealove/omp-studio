@@ -20,6 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { motionMs } from "../motion";
 
 import "./thinkingSlider.css";
@@ -325,7 +326,8 @@ export function ThinkingSliderPopover({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const menuRef = useComposerPopover(open, { align: "right" });
+  const mobileWeb = useMobileWeb();
+  const menuRef = useComposerPopover(open, { align: mobileWeb ? "center" : "right" });
   const count = items.length;
 
   const [pending, setPending] = useState<string | null>(null);

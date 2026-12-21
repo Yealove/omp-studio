@@ -1332,6 +1332,17 @@ img.profile-edit-avatar-img { display: block; }
 .set-row.is-unavailable { cursor: help; }
 
 .set-toolbar { display: flex; justify-content: flex-end; margin-bottom: var(--sp-8); }
+.quick-send-settings {
+  display: grid; gap: var(--sp-8);
+  padding: var(--sp-12);
+  border: 1px solid var(--border);
+  border-radius: var(--r-8);
+  background: var(--surface);
+}
+.quick-send-row { display: flex; align-items: center; gap: var(--sp-8); }
+.quick-send-row .input { flex: 1; min-width: 0; }
+.quick-send-move { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.quick-send-actions { display: flex; flex-wrap: wrap; gap: var(--sp-8); }
 .demo-chip { margin-left: var(--sp-8); vertical-align: 1px; }
 
 .set-flash {

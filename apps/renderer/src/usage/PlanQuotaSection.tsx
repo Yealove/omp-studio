@@ -37,8 +37,8 @@ export function PlanQuotaSection({
     {!error && (busy || !loaded) && !rows.length ? <p className="usage-quota-note" role="status">{zh ? "正在读取额度…" : "Loading quotas…"}</p> : null}
     {rows.map(account => <div className="usage-quota-account" key={account.id}>
       <div className="usage-quota-account-head">
-        <b>{account.provider}</b>
-        <span>{account.label}</span>
+        <b className="usage-quota-provider">{account.provider}</b>
+        <span className="usage-quota-account-label">{account.label}</span>
         {account.plan ? <span className="usage-quota-plan">{account.plan}</span> : null}
         {account.active ? <span className="chip blue xs">{zh ? "当前" : "Active"}</span> : null}
       </div>

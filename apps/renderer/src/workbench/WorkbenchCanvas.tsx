@@ -82,6 +82,8 @@ import { setHubIntent, setModelConfigIntent, setSettingsIntent } from "../pageIn
 import { conversationViewLeases } from "../conversation/conversationViews";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConversationWidth } from "../settings/ConversationWidthContext";
+import { useAppSettings } from "../settings/appSettings";
+import { resolveQuickSendPhrases } from "../composer/quickSend";
 import { useReadingColumn } from "../layout/useReadingColumn";
 import type { ClientInteraction, TurnPreferences, CommandName, CommandState, CommandInput, InteractionResponseValue, OutboxEntry, PromptTextInput, SessionHistoryEntry, SessionId, ThreadId, StudioPlanSaveAndQuitResult, WorkspaceId, WorkspaceListReadModel, PromptImageInput, ContinueTurnOutcome, ComposerPolishMessage, ComposerPolishResult, ComposerPolishSettings } from "@omp-studio/client-contract";
 import { CHAT_WORKSPACE_ID, isSystemFilePath } from "@omp-studio/client-contract";
@@ -114,6 +116,7 @@ import { composerFollowUpEnabled, composerOwnerSessionId, composerOwnsLiveSnapsh
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, parkQueueEdit, switchQueueEdit, type QueueEditState } from "../composer/queueEdit";
 import { createLocalSessionMentionSearch, createWorkspaceFileIndex, followWorkspaceFileIndex, loadAbsoluteFileMentions, loadDraftModelMentions, loadMentions, loadSkillCandidates, previewAbsoluteFileMentions, previewMentions, previewSessionMentions, previewSkillCandidates, workspaceDirectoryLister } from "../composer/mentions";
 import { snapshotFromDoc, snapshotFromText, snapshotIsEmpty } from "../composer/serialize";
+import { QuickSendButtons } from "../composer/QuickSendButtons";
 import { useComposerDraft } from "../composer/useComposerDraft";
 import { flushSync } from "react-dom";
 import { emptySnapshot, fileLabel, type ComposerNode, type ComposerSnapshot } from "../composer/types";
@@ -393,15 +396,21 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   const hasConversationView = !mdi || mdi.view !== undefined;
   const openFileInViewer = useOpenFile();
   const { t, resolvedLanguage } = useI18n();
+  const { settings: appSettings } = useAppSettings();
   const localHostWritable = useHostControl();
   const zh = resolvedLanguage === "zh";
+  const quickSendPhrases = resolveQuickSendPhrases(appSettings.quickSendPhrases, zh);
   const zhRef = useRef(zh);
   zhRef.current = zh;
   const executionTarget = useExecutionTarget();
   const projectOrder = useProjectOrder(executionTarget.id ?? "local");
   const terminalStore = useTerminalStore();
   const [terminalBindingError, setTerminalBindingError] = useOwnerState<unknown>(scope);
-  const hostWritable = executionTarget.id !== null || localHostWritable;
+  // Web access routes every write (including remote-target commands) through the
+  // local Host control check, so remote targets cannot bypass takeover.
+  const hostWritable = globalThis.OMP_STUDIO_WEB_ENTRY === true
+    ? localHostWritable
+    : executionTarget.id !== null || localHostWritable;
   const [draft, setDraft] = useTargetMemory<ComposerSnapshot>("composer-current-draft", () => composerDraft ?? emptySnapshot());
   const composerDraftRef = useOwnerRef<ComposerSnapshot | undefined>(scope, composerDraft);
   composerDraftRef.current = composerDraft;
@@ -468,6 +477,17 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   const [polishBusy, setPolishBusy] = useOwnerState(scope, false);
   const [rejectedSlash, setRejectedSlash] = useOwnerState<ComposerSnapshot | undefined>(scope, undefined);
   const [statusToast, setStatusToast] = useOwnerState<string | null>(scope, null);
+  const [composerNotice, setComposerNotice] = useOwnerState<{ id: number; text: string } | undefined>(scope, undefined);
+  const composerNoticeSeq = useOwnerRef(scope, 0);
+  const showComposerNotice = (text: string) => {
+    composerNoticeSeq.current += 1;
+    setComposerNotice({ id: composerNoticeSeq.current, text });
+  };
+  useEffect(() => {
+    if (!composerNotice) return;
+    const timer = window.setTimeout(() => setComposerNotice(undefined), 3200);
+    return () => window.clearTimeout(timer);
+  }, [composerNotice, setComposerNotice]);
   const toastedStatusIds = useOwnerRef(scope, new Set<string>());
   /** 已扫过技能名的 user 行 itemId（按会话重置，跟着可见窗口裁剪）。 */
   const usedSkillScanRef = useOwnerRef<{ identityKey: string; itemIds: Set<string> }>(scope, { identityKey: "", itemIds: new Set() });
@@ -478,7 +498,18 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   /** Mobile default keeps the transcript visible; a tap restores the composer. */
   const [mobileReadingCollapsed, setMobileReadingCollapsed] = useOwnerState(scope, true);
   const mobileComposerCollapsed = mobileWeb && mobileReadingCollapsed;
-  const collapseMobileComposer = useCallback(() => setMobileReadingCollapsed(true), []);
+  /** Last automatic fold. Focus restored by the browser/keyboard shortly after
+   * send or scroll must not reopen the composer. */
+  const mobileCollapseAt = useRef<number | null>(null);
+  const collapseMobileComposer = useCallback(() => {
+    mobileCollapseAt.current = performance.now();
+    setMobileReadingCollapsed(true);
+  }, []);
+  const collapseMobileComposerAfterSend = useCallback(() => {
+    if (!mobileWeb) return;
+    mobileCollapseAt.current = performance.now();
+    setMobileReadingCollapsed(true);
+  }, [mobileWeb]);
   useEffect(() => {
     setMobileReadingCollapsed(mobileWeb);
   }, [owner, mobileWeb, previewThreadId, viewIdentity]);
@@ -961,7 +992,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
   const bottomRevealRef = useMemo(() => ({ current: bottomReveal }), [bottomReveal]);
   const conversationWorkspace = useConversationWorkspace();
   const conversationWidth = useConversationWidth();
-  useReadingColumn(readingColumnRef, conversationWidth, surfaceWelcome);
+  useReadingColumn(readingColumnRef, conversationWidth, surfaceWelcome, mobileWeb);
   useBottomToggleClearance(readingColumnRef, bottomRevealRef, !mdi || mdi.active, conversationWorkspace?.slots.bottomReveal);
   const [jumpPill, setJumpPill] = useState<{ visible: boolean; jumpToLatest: () => void } | undefined>(undefined);
   const jumpPillRef = useRef<{ visible: boolean; jumpToLatest: () => void } | undefined>(undefined);
@@ -2078,6 +2109,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         chooseIntent(plan.command.name as TurnPreferences["mode"]);
       } else if (!await runSlashCommand(plan.command, plan.args, payload.images)) return false;
       clearSubmitted();
+      collapseMobileComposerAfterSend();
       return true;
     }
     let intent = turn.intent;
@@ -2096,6 +2128,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
           input => client.command("core.followUp", input));
         await waitReceipt(client, handle.requestId);
         clearSubmitted();
+        collapseMobileComposerAfterSend();
         return true;
       } catch (cause) {
         setComposerError(hostErrorMessage(cause, zh ? "追加失败" : "Follow-up failed"));
@@ -2125,6 +2158,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         return false;
       }
       retryDelivery(previous);
+      collapseMobileComposerAfterSend();
       return true;
     }
     const id = "prompt-" + createDraftId();
@@ -2137,6 +2171,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         : { draftId: outboxDraftId, create: draftSessionInput(draftPreset, mdi?.document.ref) }),
     };
     queueSubmission(input, recovery, body, options?.clearComposer ? clearSubmitted : undefined, previous?.entry.id);
+    collapseMobileComposerAfterSend();
     return true;
   };
   const hintCompression = preview ? (previewThreadId === "t1" ? previewHintCompression : undefined) : snapshot?.hintCompression;
@@ -2174,6 +2209,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       if (JSON.stringify(takeComposerSnapshot().doc) === JSON.stringify(payload.doc)) replaceDraft(emptySnapshot());
       await sessionWait(() => reloadConversation.current());
       onHistoryMutation?.();
+      collapseMobileComposerAfterSend();
     } catch (error) {
       setComposerError(hostErrorMessage(error, zh ? "执行失败，草稿已保留。" : "Execution failed. Your draft is preserved."));
     } finally { setExecuting(false); }
@@ -2211,6 +2247,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       (preview || (snapshot?.sessionId && can("core.continue")))) {
       replaceDraft(emptySnapshot());
       continueTurn();
+      collapseMobileComposerAfterSend();
       return;
     }
     const input = inputMode(payload.text, sessionKind);
@@ -2237,6 +2274,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         }
         if (JSON.stringify(takeComposerSnapshot().doc) === JSON.stringify(payload.doc)) replaceDraft(emptySnapshot());
         setStatusToast(zh ? `已发送给 ${address.label}` : `Sent to ${address.label}`);
+        collapseMobileComposerAfterSend();
       } catch (error) { setComposerError(hostErrorMessage(error, zh ? "私发失败" : "Message failed")); }
       finally { setSending(false); }
       return;
@@ -2270,6 +2308,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         setBtwAnchors(old => [...old, { topicId, question, anchorItemId, scope }]);
       }));
       if (ok && draftLive.current.text === payload.text) replaceDraft(emptySnapshot());
+      if (ok) collapseMobileComposerAfterSend();
       return;
     }
     if (skipAsk && preview && !snapshotIsEmpty(payload)) {
@@ -2277,6 +2316,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       previewQueueSeqRef.current++;
       setPreviewQueue(old => [...old, queueEntryOf(payload, previewQueueSeqRef.current)]);
       replaceDraft(emptySnapshot());
+      collapseMobileComposerAfterSend();
       return;
     }
     if (skipAsk && !snapshotIsEmpty(payload) && !preview && pendingInteraction) {
@@ -2303,6 +2343,21 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     if (snapshotIsEmpty(payload) || (pendingInteraction && !slash)) return;
     setComposerError(undefined);
     await sessionWait(() => dispatchPrompt(payload, { clearComposer: true }));
+  };
+  const quickSendBlockedByControl = !hostWritable;
+  const quickSendReady = quickSendPhrases.length > 0 && promptChannelReady && !quickSendBlockedByControl && !execution && !btwMode &&
+    queueEdit === undefined && !pendingInteraction && !composerRunning && !sending && !polishBusy && !polishPending &&
+    sessionCreating !== true;
+  const sendQuickPhrase = async (phrase: string) => {
+    const text = phrase.trim();
+    if (!text) return;
+    if (quickSendBlockedByControl) {
+      showComposerNotice(t("composer.controlRequired"));
+      return;
+    }
+    if (!quickSendReady) return;
+    setComposerError(undefined);
+    await sessionWait(() => dispatchPrompt(snapshotFromText(text), { clearComposer: false }));
   };
   const runPolish = async () => {
     if (polishBusy || polishPending) return;
@@ -2362,6 +2417,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       if (outbox.canReconcile && composerOwner && welcomeWorkspaceId) {
         queueSubmission({ id: "steer-" + createDraftId(), steer: true, prompt, preferences: {},
           workspaceId: welcomeWorkspaceId as WorkspaceId, sessionId: composerOwner as SessionId }, payload, payload, clear);
+        collapseMobileComposerAfterSend();
         return;
       }
       // Old Hosts have only a direct command receipt. Keep the draft in
@@ -2371,6 +2427,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         input => client.command("core.steer", { ...input, ...(clientSubmissionId && { clientSubmissionId }) })));
       await sessionWait(() => waitReceipt(client, handle.requestId));
       clear();
+      collapseMobileComposerAfterSend();
     } catch (error) {
       setComposerError(hostErrorMessage(error, zhRef.current ? "纠偏失败" : "Steer failed"));
     } finally {
@@ -2440,6 +2497,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
       setPreviewQueue((queue) => [...queue, queueEntryOf(payload, previewQueueSeqRef.current)]);
       replaceDraft(emptySnapshot());
       setComposerError(undefined);
+      collapseMobileComposerAfterSend();
       return;
     }
     void sessionAction(() => sendPrompt());
@@ -2846,8 +2904,17 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
     }
   };
   const controlDelivery = async (id: string, action: Parameters<typeof outbox.control>[1] | "stop") => {
+    const currentItem = deliveries.find(item => item.entry.id === id);
+    const current = currentItem?.entry;
+    const localRemoval = action === "remove" && currentItem !== undefined &&
+      (currentItem.transfer === "local" || ["cancelled"].includes(currentItem.entry.phase) ||
+        currentItem.problem === "missing" || currentItem.problem === "legacy");
+    const localCancel = action === "cancel" && currentItem?.transfer === "local" && !currentItem.input?.retry;
+    if (action !== "stop" && !localRemoval && !localCancel && !hostWritable) {
+      showComposerNotice(t("composer.takeoverRequired"));
+      return false;
+    }
     try {
-      const current = deliveries.find(item => item.entry.id === id)?.entry;
       const result = action === "stop" ? current : await outbox.control(id, action);
       if (result?.phase === "removed") {
         convo.dropPending(id);
@@ -2865,7 +2932,9 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
         setStatusToast(zh ? "仍无法确认送达，请核对会话记录。" : "Delivery is still uncertain. Check the conversation.");
       return result?.phase === "removed";
     } catch (cause) {
-      setComposerError(hostErrorMessage(cause, zh ? "队列操作失败" : "Outbox action failed"));
+      const message = hostErrorMessage(cause, zh ? "队列操作失败" : "Outbox action failed");
+      setComposerError(message);
+      if (mobileComposerCollapsed) setStatusToast(message);
       return false;
     }
   };
@@ -3358,16 +3427,38 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
             </div> : null}</DraftModeRegion>
             <div ref={composerBoxRef} className={`composer${btwMode ? " btw-mode" : ""}${composerRunning ? ` running ${composerExpanded ? "expanded" : "compact"}` : ""}${mobileComposerCollapsed ? " mobile-reading-collapsed" : ""}`} id="composer"
               onPointerDownCapture={mobileComposerCollapsed ? (event) => {
+                if (event.target instanceof Element && event.target.closest(".composer-quick-sends")) return;
                 event.stopPropagation();
               } : undefined}
               onClickCapture={mobileComposerCollapsed ? (event) => {
+                if (event.target instanceof Element && event.target.closest(".composer-quick-sends")) return;
                 event.preventDefault();
                 event.stopPropagation();
+                mobileCollapseAt.current = null;
                 setMobileReadingCollapsed(false);
                 setComposerExpanded(true);
                 window.requestAnimationFrame(() => composerInputRef.current?.focus());
               } : undefined}
             >
+              {composerNotice ? (
+                <div key={composerNotice.id} className="composer-notice" role="status" aria-live="polite">
+                  <Icon name="info" extra="sm" />
+                  <span>{composerNotice.text}</span>
+                </div>
+              ) : null}
+              {quickSendPhrases.length > 0 && queueEdit === undefined && !execution && !btwMode ? (
+                <QuickSendButtons
+                  phrases={quickSendPhrases}
+                  ready={quickSendReady}
+                  label={t("composer.quickSend")}
+                  unavailableLabel={t(quickSendBlockedByControl ? "composer.controlRequired" : "composer.quickSendUnavailable")}
+                  expandLabel={t("composer.quickSendExpand")}
+                  collapseLabel={t("composer.quickSendCollapse")}
+                  collapsed={mobileComposerCollapsed}
+                  controlBlocked={quickSendBlockedByControl}
+                  onSend={phrase => void sendQuickPhrase(phrase)}
+                />
+              ) : null}
               {addressee ? <ComposerRecipient label={addressee.label} agent={addressee.agent} onRemove={() => replaceDraft(addressee.body)} /> : null}
               {execution ? <div className="composer-mode-hint" data-mode={execution.kind} role="status">
                 <span className="composer-mode-badge"><Icon name="terminal" extra="sm" />{execution.kind === "bash" ? "Bash" : "Python"}</span>
@@ -3475,6 +3566,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                 running={composerRunning}
                 onFocus={() => {
                   setComposerExpanded(true);
+                  if (mobileCollapseAt.current !== null && performance.now() - mobileCollapseAt.current < 600) return;
                   setMobileReadingCollapsed(false);
                 }}
                 onPointerDown={(event) => {
@@ -3662,6 +3754,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                       </button>;
                     })()
                     : null}
+                  <div className="cb-send">
                   {/* 运行中且没有草稿时，发送位变停止；上一轮停在没有最终汇报的尾巴上时
                       变播放键（空输入也能点，点了继续）；有草稿时保持"加入排队栏"，
                       否则会吃掉流式期间唯一的点击排队入口。编辑排队时始终是写回。 */}
@@ -3711,6 +3804,7 @@ export function WorkbenchCanvas({ sessionKind = "agent", chatSystemPrompt, onCha
                       <Icon name="arrow-u" extra="sm" />
                     </button>
                   )}
+                  </div>
                 </div>
               </div>
             </div>

@@ -57,12 +57,56 @@ describe("conversation scroll primitives", () => {
     Object.defineProperty(el, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(el, "clientHeight", { configurable: true, value: 200 });
     const unpin = vi.fn();
-    const dispose = bindTailGestures(el, () => true, unpin);
+    const onUpGesture = vi.fn();
+    const dispose = bindTailGestures(el, () => true, unpin, onUpGesture);
     el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
     expect(unpin).toHaveBeenCalledOnce();
+    expect(onUpGesture).toHaveBeenCalledOnce();
     dispose();
     el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
     expect(unpin).toHaveBeenCalledOnce();
+    expect(onUpGesture).toHaveBeenCalledOnce();
+  });
+
+  it("fires the upward gesture callback once per mobile touch swipe", () => {
+    const el = document.createElement("div");
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 200 });
+    const onUpGesture = vi.fn();
+    const dispose = bindTailGestures(el, () => true, vi.fn(), onUpGesture);
+    const touch = (type: string, clientY: number) => {
+      const event = new Event(type);
+      Object.defineProperty(event, "touches", { value: [{ clientY }] });
+      el.dispatchEvent(event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 120);
+    touch("touchmove", 140);
+    expect(onUpGesture).toHaveBeenCalledOnce();
+    touch("touchstart", 200);
+    touch("touchmove", 150);
+    expect(onUpGesture).toHaveBeenCalledOnce();
+    dispose();
+  });
+
+  it("reports an upward scroll to the mobile collapse callback before the follow threshold", () => {
+    const scroller = document.createElement("div");
+    const metrics = { scrollHeight: 1000, clientHeight: 200 };
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => metrics.scrollHeight });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => metrics.clientHeight });
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const onScrollUp = vi.fn();
+    const hook = renderHook(() => useConversationScroll({
+      scrollerRef: { current: scroller }, identityKey: "mobile", itemCount: 12, loadingOlder: false, onScrollUp,
+    }));
+    scroller.scrollTop = 795;
+    act(() => hook.result.current.onScroll({ currentTarget: scroller } as unknown as UIEvent<HTMLElement>));
+    // Within the 72px follow threshold — still counts as reading away from the tail.
+    expect(onScrollUp).toHaveBeenCalledOnce();
+    scroller.scrollTop = 790;
+    act(() => hook.result.current.onScroll({ currentTarget: scroller } as unknown as UIEvent<HTMLElement>));
+    expect(onScrollUp).toHaveBeenCalledTimes(2);
+    hook.unmount();
   });
 
   it("does not detach on upward wheel gesture when content does not overflow (not scrollable)", () => {

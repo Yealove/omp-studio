@@ -83,8 +83,15 @@ export function quotaRowsFor(
   const scoped = provider ? rows.filter(row => row.provider.toLowerCase() === provider) : rows;
   const active = scoped.filter(row => row.active);
   const chosen = options.showAll ? scoped : active.length ? active : scoped;
-  const ordered = options.showAll
-    ? [...chosen.filter(row => row.active), ...chosen.filter(row => !row.active)]
-    : chosen;
+  const groups = new Map<string, QuotaAccountRow[]>();
+  for (const row of chosen) {
+    const key = row.provider.toLowerCase();
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  const ordered = [...groups.values()].flatMap(group => options.showAll
+    ? [...group.filter(row => row.active), ...group.filter(row => !row.active)]
+    : group);
   return ordered.filter(row => row.limits.length > 0);
 }

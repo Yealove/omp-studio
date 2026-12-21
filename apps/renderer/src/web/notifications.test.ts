@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { activityHub } from "../notifications/activityStore";
-import { requestWebNotificationPermission, showBrowserNotification, webNotificationPermission } from "./notifications";
+import { __resetWebNotificationForTests, requestWebNotificationPermission, showBrowserNotification, webNotificationPermission } from "./notifications";
 
 class FakeNotification {
   static permission: NotificationPermission = "granted";
@@ -21,6 +21,7 @@ function stubNotification(permission: NotificationPermission): void {
 }
 
 afterEach(() => {
+  __resetWebNotificationForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -47,6 +48,35 @@ it("waits for an explicit trigger before asking permission", async () => {
   expect(FakeNotification.instances).toHaveLength(1);
   expect(FakeNotification.instances[0]?.title).toBe("Test");
   expect(FakeNotification.instances[0]?.options).toMatchObject({ body: "OK", silent: true, tag: "test:1" });
+});
+
+it("uses a service worker where the Notification constructor is unavailable", async () => {
+  stubNotification("granted");
+  vi.stubGlobal("OMP_STUDIO_WEB_ENTRY", true);
+  const listeners: Array<(event: MessageEvent) => void> = [];
+  const showNotification = vi.fn(async () => {});
+  const registration = { showNotification } as unknown as ServiceWorkerRegistration;
+  const serviceWorker = {
+    addEventListener: vi.fn((type: string, listener: (event: MessageEvent) => void) => {
+      if (type === "message") listeners.push(listener);
+    }),
+    register: vi.fn(async () => registration),
+    ready: Promise.resolve(registration),
+  };
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: serviceWorker });
+  try {
+    const navigate = vi.spyOn(activityHub, "navigate").mockImplementation(() => {});
+    const target = { route: "workbench", sessionId: "session" };
+    expect(await showBrowserNotification({ title: "Done", body: "Task", target })).toBe(true);
+    expect(serviceWorker.register).toHaveBeenCalledWith("/web-notify-sw.js", { scope: "/" });
+    expect(showNotification).toHaveBeenCalledWith("Done", expect.objectContaining({ body: "Task", data: { target } }));
+    expect(FakeNotification.instances).toHaveLength(0);
+    for (const listener of listeners) listener({ data: { type: "omp-notification-click", target } } as MessageEvent);
+    expect(navigate).toHaveBeenCalledWith(target);
+  } finally {
+    Reflect.deleteProperty(navigator, "serviceWorker");
+    __resetWebNotificationForTests();
+  }
 });
 
 it("does not notify when permission is denied and navigates on click", async () => {

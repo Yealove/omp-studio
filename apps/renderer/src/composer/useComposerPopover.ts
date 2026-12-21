@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { surfaceWindow } from "../dock/SurfaceContext";
 
 type PopoverOptions = {
-  align: "left" | "right";
+  align: "left" | "right" | "center";
   placement?: "up" | "down";
   /** Portals have no positioned parent next to the trigger. */
   anchor?: RefObject<HTMLElement | null>;
@@ -25,7 +25,7 @@ export function useComposerPopover(open: boolean, { align, placement = "up", anc
     const place = () => {
       const rect = trigger.getBoundingClientRect();
       const w = width ? Math.min(width, win.innerWidth - 2 * EDGE) : element.offsetWidth;
-      const ideal = align === "left" ? rect.left : rect.right - w;
+      const ideal = align === "center" ? (win.innerWidth - w) / 2 : align === "left" ? rect.left : rect.right - w;
       const left = Math.max(EDGE, Math.min(ideal, win.innerWidth - w - EDGE));
       const above = rect.top - GAP - TITLE_BAR;
       const below = win.innerHeight - rect.bottom - GAP - EDGE;

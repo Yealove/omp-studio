@@ -15,6 +15,8 @@ import {
 import { Icon } from "../icons";
 import { useI18n, isZh } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
+import { useMobileWeb } from "../mobileWeb/MobileWeb";
+import { MobileConversationMinimap } from "./MobileConversationMinimap";
 import { compactMinimapPreview } from "./compactSummary";
 import { MOTION_MS } from "../motion";
 import { batchSummary } from "./tools/batchMeta";
@@ -493,6 +495,7 @@ export function ConversationMinimap({
 
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
+  const mobileWeb = useMobileWeb();
   const { marks: previewMarks } = usePreviewMode();
   const [fractions, setFractions] = useState<MarkFractions>({});
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
@@ -1064,7 +1067,7 @@ export function ConversationMinimap({
     };
     root.addEventListener("wheel", onWheel, { passive: false });
     return () => root.removeEventListener("wheel", onWheel);
-  }, [scrollerRef]);
+  }, [scrollerRef, mobileWeb]);
 
   useLayoutEffect(() => {
     if (hoveredItemId === null) return;
@@ -1233,6 +1236,25 @@ export function ConversationMinimap({
 
   const hasError = derived.hasError;
   const hasUser = derived.hasUser;
+  const mobileTicks = mobileWeb ? spaceMinimapMarks(marks, fractions) : [];
+
+  if (mobileWeb) {
+    return (
+      <MobileConversationMinimap
+        marks={marks}
+        ticks={mobileTicks}
+        fractions={fractions}
+        scrollerRef={scrollerRef}
+        demo={Boolean(preview && previewMarks)}
+        hasError={hasError}
+        hasUser={hasUser}
+        nextMark={(activeItemId, types) => pickNextMark(marks, activeItemId, types)}
+        onNavigateStart={onNavigateStart}
+        onJumpToLatest={onJumpToLatest}
+        jumpTo={jumpTo}
+      />
+    );
+  }
 
   return (
     <div className="minimap" id="minimap" ref={rootRef}>

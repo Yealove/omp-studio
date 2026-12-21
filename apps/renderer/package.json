@@ -1,6 +1,6 @@
 {
   "name": "@omp-studio/renderer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "Shared OMP Studio renderer: pure-browser React surface over the semantic StudioClient contract",
@@ -23,11 +23,11 @@
     "@codemirror/state": "^6.7.1",
     "@codemirror/view": "^6.43.8",
     "@lezer/highlight": "^1.2.3",
-    "@omp-studio/client": "0.4.0",
-    "@omp-studio/client-contract": "0.4.0",
-    "@omp-studio/studio-protocol": "0.4.0",
-    "@omp-studio/transport-desktop": "0.4.0",
-    "@omp-studio/transport-web": "0.4.0",
+    "@omp-studio/client": "0.5.0",
+    "@omp-studio/client-contract": "0.5.0",
+    "@omp-studio/studio-protocol": "0.5.0",
+    "@omp-studio/transport-desktop": "0.5.0",
+    "@omp-studio/transport-web": "0.5.0",
     "@shikijs/engine-javascript": "^4.6.1",
     "@shikijs/langs": "^4.6.1",
     "@tanstack/react-virtual": "^3.14.10",
@@ -60,7 +60,7 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
-    "@omp-studio/testkit": "0.4.0",
+    "@omp-studio/testkit": "0.5.0",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.3.0",
     "@types/hast": "3.0.5",
