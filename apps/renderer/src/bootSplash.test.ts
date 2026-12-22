@@ -41,3 +41,22 @@ it("a document replaced before the next paint cannot dismiss the splash", () => 
   vi.runAllTimers();
   expect(document.getElementById("omp-boot-splash")).not.toBeNull();
 });
+it("dismisses the splash when rAF never fires in a hidden window", () => {
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const cancel = revealWorkbenchAfterPaint()!;
+  vi.advanceTimersByTime(2000 + MOTION_MS.hero);
+  expect(document.getElementById("root")!.inert).toBe(false);
+  expect(document.getElementById("omp-boot-splash")).toBeNull();
+  cancel();
+  raf.mockRestore();
+});
+
+it("dismisses the splash immediately when an occluded window becomes visible", () => {
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const cancel = revealWorkbenchAfterPaint()!;
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(document.getElementById("root")!.inert).toBe(false);
+  expect(document.getElementById("omp-boot-splash")!.classList.contains("is-leaving")).toBe(true);
+  cancel();
+  raf.mockRestore();
+});

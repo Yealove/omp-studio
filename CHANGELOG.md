@@ -5,6 +5,13 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-22
+
+### Fixed
+
+- 修复窗口被遮挡或最小化时启动画面可能一直盖住已加载工作台的问题：首屏提交后即使 Chromium 暂停 `requestAnimationFrame`，也会通过可见性 / 焦点事件与兜底计时撤下启动画面。
+- Fixed a stalled boot splash covering an already loaded workbench when the window is occluded or minimized: after the first workbench commit, visibility/focus events and a fallback timer dismiss the splash even if Chromium pauses `requestAnimationFrame`.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

@@ -24,5 +24,16 @@ export function dismissBootSplash(): void {
 export function revealWorkbenchAfterPaint(): (() => void) | undefined {
   if (!document.documentElement.dataset.bootSplash) return;
   let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(dismissBootSplash); });
-  return () => cancelAnimationFrame(frame);
+  // Chromium pauses rAF in hidden/occluded windows. Once the workbench has
+  // committed, a stalled frame callback must never leave the splash covering it.
+  const fallback = window.setTimeout(dismissBootSplash, 2000);
+  const reveal = () => { if (!document.hidden) dismissBootSplash(); };
+  document.addEventListener("visibilitychange", reveal);
+  window.addEventListener("focus", reveal);
+  return () => {
+    cancelAnimationFrame(frame);
+    window.clearTimeout(fallback);
+    document.removeEventListener("visibilitychange", reveal);
+    window.removeEventListener("focus", reveal);
+  };
 }

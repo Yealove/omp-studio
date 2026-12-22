@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.0** adds background process management: inspect local resident conversations with status, memory and idle time, select by threshold and stop in batches while active or viewed conversations stay protected; the mobile Web More menu can also manage them (read-only without control), and Settings gains a Host-owned automatic cleanup policy that is off by default. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.0)
+> **0.6.1** fixes a boot splash that could keep covering an already loaded workbench when the window is occluded or minimized; 0.6.0 added background process management, an off-by-default Host-owned automatic cleanup policy, and a mobile Web More entry. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.1)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 

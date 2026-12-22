@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.0** 新增后台进程管理：可查看本机常驻对话的状态、内存与空闲时长，按阈值选择并批量停止，运行或当前查看的对话受保护；移动端 Web「更多」也可管理（未接管只读）；设置中新增默认关闭的 Host 侧自动资源清理策略。内置 Runtime 保持 `19.5.0-studio.40`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.0)
+> **0.6.1** 修复窗口被遮挡或最小化时启动画面可能一直盖住已加载工作台的问题；0.6.0 新增后台进程管理、默认关闭的 Host 侧自动资源清理策略与移动端 Web「更多」入口。内置 Runtime 保持 `19.5.0-studio.40`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.1)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 
