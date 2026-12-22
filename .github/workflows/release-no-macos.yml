@@ -1,0 +1,92 @@
+name: Release (without macOS desktop)
+
+# Independent fallback for desktop releases when GitHub-hosted macOS arm64
+# runners are unavailable. Publishes Windows x64/ARM64 and Linux x64 desktop
+# installers plus all six SSH remote environments under the same desktop tag.
+# The standard release.yml still includes macOS for every normal tag push.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_runtime:
+        type: boolean
+        description: Force a Runtime rebuild even when its sources are unchanged
+        default: false
+      runtime_min_app_version:
+        type: string
+        description: Tested minimum desktop version (blank uses workspace version)
+        default: ""
+
+permissions:
+  contents: read
+env:
+  BUN_VERSION: "1.4.4"
+concurrency:
+  group: omp-studio-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.config.outputs.release_matrix }}
+      kind: ${{ steps.config.outputs.kind }}
+      desktop_platforms: ${{ steps.config.outputs.desktop_platforms }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: config
+        env:
+          REQUEST_KIND: desktop
+          TARGET_ARCH: both
+          INCLUDE_MACOS: "false"
+          INCLUDE_LINUX: "true"
+          ALLOW_DESKTOP_WITHOUT_MACOS: "true"
+          RUNTIME_CHANNEL: stable
+          CHECK_RELEASE: "true"
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-plan.mjs
+
+  build:
+    needs: prepare
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/release-platform.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ matrix.os }}
+      desktop: ${{ matrix.desktop }}
+      kind: ${{ needs.prepare.outputs.kind }}
+      runtime_channel: stable
+      runtime_min_app_version: ${{ inputs.runtime_min_app_version || '' }}
+      rebuild_runtime: ${{ inputs.rebuild_runtime || false }}
+    secrets: inherit
+
+  publish:
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-candidate-*
+          path: outputs/publish
+      - name: Publish complete immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OMP_RELEASE_KIND: ${{ needs.prepare.outputs.kind }}
+          OMP_RELEASE_PLATFORMS: ${{ needs.prepare.outputs.desktop_platforms }}
+        run: node scripts/publish-update-release.mjs

@@ -13,11 +13,12 @@ const runners = [
   { target: "darwin-arm64", os: "macos-15" },
 ];
 
-export function releasePlan({ kind = "desktop", arch = "both", includeMacos = false, includeLinux = true, platforms } = {}) {
+export function releasePlan({ kind = "desktop", arch = "both", includeMacos = false, includeLinux = true, platforms, desktopWithoutMacos = false } = {}) {
   const desktop = kind === "desktop";
   const windows = runners.filter(row => row.target.startsWith("win32-") && (desktop || arch === "both" || row.target.endsWith(`-${arch}`)));
   const linux = desktop || includeLinux ? runners.filter(row => row.target === "linux-x64") : [];
-  const desktopPlatforms = [...windows.map(row => row.target), ...(desktop || includeMacos ? ["darwin-arm64"] : []), ...linux.map(row => row.target)];
+  const hasDesktopMacos = desktopWithoutMacos ? includeMacos : desktop || includeMacos;
+  const desktopPlatforms = [...windows.map(row => row.target), ...(hasDesktopMacos ? ["darwin-arm64"] : []), ...linux.map(row => row.target)];
   const targets = platforms && platforms !== "all" ? platforms.split(",")
     : kind === "desktop" ? runners.map(row => row.target)
     : desktopPlatforms;
@@ -46,7 +47,8 @@ export async function checkReleaseAvailable({ kind, version, channel = "stable",
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const includeMacos = process.env.INCLUDE_MACOS === "true";
   const includeLinux = process.env.INCLUDE_LINUX !== "false";
-  const plan = releasePlan({ kind: process.env.REQUEST_KIND || "desktop", arch: process.env.TARGET_ARCH || "both", includeMacos, includeLinux, platforms: process.env.RUNTIME_PLATFORMS });
+  const desktopWithoutMacos = process.env.ALLOW_DESKTOP_WITHOUT_MACOS === "true";
+  const plan = releasePlan({ kind: process.env.REQUEST_KIND || "desktop", arch: process.env.TARGET_ARCH || "both", includeMacos, includeLinux, platforms: process.env.RUNTIME_PLATFORMS, desktopWithoutMacos });
   // Runtime preparation/cache warming also uses this CLI, without desktop publication.
   if (process.env.CHECK_RELEASE === "true") {
     const root = join(import.meta.dirname, "..");
