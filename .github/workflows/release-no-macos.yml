@@ -1,9 +1,9 @@
 name: Release (without macOS desktop)
 
-# Independent fallback for desktop releases when GitHub-hosted macOS arm64
-# runners are unavailable. Publishes Windows x64/ARM64 and Linux x64 desktop
-# installers plus the five remaining SSH remote environments under the same
-# desktop tag. The standard release.yml still includes all platforms.
+# Independent fallback for desktop releases when GitHub-hosted macOS runners
+# are unavailable. Publishes Windows x64/ARM64 and Linux x64 desktop installers
+# plus the four Windows/Linux SSH remote environments under the same desktop
+# tag. The standard release.yml still includes all platforms.
 
 on:
   workflow_dispatch:
@@ -44,6 +44,7 @@ jobs:
           TARGET_ARCH: both
           INCLUDE_MACOS: "false"
           INCLUDE_LINUX: "true"
+          RUNTIME_PLATFORMS: "win32-x64,win32-arm64,linux-x64,linux-arm64"
           ALLOW_DESKTOP_WITHOUT_MACOS: "true"
           RUNTIME_CHANNEL: stable
           CHECK_RELEASE: "true"
