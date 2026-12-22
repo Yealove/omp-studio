@@ -2,8 +2,8 @@ name: Release (without macOS desktop)
 
 # Independent fallback for desktop releases when GitHub-hosted macOS arm64
 # runners are unavailable. Publishes Windows x64/ARM64 and Linux x64 desktop
-# installers plus all six SSH remote environments under the same desktop tag.
-# The standard release.yml still includes macOS for every normal tag push.
+# installers plus the five remaining SSH remote environments under the same
+# desktop tag. The standard release.yml still includes all platforms.
 
 on:
   workflow_dispatch:
@@ -32,6 +32,7 @@ jobs:
       matrix: ${{ steps.config.outputs.release_matrix }}
       kind: ${{ steps.config.outputs.kind }}
       desktop_platforms: ${{ steps.config.outputs.desktop_platforms }}
+      runtime_platforms: ${{ steps.config.outputs.runtime_platforms }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -89,4 +90,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OMP_RELEASE_KIND: ${{ needs.prepare.outputs.kind }}
           OMP_RELEASE_PLATFORMS: ${{ needs.prepare.outputs.desktop_platforms }}
+          OMP_REMOTE_PLATFORMS: ${{ needs.prepare.outputs.runtime_platforms }}
         run: node scripts/publish-update-release.mjs

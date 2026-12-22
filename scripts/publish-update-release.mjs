@@ -7,6 +7,9 @@ import { assertReleaseNoteAssets, firstInstallAssetName, legacyIndexName, platfo
 import { RUNTIME_PLATFORMS } from "./target-platform.mjs";
 const repo = process.env.GITHUB_REPOSITORY;
 if (!repo) throw new Error("GITHUB_REPOSITORY is required");
+const remotePlatforms = process.env.OMP_REMOTE_PLATFORMS
+  ? process.env.OMP_REMOTE_PLATFORMS.split(",").filter(Boolean)
+  : RUNTIME_PLATFORMS;
 const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 const canonical = v => Array.isArray(v) ? `[${v.map(canonical).join(",")}]` : v !== null && typeof v === "object" ? `{${Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}` : JSON.stringify(v);
 const table = JSON.parse(await readFile("packaging/keys/trusted-keys.json", "utf8"));
@@ -15,7 +18,7 @@ const publishedPlatforms = new Set();
 for (const dir of await readdir("outputs/publish")) {
   if (dir.startsWith("release-candidate-remote-")) {
     const platform = dir.slice("release-candidate-remote-".length);
-    if (!RUNTIME_PLATFORMS.includes(platform)) throw new Error("Unexpected remote environment platform");
+    if (!remotePlatforms.includes(platform)) throw new Error("Unexpected remote environment platform");
     const root = join("outputs/publish", dir), name = `remote-environment-${platform}.json`;
     const { manifest: m, signature: s } = JSON.parse(await readFile(join(root, name), "utf8"));
     const keyName = table.keys[s.keyId];
@@ -87,7 +90,7 @@ for (const platform of (process.env.OMP_RELEASE_PLATFORMS ?? "").split(",").filt
   if (!publishedPlatforms.has(platform)) throw new Error(`Missing release candidate for ${platform}`);
 }
 if (!identity || identities.some(i => JSON.stringify(i) !== JSON.stringify(identity))) throw new Error("Architecture releases disagree");
-if (identity.latest) for (const platform of RUNTIME_PLATFORMS) {
+if (identity.latest) for (const platform of remotePlatforms) {
   if (!publishedPlatforms.has(`remote-${platform}`)) throw new Error(`Missing remote environment for ${platform}`);
 }
 const releases = JSON.parse(gh("api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`)).flat();

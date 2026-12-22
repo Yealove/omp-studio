@@ -20,7 +20,7 @@ export function releasePlan({ kind = "desktop", arch = "both", includeMacos = fa
   const hasDesktopMacos = desktopWithoutMacos ? includeMacos : desktop || includeMacos;
   const desktopPlatforms = [...windows.map(row => row.target), ...(hasDesktopMacos ? ["darwin-arm64"] : []), ...linux.map(row => row.target)];
   const targets = platforms && platforms !== "all" ? platforms.split(",")
-    : kind === "desktop" ? runners.map(row => row.target)
+    : kind === "desktop" ? runners.filter(row => !desktopWithoutMacos || row.target !== "darwin-arm64").map(row => row.target)
     : desktopPlatforms;
   return {
     kind,
