@@ -6,6 +6,7 @@ export const REMOTE_CHANNELS = {
   openContext: "omp-studio:remote:open-context", closeContext: "omp-studio:remote:close-context",
   installRuntime: "omp-studio:remote:install-runtime",
   approve: "omp-studio:remote:approve", retryNetwork: "omp-studio:remote:retry-network",
+  hostKeyRequest: "omp-studio:remote:host-key.request", hostKeyDecision: "omp-studio:remote:host-key.decision",
   wslDistributions: "omp-studio:remote:wsl-distributions", ensureWsl: "omp-studio:remote:ensure-wsl",
   containers: "omp-studio:remote:containers", ensureContainer: "omp-studio:remote:ensure-container",
   list: "omp-studio:remote:list", save: "omp-studio:remote:save", remove: "omp-studio:remote:remove", connect: "omp-studio:remote:connect", disconnect: "omp-studio:remote:disconnect", select: "omp-studio:remote:select",
@@ -70,6 +71,18 @@ export interface RemoteConnectionProfile {
   workspaces?: RemoteWorkspaceBookmark[];
 }
 export interface RemoteCredentials { password: string; }
+export interface SshHostKeyEntry {
+  readonly host: string;
+  readonly type: string;
+  readonly fingerprint: string;
+}
+export interface SshHostKeyRequest {
+  readonly token: string;
+  readonly id: string;
+  readonly name: string;
+  readonly account?: string;
+  readonly keys: readonly SshHostKeyEntry[];
+}
 export interface RemoteConnectionStatus {
   id: string;
   state: "disconnected" | "connecting" | "awaiting-approval" | "recovering" | "degraded" | "synchronizing" | "connected" | "failed";
@@ -120,6 +133,8 @@ export interface RemoteApi {
   directories(id: string, path?: string): Promise<RemoteDirectoryList>;
   register(id: string, path: string, name?: string): Promise<WorkspaceListReadModel>;
   forgetWorkspace?(id: string, workspaceId: string): Promise<void>;
+  onHostKeyRequest?(listener: (request: SshHostKeyRequest) => void): () => void;
+  decideHostKey?(token: string, approved: boolean): Promise<void>;
   onEvent(listener: (event: { id: string; generation: number; contextId?: string; event: ClientEvent }) => void): () => void;
   onChanged(listener: () => void): () => void;
 }

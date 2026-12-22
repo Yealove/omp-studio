@@ -8,6 +8,7 @@ import { startRemotePty } from "./remote/pty-launch.js";
 import { RemoteTerminalManager } from "./remote/terminal.js";
 import { RemoteConnectionManager } from "./remote/manager.js";
 import { registerRemoteIpc } from "./remote/ipc.js";
+import { REMOTE_CHANNELS, type SshHostKeyEntry } from "./remote/shared.js";
 import { createRemoteService, type RemoteService } from "./remote/service.js";
 import { RemoteEnvironmentInstaller } from "./remote/environment-installer.js";
 import { LocalCredentialVault } from "./remote/local-vault.js";
@@ -121,6 +122,7 @@ import {
 } from "./runtime-install.js";
 import { createAppTray, quitBusyDialogStrings, quitBusyMessageBoxOptions } from "./tray.js";
 import { spawn } from "./platform/shell-process.js";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { cpus, homedir, totalmem } from "node:os";
@@ -965,7 +967,27 @@ export async function main(): Promise<void> {
       installRuntime: installRuntimeFromZip,
     });
     hostFactory.attachRemote();
-    const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, installRuntime: installRuntimeFromZip });
+    const hostKeyDecisions = new Map<string, (approved: boolean) => void>();
+    const cancelHostKeyRequests = (): void => {
+      for (const resolve of hostKeyDecisions.values()) resolve(false);
+      hostKeyDecisions.clear();
+    };
+    ipcMain.handle(REMOTE_CHANNELS.hostKeyDecision, (event, token: unknown, approved: unknown) => {
+      if (!isTrustedSender(event.sender)) return;
+      const resolve = hostKeyDecisions.get(String(token));
+      if (!resolve) return;
+      hostKeyDecisions.delete(String(token));
+      resolve(approved === true);
+    });
+    const confirmHostKey = (request: { id: string; name: string; account?: string; keys: readonly SshHostKeyEntry[] }): Promise<boolean> => {
+      if (window.isDestroyed()) return Promise.resolve(false);
+      return new Promise<boolean>(resolve => {
+        const token = randomUUID();
+        hostKeyDecisions.set(token, resolve);
+        window.webContents.send(REMOTE_CHANNELS.hostKeyRequest, { ...request, token });
+      });
+    };
+    const remoteIpc = registerRemoteIpc({ ipc: ipcMain, manager: remoteConnections, isTrusted: isTrustedSender, confirmHostKey, installRuntime: installRuntimeFromZip });
     const disposeChrome = registerTitleBarOverlayIpc({
       isTrustedSender,
       hasTitleBarOverlay: sender => (sender === window.webContents && canRecolorTitleBarOverlay(process.platform)) || floatingWindows.hasTitleBarOverlay(sender),
@@ -1099,7 +1121,7 @@ export async function main(): Promise<void> {
       if (!visible) { liveAudio.disposeWindow(id); browserObservation.disposeWindow(id); prediction.disposeWindow(id); }
     };
     const retainDictation = () => dictationAudio.retainWindow(window.webContents.id);
-    const cancelRemotePreparation = () => { void remoteIpc.cancelPending().catch(() => {}); };
+    const cancelRemotePreparation = () => { cancelHostKeyRequests(); void remoteIpc.cancelPending().catch(() => {}); };
     const cancelRemoteNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => { if (isMainFrame && !isInPlace) cancelRemotePreparation(); };
     const releaseBrowserObservation = () => browserObservation.disposeWindow(window.webContents.id);
     window.on("show", refreshWindowVisibility);

@@ -5,8 +5,9 @@ import { useI18n } from "../i18n";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { StudioClientImpl } from "@omp-studio/client";
 import type { StudioClient, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
-import type { ContainerInventory, RemoteApi, RemoteTargetKind, WslInventory, RemoteInventory, RemoteConnectionProfile, RemoteCredentials } from "../../../desktop/src/remote/shared";
+import type { ContainerInventory, RemoteApi, RemoteTargetKind, WslInventory, RemoteInventory, RemoteConnectionProfile, RemoteCredentials, SshHostKeyRequest } from "../../../desktop/src/remote/shared";
 import { ModelGatewayProvider } from "./ModelGateway";
+import { SshHostKeyDialog } from "./SshHostKeyDialog";
 import { SshPasswordDialog } from "./SshPasswordDialog";
 import { SshPreparationDialog } from "./SshPreparationDialog";
 import { createRemoteTransport, type RemoteTransportState } from "./remoteTransport";
@@ -153,6 +154,16 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   const [directoryRequest, setDirectoryRequest] = useState(0);
   const [targetCatalogs, setTargetCatalogs] = useState<ReadonlyMap<string | null, WorkspaceListReadModel>>(() => new Map());
   const [passwordProfile, setPasswordProfile] = useState<RemoteConnectionProfile>();
+  const [hostKeyRequest, setHostKeyRequest] = useState<SshHostKeyRequest>();
+  useEffect(() => {
+    if (!api?.onHostKeyRequest) return;
+    return api.onHostKeyRequest(request => setHostKeyRequest(request));
+  }, [api]);
+  const decideHostKey = useCallback((approved: boolean) => {
+    const pending = hostKeyRequest;
+    setHostKeyRequest(undefined);
+    if (pending) void api?.decideHostKey?.(pending.token, approved).catch(() => {});
+  }, [api, hostKeyRequest]);
   const passwordRequest = useRef<{ id: string; resolve(password: string | null): void } | undefined>(undefined);
   const connectionLock = useRef<{ id: string; token: symbol } | undefined>(undefined);
   const clients = useRef(new Map<string, StudioClientImpl>());
@@ -356,6 +367,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
   }, [api, rawInventory, refresh, finishPassword, synchronize]);
   const cancelConnection = useCallback(async (targetId: string) => {
     if (connectionLock.current?.id === targetId) connectionLock.current = undefined;
+    setHostKeyRequest(undefined);
     if (passwordRequest.current?.id === targetId) { finishPassword(null); return; }
     const state = stateFor(targetId);
     state.available = false; state.synchronized = false; state.revision++;
@@ -443,6 +455,7 @@ export function ExecutionTargets({ client, children }: { client: StudioClient; c
       prompt={preparing?.gatewayPrompt && !passwordProfile ? preparingProfile : undefined}>
     {ready ? children(activeClient, `${id ?? "local"}:${generation}`) : <div className="empty" role="status"><p>{inventoryError || (zh ? "正在恢复工作位置…" : "Restoring workspace location…")}</p>{inventoryError ? <button className="btn outline" onClick={() => globalThis.location.reload()}>{zh ? "重新加载" : "Reload"}</button> : null}</div>}
     {passwordProfile ? <SshPasswordDialog profile={passwordProfile} onSubmit={finishPassword} onCancel={() => finishPassword(null)} /> : null}
+    {hostKeyRequest ? <SshHostKeyDialog request={hostKeyRequest} onConfirm={() => decideHostKey(true)} onCancel={() => decideHostKey(false)} /> : null}
     {preparing && !preparing.gatewayPrompt && preparingProfile && !passwordProfile ? <SshPreparationDialog profile={preparingProfile} status={preparing} onApprove={() => { void api?.approveDeployment(preparing.id).catch(() => {}); }} onCancel={() => { void cancelConnection(preparing.id).catch(() => {}); }} /> : null}
     </ModelGatewayProvider>
   </Context.Provider></Registry.Provider>;

@@ -167,6 +167,11 @@
 .ssh-alert .icon { flex: none; margin-top: 1px; }
 .ssh-note { display: flex; align-items: center; gap: var(--sp-6); margin: 0; color: var(--text-3); font-size: var(--fs-11); line-height: 1.55; }
 .ssh-note .icon { flex: none; }
+.ssh-host-key-list { display: grid; gap: var(--sp-8); margin: 0; padding: 0; list-style: none; }
+.ssh-host-key-list li { display: grid; gap: var(--sp-4); padding: var(--sp-10) var(--sp-12); border: 1px solid var(--border); border-radius: var(--r-8); background: var(--surface-2); }
+.ssh-host-key-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); }
+.ssh-host-key-meta code, .ssh-host-key-fp { font-family: var(--font-mono); font-size: var(--fs-11); overflow-wrap: anywhere; }
+.ssh-host-key-fp { color: var(--text); }
 
 /* ---------- Preparation ---------- */
 .ssh-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: var(--sp-20) var(--sp-20) 0; list-style: none; counter-reset: ssh-step; }

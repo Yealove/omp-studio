@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { ClientContextScope, ClientEvent, ClientQueryRequest, ClientTransport, CommandName } from "@omp-studio/client-contract";
 import { parseClientCommandRequest, parseClientQueryRequest } from "@omp-studio/transport-desktop";
 import { listWslDistributions } from "./wsl.js";
-import { REMOTE_CHANNELS, remoteWorkspaceName, type RemoteConnectionProfile, type RemoteCredentials, type GatewaySelection } from "./shared.js";
+import { connectionCancelled, connectionFailure } from "./errors.js";
+import { inspectSshHostKeys, trustSshHostKeys } from "./host-key.js";
+import { REMOTE_CHANNELS, remoteWorkspaceName, type RemoteConnectionProfile, type RemoteCredentials, type GatewaySelection, type SshHostKeyEntry } from "./shared.js";
 import type { LiveRemote, RemoteConnectionManager } from "./manager.js";
 import { RemoteOperationError } from "./wire.js";
 import { desktopText, onDesktopLanguageChange } from "../desktop-language-shared.js";
@@ -14,7 +16,7 @@ const WORKSPACE_CATALOG_COMMANDS = new Set<CommandName>([
   "workspace.open", "workspace.openPath", "workspace.remove", "workspace.move", "workspace.forgetUnavailable",
 ]);
 
-export function registerRemoteIpc(options: { ipc: Ipc; manager: RemoteConnectionManager; isTrusted(sender: Sender): boolean; confirmDeployment?(profile: RemoteConnectionProfile): Promise<boolean>; installRuntime(id: string): Promise<{ installed: boolean }> }): { cancelPending(): Promise<void>; dispose(): void } {
+export function registerRemoteIpc(options: { ipc: Ipc; manager: RemoteConnectionManager; isTrusted(sender: Sender): boolean; confirmDeployment?(profile: RemoteConnectionProfile): Promise<boolean>; confirmHostKey?(request: { id: string; name: string; account?: string; keys: readonly SshHostKeyEntry[] }): Promise<boolean>; inspectHostKeys?: typeof inspectSshHostKeys; trustHostKeys?: typeof trustSshHostKeys; installRuntime(id: string): Promise<{ installed: boolean }> }): { cancelPending(): Promise<void>; dispose(): void } {
   const { ipc, manager } = options;
   let disposed = false;
   const senders = new Set<Sender>();
@@ -113,9 +115,10 @@ export function registerRemoteIpc(options: { ipc: Ipc; manager: RemoteConnection
   });
   handle(REMOTE_CHANNELS.connect, async (id, input) => {
     const credentials = input as RemoteCredentials | undefined;
+    let password = credentials?.password ?? "";
     const target = idOf(id);
-    if (connecting.has(target)) { if (credentials) credentials.password = ""; throw new Error(desktopText("此连接正在准备中", "This connection is still being prepared")); }
-    const attempt = { controller: new AbortController(), clearCredentials: () => { if (credentials) credentials.password = ""; } };
+    if (connecting.has(target)) { if (credentials) credentials.password = ""; password = ""; throw new Error(desktopText("此连接正在准备中", "This connection is still being prepared")); }
+    const attempt = { controller: new AbortController(), clearCredentials: () => { if (credentials) credentials.password = ""; password = ""; } };
     connecting.set(target, attempt);
     let stopWaiting: (() => void) | undefined;
     try {
@@ -128,11 +131,26 @@ export function registerRemoteIpc(options: { ipc: Ipc; manager: RemoteConnection
       });
       const confirmed = options.confirmDeployment ? await Promise.race([options.confirmDeployment(manager.profile(target)), cancelled]) : true;
       if (!confirmed || attempt.controller.signal.aborted || disposed) throw new Error(desktopText("连接已取消", "Connection cancelled"));
-      await manager.connect(target, credentials, attempt.controller.signal, true);
+      try { await manager.connect(target, password ? { password } : undefined, attempt.controller.signal, true); }
+      catch (error) {
+        const profile = manager.profile(target);
+        const failure = connectionFailure(error, profile.kind);
+        if (failure.connectionCode !== "host-key" || profile.kind === "wsl" || profile.kind === "container" || attempt.controller.signal.aborted || disposed || !options.confirmHostKey) throw error;
+        // A changed key must be handled out-of-band; never offer to replace it.
+        if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key/iu.test(failure.diagnostics ?? "")) throw error;
+        const keys = await (options.inspectHostKeys ?? inspectSshHostKeys)(profile, attempt.controller.signal);
+        if (keys.length === 0) throw error;
+        const account = profile.user ? `${profile.user}@${profile.host}` : profile.host;
+        const approved = await Promise.race([options.confirmHostKey({ id: target, name: profile.name, account, keys }), cancelled]);
+        if (!approved || attempt.controller.signal.aborted || disposed) throw connectionCancelled();
+        await (options.trustHostKeys ?? trustSshHostKeys)(profile, keys, attempt.controller.signal);
+        await manager.connect(target, password ? { password } : undefined, attempt.controller.signal, true);
+      }
     } finally {
       stopWaiting?.();
       if (connecting.get(target) === attempt) connecting.delete(target);
       if (credentials && typeof credentials === "object") credentials.password = "";
+      password = "";
     }
   });
   handle(REMOTE_CHANNELS.installRuntime, id => options.installRuntime(idOf(id)));

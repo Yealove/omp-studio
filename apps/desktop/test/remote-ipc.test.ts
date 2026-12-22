@@ -6,12 +6,21 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import type { ClientCommandRequest, WorkspaceId, WorkspaceListReadModel } from "@omp-studio/client-contract";
 import { registerRemoteIpc } from "../src/remote/ipc.js";
-import { REMOTE_CHANNELS } from "../src/remote/shared.js";
+import { REMOTE_CHANNELS, type SshHostKeyEntry } from "../src/remote/shared.js";
+import { RemoteConnectionError } from "../src/remote/errors.js";
+import type { SshHostKey } from "../src/remote/host-key.js";
 import { RemoteConnectionManager } from "../src/remote/manager.js";
 import { SshRemoteTransport } from "../src/remote/transport.js";
 import { RemotePeer } from "../src/remote/wire.js";
 
-function fixture(realManager?: RemoteConnectionManager) {
+const HOST_KEY: SshHostKey = { host: "example.invalid", type: "ssh-ed25519", fingerprint: "SHA256:test-fingerprint", line: "example.invalid ssh-ed25519 AAAA" };
+
+function fixture(realManager?: RemoteConnectionManager, hostKey: {
+  approve?: boolean;
+  inspected?: SshHostKey[];
+  requests?: { id: string; name: string; account?: string; keys: readonly SshHostKeyEntry[] }[];
+  trusted?: SshHostKey[][];
+} = {}) {
   type Handler = (event: { sender: typeof sender }, ...args: unknown[]) => unknown;
   const handlers = new Map<string, Handler>();
   const sender = { getURL: () => "file:///renderer/index.html", isDestroyed: () => false, send: () => {} };
@@ -25,7 +34,10 @@ function fixture(realManager?: RemoteConnectionManager) {
     onEvent: () => () => {}, onChanged: () => () => {},
   } as unknown as RemoteConnectionManager;
   const ipc = registerRemoteIpc({ ipc: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => { handlers.delete(name); } }, manager,
-    isTrusted: () => true, confirmDeployment: () => confirm(), installRuntime: async () => ({ installed: false }) });
+    isTrusted: () => true, confirmDeployment: () => confirm(), installRuntime: async () => ({ installed: false }),
+    confirmHostKey: async request => { hostKey.requests?.push(request); return hostKey.approve ?? false; },
+    inspectHostKeys: async () => hostKey.inspected ?? [HOST_KEY],
+    trustHostKeys: async (_profile, keys) => { hostKey.trusted?.push([...keys]); } });
   return { ipc, calls, handlers, invoke: (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender }, ...args)),
     setConfirm: (value: typeof confirm) => { confirm = value; }, setConnect: (value: typeof connect) => { connect = value; } };
 }
@@ -188,5 +200,45 @@ test("renderer navigation aborts a running connect and a later request is indepe
   f.setConnect(async () => {});
   await f.invoke(REMOTE_CHANNELS.connect, "target");
   assert.equal(f.calls.connect, 2);
+  f.ipc.dispose();
+});
+
+test("an unknown SSH host key asks for explicit fingerprint confirmation, trusts it and retries with the password", async () => {
+  const requests: { id: string; name: string; account?: string; keys: readonly SshHostKeyEntry[] }[] = [];
+  const trusted: SshHostKey[][] = [];
+  const credentialsSeen: (unknown | undefined)[] = [];
+  let attempts = 0;
+  const f = fixture(undefined, { approve: true, requests, trusted });
+  f.setConnect(async (_id, credentials) => {
+    credentialsSeen.push(credentials);
+    if (++attempts === 1) throw new RemoteConnectionError("host-key", "Host key verification failed.", "Host key verification failed.");
+  });
+  await f.invoke(REMOTE_CHANNELS.connect, "target", { password: "test-password" });
+  assert.equal(attempts, 2);
+  assert.deepEqual(requests.map(request => request.keys.map(key => key.fingerprint)), [["SHA256:test-fingerprint"]]);
+  assert.deepEqual(trusted, [[HOST_KEY]]);
+  assert.deepEqual(credentialsSeen, [{ password: "test-password" }, { password: "test-password" }]);
+  f.ipc.dispose();
+});
+
+test("declining host-key confirmation stops without writing known_hosts or retrying", async () => {
+  const trusted: SshHostKey[][] = [];
+  const f = fixture(undefined, { approve: false, trusted });
+  f.setConnect(async () => { throw new RemoteConnectionError("host-key", "Host key verification failed.", "Host key verification failed."); });
+  await assert.rejects(f.invoke(REMOTE_CHANNELS.connect, "target"), /连接已取消|connection cancelled/iu);
+  assert.equal(f.calls.connect, 1);
+  assert.deepEqual(trusted, []);
+  f.ipc.dispose();
+});
+
+test("a changed host key never offers confirmation or replaces the existing entry", async () => {
+  const requests: { id: string; name: string; account?: string; keys: readonly SshHostKeyEntry[] }[] = [];
+  const trusted: SshHostKey[][] = [];
+  const f = fixture(undefined, { approve: true, requests, trusted });
+  f.setConnect(async () => { throw new RemoteConnectionError("host-key", "host key changed", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"); });
+  await assert.rejects(f.invoke(REMOTE_CHANNELS.connect, "target"), /host key changed/iu);
+  assert.equal(f.calls.connect, 1);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(trusted, []);
   f.ipc.dispose();
 });
