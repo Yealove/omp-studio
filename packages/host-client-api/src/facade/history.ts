@@ -50,6 +50,7 @@ const DIRECTORY_MAX_DETAILS_SESSION_IDS = 16;
 
 const QUERY_NAMES: ReadonlySet<QueryName> = new Set([
   "history.locate", "history.list", "history.directoryIndex", "history.directoryDetails", "residents.list",
+  "residents.inspect", "residents.cleanup.get",
   "session.state", "home.get", "usage.get",
   "stats.dashboard", "session.transcript.read", "agent.transcript.read",
   "agent.conversation.read", "session.transcript.readPage", "session.transcript.readBlock", "session.transcript.prefetch",
@@ -58,7 +59,7 @@ const QUERY_NAMES: ReadonlySet<QueryName> = new Set([
 
 const COMMAND_NAMES: ReadonlySet<CommandName> = new Set([
   "session.archive", "session.unarchive", "session.delete",
-  "session.deleteArchived", "usage.openDashboard",
+  "session.deleteArchived", "residents.release", "residents.cleanup.set", "usage.openDashboard",
 ]);
 
 /** Session catalog, archives, lifecycle and telemetry reads. */
@@ -114,6 +115,22 @@ export class HistoryFacade {
         }
         const result = await service.list();
         this.#context.setLastResidents(result);
+        return { ok: true, queryName: request.queryName, result } as ClientQueryResponse;
+      }
+      case "residents.inspect": {
+        const service = this.#context.options.residents?.inspect;
+        if (service === undefined) {
+          throw clientError("CAPABILITY_UNAVAILABLE", "residents.inspect is not available on this Host");
+        }
+        const result = await service();
+        return { ok: true, queryName: request.queryName, result } as ClientQueryResponse;
+      }
+      case "residents.cleanup.get": {
+        const service = this.#context.options.residents?.cleanupSettings;
+        if (service === undefined) {
+          throw clientError("CAPABILITY_UNAVAILABLE", "residents.cleanup.get is not available on this Host");
+        }
+        const result = await service();
         return { ok: true, queryName: request.queryName, result } as ClientQueryResponse;
       }
       case "session.state": {
@@ -199,6 +216,16 @@ export class HistoryFacade {
         return this.#context.commandLocalTask(request, async () => run(input), {
           onCompleted: () => { this.#context.options.catalog.notifyMutated?.({ reason: "deleted" }); },
         });
+      }
+      case "residents.release": {
+        const service = this.#context.options.residents?.release;
+        if (service === undefined) throw clientError("CAPABILITY_UNAVAILABLE", "residents.release is not available on this Host");
+        return this.#context.commandLocalTask(request, async () => service((request as ClientCommandRequest<"residents.release">).input));
+      }
+      case "residents.cleanup.set": {
+        const service = this.#context.options.residents?.setCleanupSettings;
+        if (service === undefined) throw clientError("CAPABILITY_UNAVAILABLE", "residents.cleanup.set is not available on this Host");
+        return this.#context.commandLocalTask(request, async () => service((request as ClientCommandRequest<"residents.cleanup.set">).input));
       }
       case "usage.openDashboard": {
         return this.#commandUsage(request as ClientCommandRequest<"usage.openDashboard">);

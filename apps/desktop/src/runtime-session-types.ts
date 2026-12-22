@@ -27,6 +27,8 @@ export type SingleRuntimeWorkerPort = Pick<
   "attachSessionSink" | "stop" | "confirmClose" | "lastUnavailable" | "lastDisconnect"
 > & {
   start(context: DesktopRuntimeSessionContext, signal: AbortSignal): Promise<DesktopRuntimeSession | undefined>;
+  /** Current OS process id, used only by local diagnostics and resource sampling. */
+  processId?(): number | undefined;
 };
 
 export interface DesktopRuntimeSessionPortOptions {

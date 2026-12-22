@@ -432,6 +432,98 @@ export interface ResidentsReadModel {
   readonly generatedAt: string;
 }
 
+/** Why a resident Runtime cannot be released. Stable codes; the UI translates them. */
+export type ResidentBlockReason =
+  | "active"
+  | "running"
+  | "compacting"
+  | "waiting"
+  | "pending_messages"
+  | "background_work"
+  | "transitioning"
+  | "identity_changed"
+  | "evaluation"
+  | "unsupported"
+  | "unknown";
+
+/** One local resident Runtime exposed to the process-management surface. */
+export interface ResidentProcessRow {
+  readonly sessionId: SessionId;
+  readonly instanceId: string;
+  readonly activityRevision: number;
+  readonly workspaceId: WorkspaceId;
+  readonly workspaceName: string;
+  readonly phase: ResidentSessionPhase;
+  readonly title?: string;
+  readonly startedAt: string;
+  readonly idleSince?: string;
+  readonly idleMs?: number;
+  readonly lastUsedAt: string;
+  /** Exclusive working-set/RSS estimate in bytes; absent when sampling failed. */
+  readonly memoryBytes?: number;
+  readonly shared: boolean;
+  readonly releaseable: boolean;
+  readonly blockReasons: ReadonlyArray<ResidentBlockReason>;
+}
+
+/** Inspector snapshot for the local Host's resident Runtime pool. */
+export interface ResidentProcessReadModel {
+  readonly scope: "local";
+  readonly generatedAt: string;
+  readonly rows: ReadonlyArray<ResidentProcessRow>;
+  readonly activeSessionId?: SessionId;
+  readonly memorySampled: boolean;
+}
+
+export interface ResidentReleaseInput {
+  readonly sessionId: SessionId;
+  readonly instanceId: string;
+  readonly activityRevision: number;
+  /** When set, the Host rechecks idle time before releasing. */
+  readonly minIdleMs?: number;
+}
+
+export type ResidentReleaseStatus = "released" | "skipped" | "failed";
+
+export type ResidentReleaseReason =
+  | "active"
+  | "busy"
+  | "changed"
+  | "gone"
+  | "too_recent"
+  | "protected"
+  | "unsupported"
+  | "stop_failed"
+  | "exit_timeout";
+
+export interface ResidentReleaseResult {
+  readonly sessionId: SessionId;
+  readonly instanceId: string;
+  readonly status: ResidentReleaseStatus;
+  readonly reason?: ResidentReleaseReason;
+  readonly finishedAt: string;
+}
+
+/** Host-owned automatic resource policy. Disabled by default on every Host. */
+export interface ResidentCleanupSettings {
+  readonly enabled: boolean;
+  readonly idleTimeoutMs: number;
+  /** 1–100; null disables the soft resident-count limit. */
+  readonly maxResidents: number | null;
+  /** Bytes; null disables the soft memory limit. */
+  readonly memoryLimitBytes: number | null;
+  /** Number of recently used residents to protect while auto-releasing. */
+  readonly protectedRecent: number;
+}
+
+export const DEFAULT_RESIDENT_CLEANUP_SETTINGS: ResidentCleanupSettings = {
+  enabled: false,
+  idleTimeoutMs: 60 * 60 * 1000,
+  maxResidents: 8,
+  memoryLimitBytes: null,
+  protectedRecent: 3,
+};
+
 /** Fields used by directory rows. Attention cycles and activity timestamps
  * have separate owners and do not participate in directory sorting here. */
 export function sameResidentState(a: ResidentSessionRow, b: ResidentSessionRow): boolean {

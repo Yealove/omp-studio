@@ -143,6 +143,11 @@ export class NodeRuntimeProcessPort implements RuntimeProcessPort {
     }
   }
 
+  /** Current OS process id; undefined before spawn and after exit. */
+  processId(): number | undefined {
+    return this.#process?.pid;
+  }
+
   onExit(listener: () => void): () => void {
     this.#exitListeners.add(listener);
     return () => this.#exitListeners.delete(listener);

@@ -58,6 +58,9 @@ import type {
   ConversationTranscriptReadPage,
   PublicAuthorityIdentity,
   ResidentsReadModel,
+  ResidentProcessReadModel,
+  ResidentReleaseInput,
+  ResidentReleaseResult,
   PlatformId,
 } from "@omp-studio/client-contract";
 import {
@@ -100,6 +103,7 @@ import { createOmpModelsService } from "@omp-studio/host-client-api/models";
 import { createOmpUsageService, defaultLocateOmp } from "@omp-studio/host-client-api/usage";
 import type { PlatformPort, PrivateEndpoint } from "@omp-studio/platform";
 import type { RuntimeInstaller } from "@omp-studio/runtime-installer";
+import { residentCleanupFor } from "./resident-cleanup.js";
 import {
   HostBackend,
   type HostBackendOptions,
@@ -300,6 +304,10 @@ export interface DesktopRuntimeSessionPort {
   hasResidentForWorkspace?(workspaceId: string): boolean;
   /** Current authority-level resident projection (safe, path-free facts). */
   listResidents?(): ResidentsReadModel;
+  /** Local process-management snapshot; never launches or switches a session. */
+  inspectResidents?(): Promise<ResidentProcessReadModel>;
+  /** Atomically rechecks and releases one resident Runtime. */
+  releaseResident?(input: ResidentReleaseInput): Promise<ResidentReleaseResult>;
   /**
    * Subscribe to resident projection changes. The returned disposer is
    * required so a composition reload/close cannot retain Host listeners.
@@ -848,12 +856,27 @@ function buildFacade(context: FacadeContext): { readonly facade: StudioHostClien
       return match && { ...match, sessionKind: "chat" };
     },
   };
+  const residentCleanup = context.runtimeSession?.inspectResidents !== undefined && context.runtimeSession.releaseResident !== undefined
+    ? residentCleanupFor({
+      profileDirectory: context.profileDirectory,
+      host: {
+        inspect: () => context.runtimeSession!.inspectResidents!(),
+        release: input => context.runtimeSession!.releaseResident!(input),
+      },
+    })
+    : undefined;
   const residents: HostResidentsService = seams.residents ?? {
     list: () =>
       context.runtimeSession?.listResidents?.() ?? {
         residents: [],
         generatedAt: new Date().toISOString(),
       },
+    ...(residentCleanup === undefined ? {} : {
+      inspect: () => residentCleanup.inspect(),
+      release: input => residentCleanup.release(input),
+      cleanupSettings: () => residentCleanup.settings(),
+      setCleanupSettings: input => residentCleanup.setSettings(input),
+    }),
     onChanged: (listener) => context.residents.subscribe(listener),
     onTerminalOutcomes: (listener) => context.residentTerminalOutcomes.subscribe(listener),
   };

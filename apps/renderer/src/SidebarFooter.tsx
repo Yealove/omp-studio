@@ -23,6 +23,8 @@ export function SidebarFooter({
   onToggleMenu,
   avatarRef,
   footerRef,
+  residentCount = 0,
+  onManageResidents,
 }: {
   readonly railCollapsed: boolean;
   readonly profile: { readonly displayName: string; readonly avatarSrc: string };
@@ -34,6 +36,8 @@ export function SidebarFooter({
   readonly avatarRef: RefObject<HTMLElement | null> | undefined;
   /** 底栏盒子：壳用它的底边换算落点，这里用它盯实时高度。 */
   readonly footerRef: RefObject<HTMLElement | null> | undefined;
+  readonly residentCount?: number;
+  readonly onManageResidents?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
   const updateLabel = useNavUpdateLabel(update);
@@ -62,6 +66,18 @@ export function SidebarFooter({
     <footer ref={footer} className="sb-footer" data-open={railCollapsed ? "true" : "false"}>
       <div className="sb-footer-clip">
         <div className="sb-footer-body">
+          {onManageResidents === undefined ? null : (
+            <button
+              type="button"
+              className="sb-residents"
+              aria-label={t("residents.manageEntry", { count: residentCount })}
+              onClick={onManageResidents}
+            >
+              <Icon name="pulse" extra="sm" />
+              <span className="lbl">{t("residents.title")}</span>
+              <span className="count">{residentCount}</span>
+            </button>
+          )}
           <button
             type="button"
             className="sb-user"

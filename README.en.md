@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.5.0** adds customizable quick-send buttons with settings reordering, a mobile conversation minimap, automatic mobile composer folding after send or scroll with Back to latest kept visible, and polishes mobile model/mode popovers, model rows and plan usage cards while fixing Web notifications on mobile browsers. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.5.0)
+> **0.6.0** adds background process management: inspect local resident conversations with status, memory and idle time, select by threshold and stop in batches while active or viewed conversations stay protected; the mobile Web More menu can also manage them (read-only without control), and Settings gains a Host-owned automatic cleanup policy that is off by default. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.0)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
@@ -82,6 +82,7 @@ How sync works: upstream changes that merge cleanly are taken through ordinary m
 | Diagnostics and updates | Conversation open / first-paint latency tracing; renderer performance sample validation; reload the main window from the tray; local Runtime update script |
 | Web | Optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work; `/m` phone/tablet layout; browser notifications for task completion and other notices, including a Service Worker path for mobile browsers |
 | Conversation and input | Customizable quick-send buttons with reordering in Settings; a mobile conversation minimap with drag scrubbing and a bottom timeline sheet; automatic mobile composer folding after send or upward scroll while keeping Back to latest visible |
+| Processes and resources | Local resident conversation status, memory, idle time and batch stop (protected instances cannot stop); a Host-owned automatic cleanup policy in Settings, off by default; mobile Web More entry, read-only without control |
 | Conversation content | HTML code blocks preview on demand in an isolated iframe; source stays the default, scripts run only on request and cannot reach the network or same-origin storage |
 | Misc | Request text on time-travel checkpoint cards; turn-completion notification and decode speed; stabilized native browser frames |
 

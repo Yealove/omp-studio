@@ -53,8 +53,11 @@ function runtimeStatusLabel(runtime: ClientBootstrap["runtime"] | undefined, t: 
 
 export function AppSidebar({ route, runtime, runtimeSessionId, managedSkillsAvailable, hostError, chrome, client,
   directory, directoryActions, skillRequest, onRoute, updateBadge = null, onOpenAppUpdateDialog, ompMenuAnchorRef,
-  railCollapsed = false, avatarRef, footerBoxRef, renderFilesPanels = true }: {
+  railCollapsed = false, avatarRef, footerBoxRef,   renderFilesPanels = true, residentCount = 0, onManageResidents }: {
   renderFilesPanels?: boolean;
+  /** Resident conversation count shown next to the avatar. */
+  residentCount?: number;
+  readonly onManageResidents?: () => void;
   route: Route;
   runtime?: ClientBootstrap["runtime"] | undefined;
   runtimeSessionId?: string | undefined;
@@ -343,6 +346,8 @@ export function AppSidebar({ route, runtime, runtimeSessionId, managedSkillsAvai
         }}
         avatarRef={avatarRef}
         footerRef={footerRef}
+        residentCount={residentCount}
+        onManageResidents={onManageResidents}
       />
       {chrome.ompMenuOpen
         ? createPortal(

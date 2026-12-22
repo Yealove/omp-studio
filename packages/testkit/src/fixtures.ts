@@ -14,7 +14,7 @@
  * before returning them and requests before forwarding them.
  */
 
-import { CLIENT_CONTRACT_VERSION, eventMatchesScope } from "@omp-studio/client-contract";
+import { CLIENT_CONTRACT_VERSION, DEFAULT_RESIDENT_CLEANUP_SETTINGS, eventMatchesScope } from "@omp-studio/client-contract";
 import type {
   AuthorityEpoch,
   AuthorityId,
@@ -468,6 +468,8 @@ const QUERY_INPUTS = {
   "secrets.activate": { sessionId: SESSION_ID, id: "fixture-secret" },
   "history.directoryIndex": { workspaceId: WORKSPACE_ID, status: "active" },
   "history.directoryDetails": { workspaceId: WORKSPACE_ID, sessionIds: [SESSION_ID] },
+  "residents.inspect": {},
+  "residents.cleanup.get": {},
 } satisfies { readonly [K in QueryName]: QueryInput<K> };
 
 const QUERY_RESPONSES = {
@@ -1003,6 +1005,16 @@ const QUERY_RESPONSES = {
       detailsRevision: 1,
       rows: [{ sessionId: SESSION_ID, branches: [] }],
     },
+  },
+  "residents.inspect": {
+    ok: true,
+    queryName: "residents.inspect",
+    result: { scope: "local", generatedAt: "2025-01-01T00:00:00.000Z", rows: [], memorySampled: false },
+  },
+  "residents.cleanup.get": {
+    ok: true,
+    queryName: "residents.cleanup.get",
+    result: DEFAULT_RESIDENT_CLEANUP_SETTINGS,
   },
 } satisfies { readonly [K in QueryName]: ClientQueryResponse<K> };
 

@@ -17,6 +17,7 @@ import { remoteWorkspaceName, type RemoteNetworkMode } from "./shared.js";
 import type { RemoteProvisioning } from "./provisioning.js";
 import type { MemoryCredentialEntry } from "../memory-credentials.js";
 import { desktopText, parseDesktopLanguagePayload, setDesktopLanguage } from "../desktop-language-shared.js";
+import { isLocalResidentManagement } from "../resident-cleanup-shared.js";
 
 export interface RemoteHello {
   readonly protocolVersion: number;
@@ -174,11 +175,18 @@ export async function serveRemoteHost(host: RemoteHost, stateDirectory: string, 
         case "bootstrap":
           await transport.query({ queryName: "projects.list", input: {} });
           return transport.bootstrap();
-        case "query": return transport.query(parseClientQueryRequest(payload), signal);
-        case "command":
+        case "query": {
+          const request = parseClientQueryRequest(payload);
+          if (isLocalResidentManagement(request.queryName)) throw new Error("Local process management is unavailable on remote connections");
+          return transport.query(request, signal);
+        }
+        case "command": {
+          const request = parseClientCommandRequest(payload);
+          if (isLocalResidentManagement(request.commandName)) throw new Error("Local process management is unavailable on remote connections");
           pendingWrites++;
-          try { return await transport.command(parseClientCommandRequest(payload)); }
+          try { return await transport.command(request); }
           finally { pendingWrites--; }
+        }
         case "subscribe": {
           const payloadHistoryEvents = Boolean(
             payload && typeof payload === "object" && "historyEvents" in payload && payload.historyEvents === true,

@@ -9,8 +9,20 @@ import type { DeliveryConfirmation } from "./conversation-coordinator.js";
 import { ResidentAttentionTracker } from "./resident-attention.js";
 import { observeForgeUpdates } from "./forge-updates.js";
 import { IsolatedForwarder } from "./interaction-host.js";
-import { CHAT_WORKSPACE_ID, type ApprovalMode, type CommandLedgerEntry, type RequestId, type StudioForkGrantPackage, type WorkspaceId } from "@omp-studio/studio-protocol";
-import { residentsEqual, type ResidentSessionPhase, type ResidentSessionRow, type ResidentsReadModel } from "@omp-studio/client-contract";
+import { CHAT_WORKSPACE_ID, type ApprovalMode, type CommandLedgerEntry, type OperatorStateSnapshot, type RequestId, type StudioForkGrantPackage, type WorkspaceId } from "@omp-studio/studio-protocol";
+import {
+  residentsEqual,
+  type ResidentAttention,
+  type ResidentBlockReason,
+  type ResidentCleanupSettings,
+  type ResidentProcessReadModel,
+  type ResidentProcessRow,
+  type ResidentReleaseInput,
+  type ResidentReleaseResult,
+  type ResidentSessionPhase,
+  type ResidentSessionRow,
+  type ResidentsReadModel,
+} from "@omp-studio/client-contract";
 import type { DesktopResidentsChange, DesktopRuntimeSession, DesktopRuntimeSessionContext, DesktopRuntimeSessionPort, DesktopSessionSwitchIntent } from "./host-composition.js";
 import { UpdateRestartBlockedError, updateRestartBlockerForSnapshot } from "./update-restart.js";
 import { desktopText } from "./desktop-language-shared.js";
@@ -18,12 +30,20 @@ import type { RuntimeSessionLaunchOptions, SingleRuntimeWorkerPort, DesktopRunti
 import { boundSessionSnapshot, SessionWorkspaceConflictError, checkRuntimeSessionLaunchOptions, normalizeChatSystemPrompt, runtimeSocketDirectory, waitForStartup, errorDetail, unavailableFacts, classifyLaunchFailure } from "./runtime-session-shared.js";
 import { prepareWithLease, RuntimePoolCoordinator, type PoolPermit } from "./runtime-pool.js";
 import { createSingleDesktopRuntimeSessionPort } from "./single-runtime-worker.js";
+import { sampleResidentProcessMemory } from "./platform/windows-process-memory.js";
 
 export type { RuntimeSessionLaunchOptions, SingleRuntimeWorkerPort, DesktopRuntimeSessionPortOptions } from "./runtime-session-types.js";
 export { isUsableWorkspaceDirectory, selectVerifiedCommandManifest, runtimeSocketDirectory, classifyLaunchFailure } from "./runtime-session-shared.js";
 
 interface ResidentRuntime {
   sessionId: string;
+  instanceId: string;
+  readonly startedAt: number;
+  /** Set whenever the resident enters an idle state; cleared when work starts. */
+  idleSince: number | undefined;
+  /** Incremented on activity or protection transitions so stale targets fail. */
+  activityRevision: number;
+  lastUsedAt: number;
   readonly sessionKind: "agent" | "chat";
   /**
    * The workspace bound at launch or after a successful session.move.
@@ -51,6 +71,32 @@ type StartingRuntime = {
   readonly port: SingleRuntimeWorkerPort;
   lease: SessionLease | undefined;
 };
+
+function residentPhase(snapshot: OperatorStateSnapshot | undefined, attention: ResidentAttention): ResidentSessionPhase {
+  const waitKind = attention.wait?.kind === "pty" ? undefined : attention.wait?.kind;
+  if (waitKind !== undefined) return "waiting";
+  if (snapshot?.isCompacting === true) return "compacting";
+  return snapshot?.isStreaming === true ? "running" : "idle";
+}
+
+function residentBlockers(
+  resident: ResidentRuntime,
+  snapshot: OperatorStateSnapshot | undefined,
+  phase: ResidentSessionPhase,
+  attention: ResidentAttention,
+  activeSessionId: string | undefined,
+): ResidentBlockReason[] {
+  if (resident.stopping) return ["transitioning"];
+  if (activeSessionId === resident.sessionId) return ["active"];
+  if (phase !== "idle") return [phase === "waiting" ? "waiting" : phase];
+  if (attention.wait !== undefined || attention.ptyWaiting === true || attention.terminal !== undefined) return ["waiting"];
+  if ((snapshot?.pendingMessages ?? 0) > 0 || (snapshot?.scheduledPromptsCount ?? 0) > 0) return ["pending_messages"];
+  if (snapshot?.jobs.some(job => job.status === "running" || job.status === "queued") === true ||
+    snapshot?.agents.some(agent => ["starting", "running", "reviving"].includes(agent.status)) === true ||
+    snapshot?.awaitingAsyncWork === true) return ["background_work"];
+  if (snapshot === undefined || snapshot.sessionId !== resident.sessionId) return ["unknown"];
+  return [];
+}
 
 interface WorkerLaunchOptions {
   signal?: AbortSignal | undefined;
@@ -248,6 +294,77 @@ export function createDesktopRuntimeSessionPort(
     generatedAt: new Date().toISOString(),
   });
 
+  const inspectableResidents = (): ResidentRuntime[] =>
+    [...residents.values()].filter(resident => !evaluationSessions.has(resident.sessionId));
+
+  /** Read-only, never launches or switches a session. */
+  const inspectResidents = async (): Promise<ResidentProcessReadModel> => {
+    const now = Date.now();
+    const visible = inspectableResidents();
+    const memory = await sampleResidentProcessMemory(visible.map(resident => resident.port.processId?.()));
+    const rows: ResidentProcessRow[] = visible.map(resident => {
+      const snapshot = resident.session.controller.publication()?.snapshot;
+      const phase = residentPhase(snapshot, resident.attention.current);
+      const blockers = residentBlockers(resident, snapshot, phase, resident.attention.current, activeSessionId);
+      const processId = resident.port.processId?.();
+      const memoryBytes = processId === undefined ? undefined : memory.bytesByPid.get(processId);
+      return {
+        sessionId: resident.sessionId as ResidentProcessRow["sessionId"],
+        instanceId: resident.instanceId,
+        activityRevision: resident.activityRevision,
+        workspaceId: resident.workspace.workspaceId as ResidentProcessRow["workspaceId"],
+        workspaceName: options.workspaces?.get(resident.workspace.workspaceId)?.name ?? basename(resident.workspace.cwd),
+        phase,
+        ...(snapshot?.sessionTitle === undefined ? {} : { title: snapshot.sessionTitle }),
+        startedAt: new Date(resident.startedAt).toISOString(),
+        ...(resident.idleSince === undefined ? {} : {
+          idleSince: new Date(resident.idleSince).toISOString(),
+          idleMs: Math.max(0, now - resident.idleSince),
+        }),
+        lastUsedAt: new Date(resident.lastUsedAt).toISOString(),
+        ...(memoryBytes === undefined ? {} : { memoryBytes }),
+        shared: false,
+        releaseable: blockers.length === 0,
+        blockReasons: blockers,
+      };
+    });
+    return {
+      scope: "local",
+      generatedAt: new Date(now).toISOString(),
+      rows,
+      ...(activeSessionId === undefined ? {} : { activeSessionId: activeSessionId as NonNullable<ResidentProcessReadModel["activeSessionId"]> }),
+      memorySampled: memory.sampled,
+    };
+  };
+
+  const releaseResident = (input: ResidentReleaseInput): Promise<ResidentReleaseResult> => runExclusive(async permit => {
+    const finishedAt = () => new Date().toISOString();
+    const result = (status: ResidentReleaseResult["status"], reason?: ResidentReleaseResult["reason"]): ResidentReleaseResult => ({
+      sessionId: input.sessionId,
+      instanceId: input.instanceId,
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      finishedAt: finishedAt(),
+    });
+    const resident = residents.get(input.sessionId);
+    if (resident === undefined || evaluationSessions.has(input.sessionId)) return result("skipped", "gone");
+    if (resident.instanceId !== input.instanceId || resident.activityRevision !== input.activityRevision) return result("skipped", "changed");
+    const snapshot = resident.session.controller.publication()?.snapshot;
+    const blockers = residentBlockers(resident, snapshot, residentPhase(snapshot, resident.attention.current), resident.attention.current, activeSessionId);
+    if (blockers.includes("active")) return result("skipped", "active");
+    if (blockers.length > 0) return result("skipped", blockers.includes("unknown") ? "protected" : "busy");
+    if (input.minIdleMs !== undefined && (resident.idleSince === undefined || Date.now() - resident.idleSince < input.minIdleMs)) {
+      return result("skipped", "too_recent");
+    }
+    try {
+      await permit.outside(() => stopResident(resident));
+      return result("released");
+    } catch {
+      resident.stopping = false;
+      return result("failed", "stop_failed");
+    }
+  });
+
   let lastResidents: ResidentsReadModel | undefined;
   let residentPublicationDepth = 0;
   let deferredResidentTerminalOutcomes: CommandLedgerEntry[] = [];
@@ -308,6 +425,9 @@ export function createDesktopRuntimeSessionPort(
     const previousLease = resident.lease;
     residents.delete(previousId);
     resident.sessionId = sessionId;
+    resident.instanceId = randomUUID();
+    resident.activityRevision += 1;
+    resident.lastUsedAt = Date.now();
     resident.lease = lease;
     residents.set(sessionId, resident);
     if (activeSessionId === previousId) activeSessionId = sessionId;
@@ -360,6 +480,10 @@ export function createDesktopRuntimeSessionPort(
       waiting.clear();
       for (const id of nextWaiting) waiting.add(id);
       resident.lastActivityAt = publication.publishedAt;
+      const nextPhase = residentPhase(publication.snapshot, tracker.current);
+      if (nextPhase === "idle" && resident.idleSince === undefined) resident.idleSince = Date.now();
+      if (nextPhase !== "idle") resident.idleSince = undefined;
+      resident.activityRevision += 1;
       const nextTitle = publication.snapshot.sessionTitle;
       const titleChanged = nextTitle !== resident.lastObservedTitle;
       resident.lastObservedTitle = nextTitle;
@@ -704,6 +828,11 @@ export function createDesktopRuntimeSessionPort(
         throw new Error(desktopText("会话身份或租约已改变", "Session identity or lease changed during startup"));
       const resident: ResidentRuntime = {
         sessionId: snapshot.sessionId,
+        instanceId: randomUUID(),
+        startedAt: Date.now(),
+        idleSince: snapshot.isStreaming === true ? undefined : Date.now(),
+        activityRevision: 0,
+        lastUsedAt: Date.now(),
         sessionKind: chatWorkspace ? "chat" : "agent",
         workspace: selected,
         port,
@@ -820,6 +949,8 @@ export function createDesktopRuntimeSessionPort(
     if (current !== undefined) {
       current.lastSelected = ++selection;
       current.lastActivityAt = new Date().toISOString();
+      current.lastUsedAt = Date.now();
+      current.activityRevision += 1;
     }
     emitResidents();
   }
@@ -1293,6 +1424,12 @@ export function createDesktopRuntimeSessionPort(
     },
     listResidents(): ResidentsReadModel {
       return structuredClone(listResidents());
+    },
+    inspectResidents(): Promise<ResidentProcessReadModel> {
+      return inspectResidents();
+    },
+    releaseResident(input: ResidentReleaseInput): Promise<ResidentReleaseResult> {
+      return releaseResident(input);
     },
     scheduledPromptsCount(): number {
       return [...residents.values()].reduce((count, resident) => count + (resident.session.controller.publication()?.snapshot.scheduledPromptsCount ?? 0), 0);

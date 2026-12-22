@@ -66,6 +66,10 @@ import type {
   RuntimeDisconnectCode,
   RuntimeUnavailableCode,
   ResidentsReadModel,
+  ResidentCleanupSettings,
+  ResidentProcessReadModel,
+  ResidentReleaseInput,
+  ResidentReleaseResult,
   SessionHistoryStatus,
   SessionId,
   ThreadId,
@@ -331,6 +335,11 @@ export interface HostRuntimeAccess {
 /** Authority-level resident Runtime projection supplied by the Host broker. */
 export interface HostResidentsService {
   list(): ResidentsReadModel | Promise<ResidentsReadModel>;
+  /** Local process-management snapshot; never launches or switches a session. */
+  inspect?(): ResidentProcessReadModel | Promise<ResidentProcessReadModel>;
+  release?(input: ResidentReleaseInput): ResidentReleaseResult | Promise<ResidentReleaseResult>;
+  cleanupSettings?(): ResidentCleanupSettings | Promise<ResidentCleanupSettings>;
+  setCleanupSettings?(settings: ResidentCleanupSettings): ResidentCleanupSettings | Promise<ResidentCleanupSettings>;
   /** Live broker summary updates; the disposer is optional for read-only seams. */
   onChanged?(listener: (residents: ResidentsReadModel) => void): () => void;
   /** Background Worker ledger outcomes; snapshots stay scoped to the active Worker. */

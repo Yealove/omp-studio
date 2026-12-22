@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ClientContextScope, ClientTransport } from "@omp-studio/client-contract";
-import {
-  parseClientCommandRequest,
-  parseClientQueryRequest,
-} from "@omp-studio/transport-desktop";
+import { parseClientCommandRequest, parseClientQueryRequest } from "@omp-studio/transport-desktop";
+import { isLocalResidentManagement } from "../resident-cleanup-shared.js";
 import { listWslDistributions } from "./wsl.js";
 import type { LiveRemote, RemoteConnectionManager } from "./manager.js";
 import type {
@@ -387,6 +385,7 @@ export function createRemoteService(
       case "query": {
         const name = requiredString(input.id, "id");
         const request = parseClientQueryRequest(input.request);
+        if (isLocalResidentManagement(request.queryName)) throw new RemoteOperationError("Local process management is unavailable on remote connections");
         return read(name, () =>
           contextTarget(name, input.contextId).query(request),
         );
@@ -396,6 +395,7 @@ export function createRemoteService(
         manager.assertWritable(name);
         const transport = contextTarget(name, input.contextId);
         const command = parseClientCommandRequest(input.request);
+        if (isLocalResidentManagement(command.commandName)) throw new RemoteOperationError("Local process management is unavailable on remote connections");
         try {
           return { ok: true, accepted: await transport.command(command) };
         } catch (error) {

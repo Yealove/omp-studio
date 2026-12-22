@@ -247,6 +247,31 @@ describe("AppNavRail", () => {
     }
   });
 
+  it("places process management directly above the avatar", () => {
+    const onManageResidents = vi.fn();
+    const { container } = render(
+      <I18nProvider forcedLanguage="en">
+        <AppNavRail
+          activeRoute="home"
+          collapsed={false}
+          onToggleCollapsed={() => undefined}
+          profile={{ displayName: "Ada", avatarSrc: "" }}
+          update={null}
+          onNavigate={() => undefined}
+          onOpenUpdate={() => undefined}
+          residentCount={3}
+          onManageResidents={onManageResidents}
+        />
+      </I18nProvider>,
+    );
+    const bottom = container.querySelector(".app-rail-bottom");
+    const buttons = [...(bottom?.querySelectorAll("button") ?? [])];
+    expect(buttons.at(-2)?.classList.contains("app-rail-residents")).toBe(true);
+    expect(buttons.at(-1)?.classList.contains("app-rail-avatar")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Background processes · 3" }));
+    expect(onManageResidents).toHaveBeenCalledOnce();
+  });
+
   it("hands the environment-menu anchor back to the shell", () => {
     /* The same control also lives in the sidebar footer; the shell needs to know
        which node was clicked to place the menu against it. */

@@ -5,6 +5,22 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- 新增后台进程管理：可查看本机常驻对话 Runtime 实例的状态、内存与空闲时长，按空闲时长预设或自定义阈值选择，批量确认停止并查看逐项结果；停止只结束运行环境、保留对话记录与文件，正在运行、等待交互、有后台任务或当前查看的对话始终受保护。入口位于侧栏头像上方、收起态侧栏与诊断页。
+- Added background process management: inspect local resident conversation Runtimes with status, memory and idle time, select by idle presets or a custom threshold, stop batches with confirmation and per-item results. Stopping only ends the runtime, keeping conversations and files; active, waiting, background-work and currently viewed conversations stay protected. Entries live above the sidebar avatar, in the collapsed sidebar and in Diagnostics.
+- 移动端 Web「更多」菜单新增后台进程管理：可按空闲 / 内存 / 最近使用排序，筛选可释放 / 受保护 / 全部，未接管本机工作台时只读并提示先接管，改动自动清理策略仍前往设置页。
+- Added background process management to the mobile Web More menu: sort by idle time, memory or recency and filter releasable / protected / all; without local workbench control the sheet is read-only with a takeover notice, while automatic cleanup policy stays in Settings.
+- 新增 Host 侧自动资源清理策略，默认关闭：可设置空闲超时、最大常驻数、内存软上限与保护最近使用数量，保存前模拟将释放的进程数；策略属于本机 Host，远端 / Web 连接不能调用本机管理接口。
+- Added a Host-owned automatic resource cleanup policy, disabled by default: configure idle timeout, maximum residents, soft memory limit and protected recent count, with a pre-save simulation of affected processes. The policy belongs to the local Host; remote / Web connections cannot call local management operations.
+
+### Changed
+
+- 内置 Runtime 保持 `19.5.0-studio.40`，上游固定 `a5f826f` 不变；本次只增加 Host 与 Renderer 侧的常驻进程管理，未改动 Runtime 源码或补丁。
+- Bundled Runtime stays at `19.5.0-studio.40` with upstream pinned to `a5f826f`; this release only adds Host and Renderer resident-process management without changing Runtime sources or patches.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

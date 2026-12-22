@@ -6,6 +6,7 @@ import { Runtime195Provider } from "../client/Runtime195Context";
 import { useMobileWeb } from "../mobileWeb/MobileWeb";
 import { MobileWebChrome, type MobileWebStatus } from "../mobileWeb/MobileWebChrome";
 import { MobileUsageSheet, type MobileUsageSheetKind } from "../mobileWeb/MobileUsageSheet";
+import { MobileResidentCleanupSheet } from "../mobileWeb/MobileResidentCleanupSheet";
 import { useViewedSessionTelemetry } from "../telemetry/useViewedSessionTelemetry";
 import { conversationProvider } from "../usage/conversationProvider";
 import { previewChatInspector } from "../preview/chatModePreview";
@@ -13,6 +14,7 @@ import { useRuntime195Value } from "./Runtime195Surfaces";
 import { useSessionLifetime, useOwnerRef, useOwnerState } from "../conversationWorkspace/SessionSurface";
 import { openReadyConversation } from "../conversationWorkspace/client";
 import { pickProject as chooseHostProject } from "../web/chooseProject";
+import { useHostControl } from "../web/controlState";
 import { useWorkspaceFileActions } from "../files/useWorkspaceFileActions";
 import { ConversationTitleSurface, SharedSurface, useConversationView, useConversationDom } from "../conversationWorkspace/Context";
 import { invalidateProjectHistoryReads, recentHistoryPage, secondaryRead } from "../conversationWorkspace/projectReads";
@@ -85,6 +87,7 @@ import { hostErrorMessage, waitReceipt } from "../hostError";
 import { usePersistedSessionAgents } from "../conversation/persistedSessionAgents";
 import { getDefaultThumbStore } from "../conversation/userMessageThumbs";
 import { usePreviewMode } from "../preview/PreviewContext";
+import { previewResidentRows } from "../preview/residentCleanupPreview";
 import { BackgroundProvider } from "../background/BackgroundProvider";
 import { AppBackgroundLayer } from "../background/AppBackgroundLayer";
 import { getAppSettings, useAppSettings } from "../settings/appSettings";
@@ -678,6 +681,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
   }, [scope]);
   const [telemetryRefreshToken, setTelemetryRefreshToken] = useOwnerState(scope, 0);
   const [mobileUsageSheet, setMobileUsageSheet] = useOwnerState<MobileUsageSheetKind | null>(scope, null);
+  const [mobileResidentSheet, setMobileResidentSheet] = useOwnerState(scope, false);
+  const mobileHostWritable = useHostControl();
   const refreshViewedTelemetry = useCallback(() => {
     setTelemetryRefreshToken((value) => value + 1);
   }, [scope]);
@@ -3713,6 +3718,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     },
     onLayoutShift: flushDockHosts,
     avatarRef: railAvatarRef,
+    residentCount: previewMode.preview ? previewResidentRows(true).length : residentRows.length,
+    onManageResidents: () => { setDiagnosticsIntent("resident-processes"); go("diagnostics"); },
   });
   const directoryActions = useDirectoryActions({
     directory, workspace: mdi?.store, targetId: executionTarget.id, chrome, go,
@@ -3774,6 +3781,8 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
     client,
     directoryActions,
     skillRequest,
+    residentCount: previewMode.preview ? previewResidentRows(true).length : residentRows.length,
+    onManageResidents: () => { setDiagnosticsIntent("resident-processes"); go("diagnostics"); },
     onRoute: go,
     updateBadge: navUpdate,
     onOpenAppUpdateDialog: openAppUpdateDialog,
@@ -3845,6 +3854,10 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
           pureChat={pureChat}
           onOpenTokenUsage={() => setMobileUsageSheet("tokens")}
           onOpenPlanUsage={() => setMobileUsageSheet("plan")}
+          onOpenResidentProcesses={mobileShell && !pureChat && executionTarget.id === null
+            ? () => setMobileResidentSheet(true)
+            : undefined}
+          residentProcessesWritable={mobileHostWritable}
         />
       ) : null}
       {mobileShell && (!mdi || mdi.active) && mobileUsageSheet !== null ? (
@@ -3868,6 +3881,22 @@ export function AppShell({ state, client, healthReady, confirmRouteChange, onRou
             setModelConfigIntent({ tab: "accounts" });
             setMcNonce((value) => value + 1);
             go("model-config");
+          }}
+        />
+      ) : null}
+      {mobileShell && (!mdi || mdi.active) && mobileResidentSheet ? (
+        <MobileResidentCleanupSheet
+          open
+          client={previewMode.preview ? undefined : client}
+          preview={previewMode.preview}
+          marks={previewMode.marks}
+          writable={mobileHostWritable}
+          currentSessionId={viewedSessionId}
+          onClose={() => setMobileResidentSheet(false)}
+          onOpenSettings={() => {
+            setMobileResidentSheet(false);
+            setSettingsIntent("performance");
+            go("settings");
           }}
         />
       ) : null}

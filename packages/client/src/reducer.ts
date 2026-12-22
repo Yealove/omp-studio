@@ -419,6 +419,8 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "session.unarchive": true,
   "session.delete": true,
   "session.deleteArchived": true,
+  "residents.release": true,
+  "residents.cleanup.set": true,
   "interaction.respond": true,
   "permissions.mode.set": true,
   "composer.polish.set": true,

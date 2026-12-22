@@ -41,6 +41,8 @@ import { AppSelect } from "./AppSelect";
 import { SettingsScopeProvider, useSettingsScope } from "./settings/SettingsScope";
 import { SETTINGS_CATALOG, buildSettingsCatalog, SETTINGS_GROUPS, resolveSettingsGroup, type ActiveSettingsGroup } from "./settings/catalog";
 import { takeSettingsIntent } from "./pageIntents";
+import { ResidentCleanupDialog } from "./residents/ResidentCleanupDialog";
+import { ResidentCleanupSettings } from "./settings/ResidentCleanupSettings";
 
 type GroupId = ActiveSettingsGroup;
 
@@ -131,6 +133,7 @@ function SettingsPageContent({
   const [group, setGroup] = useState<GroupId>(() => initialIntent ? resolveSettingsGroup(initialIntent.group) : "general");
   const [visited, setVisited] = useState<ReadonlySet<GroupId>>(() => new Set([initialIntent ? resolveSettingsGroup(initialIntent.group) : "general"]));
   const [target, setTarget] = useState<string | undefined>(initialIntent?.setting ?? (initialIntent?.group === "background" ? "background" : undefined));
+  const [residentManagerOpen, setResidentManagerOpen] = useState(initialIntent?.group === "performance");
   const [query, setQuery] = useState("");
   const [inspectBackend, setInspectBackend] = useState<"mnemopi" | "hindsight" | undefined>();
   const [scope, setScope] = useSettingsScope();
@@ -347,6 +350,7 @@ function SettingsPageContent({
       case "models": return <><div className="settings-link-row"><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("providers")}>{zh ? "管理 Provider" : "Manage providers"}</button><button className="btn small outline" disabled={!onOpenModels} onClick={() => onOpenModels?.("roles")}>{zh ? "管理模型角色" : "Manage model roles"}</button></div>{settings}</>;
       case "permissions": return <><PermissionsTab ctl={ctl} />{settings}</>;
       case "maintenance": return <><OfficeComponentSettings /><LocalSettings ctl={ctl} section="maintenance" /><AdvancedTab demo={demoRuntime} runtime={runtime} />{settings}<ArtifactStorageSettings client={client} /></>;
+      case "performance": return <><ResidentCleanupSettings client={client} visible={visible} preview={preview} onOpenManager={() => setResidentManagerOpen(true)} />{settings}</>;
     }
   };
 
@@ -380,6 +384,7 @@ function SettingsPageContent({
             </div>)}
         </div>
       </div>
+      <ResidentCleanupDialog open={residentManagerOpen} client={client} preview={preview} marks={marks} onClose={() => setResidentManagerOpen(false)} />
     </div>
   );
 }

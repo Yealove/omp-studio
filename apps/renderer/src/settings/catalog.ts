@@ -19,6 +19,7 @@ export const SETTINGS_GROUPS = [
   ["models", "settings", "模型与服务", "Models and services"],
   ["permissions", "shield", "权限与安全", "Permissions and security"],
   ["maintenance", "wrench", "更新与维护", "Updates and maintenance"],
+  ["performance", "pulse", "性能与资源", "Performance and resources"],
   ["unsupported", "settings", "待支持", "Planned settings"],
 ] as const;
 
@@ -107,6 +108,7 @@ const extras: SettingSearchItem[] = [
   { id:"mcp.startupTimeoutMs", group:"models", zh:"MCP 启动等待（毫秒）", en:"MCP startup wait (ms)", targetZh:"MCP 启动等待（毫秒）", targetEn:"MCP startup wait (ms)", keywords:"mcp.startupTimeoutMs" },
   { id:"ttsr.judge", group:"models", zh:"规则判断", en:"Rule judgment", targetZh:"规则判断", targetEn:"Rule judgment", keywords:"ttsr.judge" },
   { id:"retry.waitForUsageReset", group:"models", zh:"等待模型额度恢复", en:"Wait for quota reset", targetZh:"等待模型额度恢复", targetEn:"Wait for quota reset", keywords:"retry.waitForUsageReset" },
+  item("residents.cleanup", "performance", "residents.settings.title", "residents.settings.title", "background process resident cleanup idle memory auto release 后台进程 常驻 自动释放 空闲 内存"),
 ];
 
 const LOCAL_AND_LEGACY_CATALOG: readonly SettingSearchItem[] = [

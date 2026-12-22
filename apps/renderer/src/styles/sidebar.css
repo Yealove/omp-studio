@@ -1016,6 +1016,29 @@
   transition: transform calc(var(--dur-slow) * 0.56) var(--ease-in),
     opacity calc(var(--dur-slow) * 0.56) var(--ease-in);
 }
+.sb-residents {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  margin-bottom: var(--sp-4);
+  padding: 6px var(--sp-6);
+  border-radius: var(--r-6);
+  color: var(--text-2);
+  text-align: left;
+}
+.sb-residents:hover { background: var(--surface-hover); color: var(--text); }
+.sb-residents:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sb-residents .lbl { flex: 1; font-size: var(--fs-12); }
+.sb-residents .count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-full);
+  background: var(--surface-hover);
+  color: var(--text-3);
+  text-align: center;
+  font-size: var(--fs-11);
+}
 .sb-user {
   display: flex;
   align-items: center;

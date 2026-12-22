@@ -57,6 +57,7 @@ type DiagAction = {
 type CapManifest = ClientBootstrap["capabilityManifest"];
 
 import { takeDiagnosticsIntent } from "./pageIntents";
+import { ResidentCleanupDialog } from "./residents/ResidentCleanupDialog";
 export { DIAGNOSTICS_INTENT_KEY, setDiagnosticsIntent, type DiagnosticsIntent } from "./pageIntents";
 
 async function applyRuntimeArtifact(client: StudioClient, channel: RuntimeChannel | undefined, incompleteMessage: string, zh: boolean): Promise<void> {
@@ -307,6 +308,7 @@ export function DiagnosticsPage({
 }) {
   const { preview, marks } = usePreviewMode();
  const [workspaceTab,setWorkspaceTab]=useState<"runtime"|"maintenance">("runtime");
+  const [residentManagerOpen, setResidentManagerOpen] = useState(false);
   const updates = useUpdates();
   const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
@@ -491,6 +493,10 @@ export function DiagnosticsPage({
     }
     if (intent === "restart") {
       setConfirmRestart(true);
+      return;
+    }
+    if (intent === "resident-processes") {
+      setResidentManagerOpen(true);
       return;
     }
     void checkUpdateRef.current(false);
@@ -926,6 +932,14 @@ export function DiagnosticsPage({
         ))}
       </div>
 
+      <section className="dx-panel">
+        <header className="dx-panel-head">
+          <span className="dx-panel-icon" aria-hidden="true"><Icon name="pulse" extra="sm" /></span>
+          <h3>{t("residents.title")}</h3>
+          <button type="button" className="btn outline small" onClick={() => setResidentManagerOpen(true)}>{t("residents.settings.openManager")}</button>
+        </header>
+        <p className="dv-s">{t("residents.subtitle")}</p>
+      </section>
       <ProcessMemoryPanel enabled={workspaceTab === "runtime"} preview={preview} demo={preview && marks} />
       <ProcessDiagnosticsPane active={workspaceTab === "runtime"} client={client} context={nativeContext} />
       <PerfDiagnosticsPane client={client} sessionId={nativeContext?.sessionId} visible={workspaceTab === "runtime"} />
@@ -936,6 +950,8 @@ export function DiagnosticsPage({
         zh={resolvedLanguage === "zh"}
         demo={preview && marks}
       />
+
+      <ResidentCleanupDialog open={residentManagerOpen} client={client} preview={preview} marks={marks} onClose={() => setResidentManagerOpen(false)} />
 
       {viewRuntime?.status === "disconnected" || viewRuntime?.status === "unavailable" ? (
         <div className="dx-kv" aria-label={t("diagnostics.disconnectDetailsAria")}>

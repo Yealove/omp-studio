@@ -679,6 +679,9 @@ export function createSingleDesktopRuntimeSessionPort({
       return serialized(() => stopCurrent("host-stop"));
     },
 
+    processId() {
+      return processPort?.processId();
+    },
     lastUnavailable() {
       return lastUnavailable;
     },

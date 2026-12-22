@@ -44,7 +44,7 @@ describe("settings navigation and real preferences", () => {
     renderSettings();
     expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual([
       "常规与通知", "外观与布局", "对话与输入", "语音", "上下文与记忆", "工具与终端",
-      "任务与代理", "模型与服务", "权限与安全", "更新与维护", "待支持",
+      "任务与代理", "模型与服务", "权限与安全", "更新与维护", "性能与资源", "待支持",
     ]);
   });
 

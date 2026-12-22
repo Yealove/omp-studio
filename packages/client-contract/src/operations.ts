@@ -116,6 +116,10 @@ import type {
   RuntimeConnection,
   RuntimeInstallState,
   ResidentsReadModel,
+  ResidentCleanupSettings,
+  ResidentProcessReadModel,
+  ResidentReleaseInput,
+  ResidentReleaseResult,
   SessionDirectoryDetailsInput,
   SessionDirectoryDetailsResult,
   SessionDirectoryIndexInput,
@@ -177,6 +181,8 @@ export interface QueryInputMap extends WorkbenchQueryMap, SecretsQueryMap, Runti
   "history.directoryIndex": SessionDirectoryIndexInput;
   "history.directoryDetails": SessionDirectoryDetailsInput;
   "residents.list": EmptyInput;
+  "residents.inspect": EmptyInput;
+  "residents.cleanup.get": EmptyInput;
   "session.state": EmptyInput;
   "home.get": EmptyInput;
   "models.get": EmptyInput;
@@ -288,6 +294,8 @@ export interface QueryResultMap extends Pick<WorkbenchResultMap, WorkbenchQueryK
   "history.directoryIndex": SessionDirectoryIndexResult;
   "history.directoryDetails": SessionDirectoryDetailsResult;
   "residents.list": ResidentsReadModel;
+  "residents.inspect": ResidentProcessReadModel;
+  "residents.cleanup.get": ResidentCleanupSettings;
   /** Reused from the protocol as a public shape. */
   "session.state": OperatorStateSnapshot;
   "home.get": HomeReadModel;
@@ -805,6 +813,9 @@ interface CoreCommandInputMap {
    * file first. Destructive and irreversible; the Renderer confirms first.
    */
   "session.delete": { readonly threadId: ThreadId; readonly deleteManagedArtifacts?: boolean };
+  /** Host-owned release of one resident Runtime instance. */
+  "residents.release": ResidentReleaseInput;
+  "residents.cleanup.set": ResidentCleanupSettings;
   /** Permanently delete a cold-archived thread while retaining its managed artifacts. */
   "session.deleteArchived": { readonly threadId: ThreadId };
   /** Answer an `interaction_required` prompt issued by the Host. */
@@ -1003,6 +1014,8 @@ interface CoreCommandResultMap {
   "session.unarchive": ConfigWriteResult;
   /** `cleanup: "partial"` means some native history/stats or artifact residue may remain; `message` says which. */
   "session.delete": ConfigWriteResult & { readonly cleanup?: "complete" | "partial" };
+  "residents.release": ResidentReleaseResult;
+  "residents.cleanup.set": ResidentCleanupSettings;
   "session.deleteArchived": ConfigWriteResult & { readonly cleanup?: "complete" | "partial" };
   "interaction.respond": OperatorStateSnapshot;
   "permissions.mode.set": {

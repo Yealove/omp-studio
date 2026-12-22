@@ -77,6 +77,8 @@ export function AppNavRail({
   onToggleMenu,
   onLayoutShift,
   avatarRef,
+  residentCount = 0,
+  onManageResidents,
 }: {
   readonly activeRoute: string;
   /* Collapsed state lives in the shell: the avatar falls back to the sidebar
@@ -99,6 +101,8 @@ export function AppNavRail({
   /** The avatar circle itself (not the button): the shell measures it to hand the
    *  identity block over to the sidebar footer without a blink. */
   readonly avatarRef?: RefObject<HTMLElement | null>;
+  readonly residentCount?: number;
+  readonly onManageResidents?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
   const updateLabel = useNavUpdateLabel(update, demo);
@@ -275,6 +279,17 @@ export function AppNavRail({
               >
                 <Icon name="update" extra="lg" />
                 <NavUpdateMark badge={update} />
+              </button>
+            )}
+            {onManageResidents === undefined ? null : (
+              <button
+                type="button"
+                className="app-rail-btn app-rail-residents"
+                data-tip={t("residents.title")}
+                aria-label={t("residents.manageEntry", { count: residentCount })}
+                onClick={onManageResidents}
+              >
+                <Icon name="pulse" extra="lg" />
               </button>
             )}
             <button

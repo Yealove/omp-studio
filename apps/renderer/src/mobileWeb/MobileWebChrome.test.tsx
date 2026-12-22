@@ -49,3 +49,48 @@ it("offers token usage, plan usage and usage statistics from the More sheet", ()
   fireEvent.click(screen.getByRole("button", { name: "用量统计" }));
   expect(onRoute).toHaveBeenCalledWith("statistics");
 });
+
+it("opens process management from the More sheet when a local Host is available", () => {
+  const onOpenResidentProcesses = vi.fn();
+  render(<I18nProvider forcedLanguage="zh"><MobileWebChrome
+    title="会话"
+    status={undefined}
+    sidebarOpen={false}
+    panelOpen={false}
+    onClosePanel={() => {}}
+    onOpenBottom={() => {}}
+    pageOpen={false}
+    onOpenPalette={() => {}}
+    onRoute={() => {}}
+    onToggleTheme={() => {}}
+    theme="dark"
+    pureChat={false}
+    onOpenTokenUsage={() => {}}
+    onOpenPlanUsage={() => {}}
+    onOpenResidentProcesses={onOpenResidentProcesses}
+  /></I18nProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("button", { name: "后台进程管理" }));
+  expect(onOpenResidentProcesses).toHaveBeenCalledOnce();
+});
+
+it("hides process management for remote or pure-chat shells", () => {
+  render(<I18nProvider forcedLanguage="zh"><MobileWebChrome
+    title="会话"
+    status={undefined}
+    sidebarOpen={false}
+    panelOpen={false}
+    onClosePanel={() => {}}
+    onOpenBottom={() => {}}
+    pageOpen={false}
+    onOpenPalette={() => {}}
+    onRoute={() => {}}
+    onToggleTheme={() => {}}
+    theme="dark"
+    pureChat
+    onOpenTokenUsage={() => {}}
+    onOpenPlanUsage={() => {}}
+  /></I18nProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  expect(screen.queryByRole("button", { name: /后台进程管理/ })).toBeNull();
+});

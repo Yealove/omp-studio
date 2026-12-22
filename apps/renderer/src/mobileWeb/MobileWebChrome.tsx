@@ -18,6 +18,7 @@ type Sheet = "tools" | "more" | null;
 export function MobileWebChrome({
   title, status, sidebarOpen, onToggleSidebar, panelOpen, onClosePanel, onOpenBottom, pageOpen,
   onOpenPalette, onRoute, onToggleTheme, theme, pureChat, onOpenTokenUsage, onOpenPlanUsage,
+  onOpenResidentProcesses, residentProcessesWritable = true,
 }: {
   title: string;
   status: MobileWebStatus | undefined;
@@ -35,8 +36,10 @@ export function MobileWebChrome({
   pureChat: boolean;
   onOpenTokenUsage: () => void;
   onOpenPlanUsage: () => void;
+  onOpenResidentProcesses?: (() => void) | undefined;
+  readonly residentProcessesWritable?: boolean;
 }) {
-  const { resolvedLanguage } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
   const zh = resolvedLanguage === "zh";
   const { definitions, store, preferences } = useDock();
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -78,6 +81,11 @@ export function MobileWebChrome({
     { icon: "history", label: zh ? "对话历史" : "History", run: () => { setSheet(null); onRoute("history"); } },
     ...(!pureChat ? [{ icon: "bot" as IconName, label: "Agent Hub", run: () => { setSheet(null); onRoute("agent-hub"); } }] : []),
     { icon: "sparkles", label: zh ? "模型配置" : "Models", run: () => { setSheet(null); onRoute("model-config"); } },
+    ...(onOpenResidentProcesses === undefined ? [] : [{
+      icon: "pulse" as IconName,
+      label: residentProcessesWritable ? t("residents.title") : `${t("residents.title")} · ${t("residents.mobile.readOnly")}`,
+      run: () => { setSheet(null); onOpenResidentProcesses(); },
+    }]),
     { icon: "settings", label: zh ? "设置" : "Settings", run: () => { setSheet(null); onRoute("settings"); } },
     { icon: "home", label: zh ? "首页" : "Home", run: () => { setSheet(null); onRoute("home"); } },
     { icon: "panel-bottom", label: zh ? "展开底栏" : "Expand bottom panel", run: () => { setSheet(null); onOpenBottom(); } },
@@ -125,6 +133,7 @@ export function MobileWebChrome({
             ) : null}
           </div>
         </div>
+
         <button
           type="button"
           className={`mobile-web-icon-btn${panelOpen ? " is-active" : ""}`}
