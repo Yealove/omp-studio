@@ -5,6 +5,13 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-22
+
+### Fixed
+
+- 修复安装版在工作台持久化布局残留失效 `activeDocumentId` / 焦点 `ownerId` 时一直停在「正在加载工作台」的问题：水合时清理失效焦点并恢复可用的活动文档与视图；预览模式因使用独立内存布局不受影响。
+- Fixed the installed workbench staying on "Loading workbench" when a persisted layout retained a stale `activeDocumentId` or focus `ownerId`: hydration now sanitizes the stale focus and restores a valid active document and view. Preview mode uses a separate in-memory layout and was unaffected.
+
 ## [0.6.1] - 2026-12-22
 
 ### Fixed

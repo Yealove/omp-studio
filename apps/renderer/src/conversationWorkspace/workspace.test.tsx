@@ -467,4 +467,22 @@ describe("conversation workspace", () => {
     expect(store.documentFor(viewId)?.title).toBe("Next chat");
     expect(store.getSnapshot().activeViewId).toBe(viewId);
   });
+  it("repairs a stale activeDocumentId when hydrating a persisted layout", () => {
+    const storage = new Map<string, string>();
+    const backing = { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => void storage.set(key, value) };
+    const store = new ConversationWorkspaceStore(backing);
+    const viewId = store.open(a);
+    const docId = store.documentFor(viewId)!.id;
+    store.flush();
+    const saved = JSON.parse(storage.get(WORKSPACE_STORAGE_KEY)!);
+    saved.activeDocumentId = "deleted-document";
+    saved.activeViewId = null;
+    saved.focus = { state: { activeId: null, ownerId: "deleted-document", order: [] }, recent: [], history: [] };
+    storage.set(WORKSPACE_STORAGE_KEY, JSON.stringify(saved));
+
+    const restored = new ConversationWorkspaceStore(backing);
+    expect(restored.getSnapshot().activeDocumentId).toBe(docId);
+    expect(restored.getSnapshot().activeViewId).toBe(viewId);
+    expect(restored.mountedViews().some(entry => entry.document.id === docId && entry.view?.id === viewId)).toBe(true);
+  });
 });

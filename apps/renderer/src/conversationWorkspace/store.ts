@@ -146,7 +146,24 @@ export class ConversationWorkspaceStore {
             const restoredSnap = legacySnap ? { template: legacySnap.template, members: legacySnap.members, tree: legacySnap.tree ?? snapTree(legacySnap.template, legacySnap.ratios) } : null;
             this.manager.restore({ records, assist: null, snap: cleanSnap(restoredSnap, recordIds) });
           }
-          if (focus) this.windows.restoreCheckpoint(focus);
+          if (focus) {
+            const records = this.manager.getSnapshot().records;
+            const activeId = focus.state.activeId && records.some(record => record.id === focus.state.activeId) ? focus.state.activeId : null;
+            const activeRecord = activeId ? records.find(record => record.id === activeId) : undefined;
+            const ownerId = activeRecord?.content.kind === "conversation" ? activeRecord.content.documentId
+              : focus.state.ownerId && validDocs.has(focus.state.ownerId) ? focus.state.ownerId : null;
+            this.windows.restoreCheckpoint({ ...focus, state: { activeId, ownerId, order: focus.state.order } });
+          }
+          const restoredViews = this.manager.getSnapshot().records.filter(record => record.content.kind === "conversation");
+          const activeDocumentValid = this.metadata.documents.some(doc => doc.id === this.metadata.activeDocumentId);
+          const activeViewValid = this.metadata.activeViewId !== null && restoredViews.some(record => record.id === this.metadata.activeViewId);
+          if (!activeDocumentValid || !activeViewValid) {
+            const fallback = restoredViews.find(record => record.id === this.windows.getSnapshot().activeId)
+              ?? restoredViews.find(record => record.content.documentId === this.metadata.activeDocumentId)
+              ?? restoredViews[0];
+            if (fallback) this.metadata = { ...this.metadata, activeDocumentId: fallback.content.documentId, activeViewId: fallback.id };
+            else if (!activeDocumentValid) this.metadata = { ...this.metadata, activeDocumentId: this.metadata.documents[0]?.id ?? null, activeViewId: null };
+          }
         }
       } catch {}
     }

@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.1** fixes a boot splash that could keep covering an already loaded workbench when the window is occluded or minimized; 0.6.0 added background process management, an off-by-default Host-owned automatic cleanup policy, and a mobile Web More entry. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.1)
+> **0.6.2** fixes the installed workbench staying on "Loading workbench" when a persisted layout carried a stale active document or focus owner; 0.6.1 fixed a boot splash that could stay over an already loaded workbench when the window was occluded or minimized. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.2)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
