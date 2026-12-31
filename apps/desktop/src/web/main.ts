@@ -65,7 +65,7 @@ export async function runWebHost(argv: string[]) {
       };
   if (mode === "help") {
     console.log(
-      "OMP Studio Web\nstart [--renderer <dist>] [--ip <LAN address>]\nstatus | pair | password [--clear] | devices | revoke <id> | rename <id> --name <name>\nlisten --ip <LAN address> | certificate <file> | project <absolute path>\nstop [--force]\n密码从标准输入读取；密码登录与一次性配对码并存。Pass the password on stdin; password sign-in coexists with one-time pairing codes.\n局域网访问需要信任导出的 CA 证书。Trust the exported CA certificate for LAN access.",
+      "OMP Studio Web\nstart [--renderer <dist>] [--ip <LAN address>] [--port <port>]\nstatus | pair | password [--clear] | devices | revoke <id> | rename <id> --name <name>\nlisten [--ip <address>] [--port <port>] | certificate <file> | project <absolute path>\nstop [--force]\n默认监听 0.0.0.0:8560（所有网卡）。Listens on 0.0.0.0:8560 (all interfaces) by default.\n密码从标准输入读取；密码登录与一次性配对码并存。Pass the password on stdin; password sign-in coexists with one-time pairing codes.\n为单个局域网地址启用 HTTPS 后需要信任导出的 CA 证书。HTTPS on a specific LAN address requires trusting the exported CA certificate.",
     );
     return;
   }
@@ -102,7 +102,11 @@ export async function runWebHost(argv: string[]) {
     switch (mode) {
       case "start":
         await client.call("web.enable");
-        if (values.ip) await client.call("web.listen", { ip: values.ip });
+        if (values.ip || values.port)
+          await client.call("web.listen", {
+            ...(values.ip ? { ip: values.ip } : {}),
+            ...(values.port ? { port: Number(values.port) } : {}),
+          });
         result = await client.call("status");
         break;
       case "status":
@@ -143,7 +147,10 @@ export async function runWebHost(argv: string[]) {
         });
         break;
       case "listen":
-        result = await client.call("web.listen", { ip: values.ip });
+        result = await client.call("web.listen", {
+          ...(values.ip ? { ip: values.ip } : {}),
+          ...(values.port ? { port: Number(values.port) } : {}),
+        });
         break;
       case "certificate": {
         const certificate = await client.call<string | undefined>(
@@ -151,7 +158,7 @@ export async function runWebHost(argv: string[]) {
         );
         if (!certificate || !positionals[1])
           throw new Error(
-            "Enable LAN access and supply a certificate output path",
+            "Select a LAN address for HTTPS and supply a certificate output path",
           );
         await writeFile(
           resolve(positionals[1]),

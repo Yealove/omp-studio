@@ -29,6 +29,7 @@ import { windowsPrivateWorkingSets } from "../platform/windows-process-memory.js
 import { watchProcess } from "./process-lifetime.js";
 import { readListenerConfig } from "./host-mode.js";
 import { WebPasswordStore } from "./password.js";
+import { DEFAULT_WEB_PORT } from "./shared.js";
 
 export type SharedHostDesktopHooks = Pick<ProductionHostOptions,
   "pickDirectory" | "openUrl" | "revealDirectory" | "systemFiles" | "onPtyInputWait" | "memoryCredentials"
@@ -158,37 +159,49 @@ export async function startSharedHost(
   };
   type Listener = Awaited<ReturnType<typeof startWebServer>>;
   const configPath = join(stateDirectory, "web", "listener.json");
-  let local: Listener | undefined;
-  let lan: Listener | undefined;
+  let listener: Listener | undefined;
   let promoting: Promise<Listener> | undefined;
-  const enableWeb = async () => {
-    if (local) return local;
+  const startListener = async (ip: string, port: number): Promise<Listener> => {
+    const next = await startWebServer({ ...common, ip, port });
+    if (port > 0) {
+      try {
+        await writeFile(configPath, JSON.stringify({ ip, port: next.port }), { mode: 0o600 });
+      } catch (error) {
+        await next.close();
+        throw error;
+      }
+    }
+    listener = next;
+    return next;
+  };
+  const enableWeb = async (override?: { ip?: string; port?: number }) => {
+    if (listener && !override) return listener;
     // Keep one AuthorityLock, pool and control version through the promotion.
-    promoting ??= startWebServer({ ...common, port: options.port ?? 8560 })
-      .then(server => local = server)
-      .finally(() => { promoting = undefined; });
+    promoting ??= (async () => {
+      const config = await readListenerConfig(configPath);
+      return startListener(
+        override?.ip ?? config.ip ?? "0.0.0.0",
+        override?.port ?? options.port ?? config.port ?? DEFAULT_WEB_PORT,
+      );
+    })().finally(() => { promoting = undefined; });
     return promoting;
   };
   try {
-    if (!options.desktopPid) {
-      await enableWeb();
-      const config = await readListenerConfig(configPath);
-      if (config.ip && lanAddresses().includes(config.ip)) {
-        lan = await startWebServer({ ...common, ip: config.ip,
-          ...(config.port === undefined ? {} : { port: config.port }) });
-      }
-    }
+    if (!options.desktopPid) await enableWeb();
   } catch (error) {
-    await local?.close();
+    await listener?.close();
     await terminals.close();
     await composition.shutdown();
     throw error;
   }
   const status = (): WebStatus => ({
-    origin: local?.origin ?? "",
-    ...(lan ? { lanOrigin: lan.origin, fingerprint: lan.fingerprint! } : {}),
+    origin: listener?.origin ?? "",
+    ip: listener?.ip ?? "0.0.0.0",
+    port: listener?.port ?? options.port ?? DEFAULT_WEB_PORT,
+    secure: listener?.secure ?? false,
+    ...(listener?.fingerprint ? { fingerprint: listener.fingerprint } : {}),
     addresses: lanAddresses(),
-    devices: [...(local?.adapter.devices() ?? []), ...(lan?.adapter.devices() ?? [])],
+    devices: listener?.adapter.devices() ?? [],
     control: control.state,
     password: password.configured,
   });
@@ -254,7 +267,7 @@ export async function startSharedHost(
       };
       switch (action) {
         case "desktop.attach":
-          if (!local && options.desktopPid !== input?.pid)
+          if (!listener && options.desktopPid !== input?.pid)
             throw new Error(desktopText("另一桌面实例正在使用此 Host", "Another desktop owns this Host"));
           desktop = peer;
           desktopConversationViews.registerWindow(peer, true);
@@ -262,7 +275,7 @@ export async function startSharedHost(
         case "desktop.detach":
           if (desktop !== peer) return { stopping: false };
           if (promoting) await promoting.catch(() => {});
-          if (local) return { stopping: false };
+          if (listener) return { stopping: false };
           await prepareStop({ force: true });
           setImmediate(() => void close());
           return { stopping: true };
@@ -308,7 +321,7 @@ export async function startSharedHost(
             contractVersion: CLIENT_CONTRACT_VERSION,
             features: ["desktop.attach", "context.open", "language", "memory.credentials"],
             pid: process.pid, instanceId, authorityEpoch: composition.authority!.authorityEpoch,
-            shared: Boolean(local),
+            shared: Boolean(listener),
           };
         case "control.take":
           if (input?.onlyIfFree && (control.state.owner || version !== control.state.version)) return control.state;
@@ -382,7 +395,7 @@ export async function startSharedHost(
           await enableWeb();
           return status();
         case "web.pair":
-          return (lan ?? await enableWeb()).pair();
+          return (listener ?? await enableWeb()).pair();
         case "web.password.set": {
           if (
             !input ||
@@ -392,51 +405,53 @@ export async function startSharedHost(
             throw new Error("Invalid Web access password request");
           const value = input.password;
           await password.set(value === null ? null : value);
-          await Promise.all([
-            local?.revokePasswordSessions() ?? Promise.resolve(),
-            lan?.revokePasswordSessions() ?? Promise.resolve(),
-          ]);
+          await listener?.revokePasswordSessions();
           return status();
         }
         case "web.revoke":
-          await local?.adapter.revokeDevice(input.id);
-          await lan?.adapter.revokeDevice(input.id);
+          await listener?.adapter.revokeDevice(input.id);
           return;
-        case "web.rename": {
-          const adapter = local?.adapter
-            .devices()
-            .some((row) => row.id === input.id)
-            ? local.adapter
-            : lan?.adapter;
-          await adapter?.renameDevice(input.id, input.name);
+        case "web.rename":
+          await listener?.adapter.renameDevice(input.id, input.name);
           return;
-        }
         case "web.certificate":
-          return lan?.certificate?.toString("base64");
+          return listener?.certificate?.toString("base64");
         case "web.listen": {
           if (changingListener)
             throw new Error(desktopText("网络访问正在切换，请稍候", "Network access is already changing"));
           changingListener = true;
           try {
-            if (input.ip) await enableWeb();
-            const next = input.ip
-              ? await startWebServer({
-                  ...common,
-                  ip: input.ip,
-                  port: input.port,
-                })
-              : undefined;
-            await lan?.close();
-            lan = next;
-            await writeFile(
-              configPath,
-              JSON.stringify(
-                lan
-                  ? { ip: input.ip, port: Number(new URL(lan.origin).port) }
-                  : {},
-              ),
-              { mode: 0o600 },
-            );
+            const config = await readListenerConfig(configPath);
+            const ip = typeof input?.ip === "string" && input.ip.trim()
+              ? input.ip.trim()
+              : listener?.ip ?? config.ip ?? "0.0.0.0";
+            const port = input?.port === undefined
+              ? listener?.port ?? options.port ?? config.port ?? DEFAULT_WEB_PORT
+              : Number(input.port);
+            if (!Number.isInteger(port) || port < 1 || port > 65535)
+              throw new Error(desktopText("端口必须是 1 到 65535 的整数", "Port must be an integer between 1 and 65535"));
+            const previous = listener;
+            if (previous && previous.ip === ip && previous.port === port) return status();
+            if (previous && previous.port !== port) {
+              // A new port can bind beside the old listener; only close after the new one is ready.
+              await startListener(ip, port);
+              await previous.close();
+              return status();
+            }
+            // Reusing the same port needs the previous socket released first; restore it if the new bind fails.
+            await previous?.close();
+            try {
+              await startListener(ip, port);
+            } catch (error) {
+              if (previous) {
+                try {
+                  await startListener(previous.ip, previous.port);
+                } catch {
+                  listener = undefined;
+                }
+              }
+              throw error;
+            }
             return status();
           } finally {
             changingListener = false;
@@ -500,15 +515,14 @@ export async function startSharedHost(
       }
     };
   }).catch(async (error) => {
-    await lan?.close();
-    await local?.close();
+    await listener?.close();
     await terminals.close();
     await composition.shutdown();
     throw error;
   });
   const owner = options.desktopPid ? watchProcess(options.desktopPid) : undefined;
   const watch = owner ? setInterval(() => {
-    if (local) { owner.close(); clearInterval(watch); }
+    if (listener) { owner.close(); clearInterval(watch); }
     else if (!promoting && !owner.alive()) void close();
   }, 1000).unref() : undefined;
   async function prepareStop(input?: { force?: boolean; update?: boolean }, onShutdownStarted?: () => void) {
@@ -536,8 +550,7 @@ export async function startSharedHost(
     closing ??= (async () => {
       offRemoteEvents();
       await promoting?.catch(() => {});
-      await lan?.close();
-      await local?.close();
+      await listener?.close();
       await terminals.close();
       offOwner();
       await composition.shutdown();

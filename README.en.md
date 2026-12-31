@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.2** fixes the installed workbench staying on "Loading workbench" when a persisted layout carried a stale active document or focus owner; 0.6.1 fixed a boot splash that could stay over an already loaded workbench when the window was occluded or minimized. Bundled Runtime remains `19.5.0-studio.40`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.2)
+> **0.6.3** adds local Skill import, SHA-256 host-key confirmation on first SSH connection, and Web access listening on all interfaces by default (`0.0.0.0:8560`) with a configurable port and address switching; bundled Runtime moves to `19.5.0-studio.41` with the Command Code session header fix. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.3)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
@@ -65,7 +65,7 @@ This project is a modified fork of [the-snowpear/omp-studio](https://github.com/
 |---|---|
 | Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19` (commit `c0167fb`) |
 | Runtime upstream | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0` (commit `a5f826f`) |
-| Shipped Runtime | `19.5.0-studio.40`: Studio overlay + seam patches, built and signed in this repository |
+| Shipped Runtime | `19.5.0-studio.41`: Studio overlay + seam patches, built and signed in this repository |
 
 
 How sync works: upstream changes that merge cleanly are taken through ordinary merges. Studio-owned files live only in `omp-patch/overlay/`, and edits to existing upstream files live only in `omp-patch/patches/*.patch`, maintained with `omp:overlay:apply` and `omp:patches:regen`; `studio-*` tests travel with the overlay.
@@ -75,12 +75,12 @@ How sync works: upstream changes that merge cleanly are taken through ordinary m
 | Area | Change |
 |---|---|
 | Releases and Runtime | Runtime is built, signed and published here, with a fork-trusted signing key; desktop builds update from this repository's releases instead of upstream artifacts |
-| Remote and containers | Attach existing dev containers as remote targets; report the real cause of container startup failures; recognize remote drafts and dictation on the local Runtime |
+| Remote and containers | Confirm SSH host SHA-256 fingerprints on first connection; attach existing dev containers as remote targets; report the real cause of container startup failures; recognize remote drafts and dictation on the local Runtime |
 | Git | Project repositories dock panel; Git / GitHub panels scoped to subprojects; manual refresh for grouped repositories |
 | Sidebar and workbench | Tabbed left panel switching between the project page and tool tabs; grouping by execution environment; forked conversations nested under their source; session transfer, sidebar ordering and project rename; auto-expand single-child folder chains in Explorer |
 | Usage and models | Plan quotas in the token usage popup (scoped to the conversation's provider, cached refresh, localized reset countdowns); mobile More → Usage offers Token usage, Plan usage and Usage statistics; provider API keys and credentials stay in sync when saving models |
 | Diagnostics and updates | Conversation open / first-paint latency tracing; renderer performance sample validation; reload the main window from the tray; local Runtime update script |
-| Web | Optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work; `/m` phone/tablet layout; browser notifications for task completion and other notices, including a Service Worker path for mobile browsers |
+| Web | All-interface listening by default with a fixed port and switching between HTTP on all interfaces, HTTPS on one LAN address or loopback; optional access password for the Web workbench, and opening the desktop's connected SSH / WSL / container targets through it; pairing codes still work; `/m` phone/tablet layout; browser notifications for task completion and other notices, including a Service Worker path for mobile browsers |
 | Conversation and input | Customizable quick-send buttons with reordering in Settings; a mobile conversation minimap with drag scrubbing and a bottom timeline sheet; automatic mobile composer folding after send or upward scroll while keeping Back to latest visible |
 | Processes and resources | Local resident conversation status, memory, idle time and batch stop (protected instances cannot stop); a Host-owned automatic cleanup policy in Settings, off by default; mobile Web More entry, read-only without control |
 | Conversation content | HTML code blocks preview on demand in an isolated iframe; source stays the default, scripts run only on request and cannot reach the network or same-origin storage |
@@ -253,7 +253,7 @@ Open a terminal in the extracted directory and run the commands for your platfor
 ./omp-studio-web pair
 ```
 
-The default local address is `http://127.0.0.1:8560`. Open the link printed by `pair`, review the authorization scope, and confirm pairing. The link expires after **60 seconds**; run `pair` again if needed. The remaining examples use macOS / Linux commands; on Windows, replace `./omp-studio-web` with `.\omp-studio-web.cmd`.
+The service listens on all interfaces at `0.0.0.0:8560` (HTTP) by default, with `http://127.0.0.1:8560` for local access; use `start --port <port>` to set a fixed port (1–65535). Open the link printed by `pair`, review the authorization scope, and confirm pairing. The link expires after **60 seconds**; run `pair` again if needed. The remaining examples use macOS / Linux commands; on Windows, replace `./omp-studio-web` with `.\omp-studio-web.cmd`.
 
 ### 2 · Open a project and start working
 
@@ -263,17 +263,17 @@ A paired browser can reconnect after a refresh or Host restart. To switch device
 
 ### 3 · Connect from other devices on your LAN
 
-Replace the example IP with the Host machine's actual LAN address:
+All interfaces are reachable by default, so LAN devices can open the HTTP link printed by `pair`; because LAN access is open by default, set an access password or authorize devices only through one-time pairing codes. To enable HTTPS on one interface, replace the example IP with the Host machine's actual LAN address:
 
 ```bash
-./omp-studio-web listen --ip 192.168.1.20
+./omp-studio-web listen --ip 192.168.1.20 --port 8560
 ./omp-studio-web certificate OMP-Studio-CA.cer
 ./omp-studio-web pair
 ```
 
-Transfer the exported CA certificate to your computer, tablet, or phone through a trusted channel. Install and trust it, then open the **HTTPS link** printed by `pair`. In the desktop app, **Web access** at the bottom right also provides address selection, certificate export, and pairing, along with the certificate's SHA-256 fingerprint for verification.
+Transfer the exported CA certificate to your computer, tablet, or phone through a trusted channel. Install and trust it, then open the **HTTPS link** printed by `pair`. In the desktop app, **Web access** at the bottom right also sets a fixed port, selects all interfaces (HTTP), one LAN address (HTTPS) or loopback, exports the certificate, pairs devices, and shows the certificate's SHA-256 fingerprint for verification.
 
-Run `./omp-studio-web devices` to list devices and `./omp-studio-web revoke <device-id>` to revoke access. Run `./omp-studio-web listen` without `--ip` to disable LAN access. This feature shares a single system account's workbench locally or over a LAN.
+Run `./omp-studio-web devices` to list devices and `./omp-studio-web revoke <device-id>` to revoke access. Run `./omp-studio-web listen --ip 127.0.0.1` to restrict listening to loopback; `listen` without `--ip` switches back to all interfaces. This feature shares a single system account's workbench locally or over a LAN.
 
 ### 4 · Check status, stop, and upgrade
 

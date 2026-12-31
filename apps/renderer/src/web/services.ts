@@ -139,6 +139,9 @@ export async function installBrowserServices(
       );
       return {
         origin: location.origin,
+        ip: location.hostname,
+        port: Number(location.port) || (location.protocol === "https:" ? 443 : 80),
+        secure: location.protocol === "https:",
         devices: await request<WebDevice[]>("devices"),
         control,
         password: control.password === true,

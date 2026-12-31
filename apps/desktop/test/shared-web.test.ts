@@ -10,6 +10,7 @@ import { StudioClientImpl } from "@omp-studio/client";
 import { StudioHostClientFacade, createDefaultHostDiagnosticsFactory } from "@omp-studio/host-client-api";
 import type { CatalogChangeEvent, HostBackend } from "@omp-studio/studio-host";
 import { startWebServer, lanAddresses } from "../src/web/server.js";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { HostControl } from "../src/web/control.js";
 import { SharedTerminals } from "../src/web/terminals.js";
@@ -550,4 +551,55 @@ test("serves the mobile workbench entry at /m without changing the desktop entry
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Mobile workbench/);
   }
+});
+
+test("default Web listener binds 0.0.0.0 on a fixed port and accepts every local interface", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "studio-web-all-"));
+  await writeFile(join(directory, "web.html"), "<!doctype html><title>All NICs</title>");
+  const host = {
+    bootstrap: async () => ({ contractVersion: 2 }),
+    query: async () => ({ ok: true }),
+    subscribe: () => () => {},
+    close: async () => {},
+  } as unknown as ClientTransport;
+  const terminals = new SharedTerminals(async () => directory, {
+    spawn: () => {
+      throw new Error("No terminal needed");
+    },
+  });
+  const port = 38560;
+  const server = await startWebServer({
+    host,
+    control: new HostControl(),
+    terminals,
+    stateDirectory: directory,
+    rendererDirectory: directory,
+    port,
+  });
+  t.after(async () => {
+    await server.close();
+    terminals.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  assert.equal(server.ip, "0.0.0.0");
+  assert.equal(server.port, port);
+  assert.equal(server.secure, false);
+  assert.equal((await fetch(server.origin)).status, 200);
+  const lan = lanAddresses()[0];
+  if (lan) {
+    const lanOrigin = `http://${lan}:${port}`;
+    assert.equal((await fetch(lanOrigin)).status, 200);
+    assert.ok((await server.pair()).url.startsWith(lanOrigin));
+  }
+  const foreignStatus = await new Promise<number>((resolve, reject) => {
+    const request = httpRequest(`${server.origin}/`, {
+      headers: { Host: `example.com:${port}` },
+    }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode!));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+  assert.equal(foreignStatus, 403);
 });

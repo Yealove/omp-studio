@@ -6,6 +6,7 @@ import { DisassemblerPane } from "./capabilities/DisassemblerPane";
 import { SkillsharePane } from "./skillshare/SkillsharePane";
 import { loadLearnedSkills, loadRuntimeSkills, mergeRuntimeSkills, useRuntimeSkillsRefresh } from "./skills/runtimeSkills";
 import { ForgetSkillDialog } from "./skills/ForgetSkillDialog";
+import { SkillImportDialog } from "./skills/SkillImportDialog";
 import { ManagedSkillProvenance } from "./skills/ManagedSkillProvenance";
 import { lazyPanel } from "./DeferredPanel";
 const ResourcesPane = lazyPanel(() => import("./capabilities/ResourcesPane").then(module => ({ default: module.ResourcesPane })));
@@ -300,6 +301,7 @@ export function CapabilitiesPage({
   const loadErrorText = loadError && (typeof loadError === "string" ? loadError : t(loadError.key, loadError.params));
   const [highlight, setHighlight] = useState<string | null>(null);
   const [flash, setFlash] = useState<LocalizedMessage | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [pluginBusy, setPluginBusy] = useState<ReadonlySet<string>>(new Set());
   const [skillBusy, setSkillBusy] = useState<ReadonlySet<string>>(new Set());
   const [mcpBusy, setMcpBusy] = useState<ReadonlySet<string>>(new Set());
@@ -311,7 +313,6 @@ export function CapabilitiesPage({
 
   /** Tooltips / hints for placeholder controls; resolved at render time. */
   const CONTRACT = {
-    create: t("capabilities.createNotImplemented"),
     view: t("capabilities.viewNotImplemented"),
     remove: t("capabilities.removeNotImplemented"),
     plugin: t("capabilities.pluginNotImplemented"),
@@ -1103,6 +1104,15 @@ export function CapabilitiesPage({
           if (preview) setPreviewSkillOverrides(current => ({ ...current, [forgetting]: null }));
         }}
       /> : null}
+      {importOpen ? <SkillImportDialog client={client}
+        existingNames={preview ? [] : skills.map(skill => skill.name)}
+        onImported={name => {
+          if (preview) return;
+          toast(t("capabilities.importSkillSuccess", { name }));
+          void refreshCurrent.current?.();
+        }}
+        onClose={() => setImportOpen(false)}
+      /> : null}
       <div className="cap-page-heading">
         <div>
           <h1>{t("capabilities.pageTitle")}</h1>
@@ -1115,7 +1125,9 @@ export function CapabilitiesPage({
         {tab === "skills" || tab === "plugins" ? <div className="cap-page-actions"><button type="button" className="btn outline" onClick={() => void revealSkillRoot()}>
           <Icon name="folder" extra="sm" />{t("capabilities.openSourceDir")}
         </button>
-        <Disabled className="btn primary" tip={CONTRACT.create}><Icon name="plus" extra="sm" />{t("capabilities.createSkill")}</Disabled></div> : null}
+        <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
+          <Icon name="plus" extra="sm" />{t("capabilities.importSkill")}
+        </button></div> : null}
       </div>
       <ToastHost
         message={mcpTesting.size > 0 ? t("capabilities.mcpTesting", { name: [...mcpTesting].join(", ") }) : typeof flash === "string" ? flash : flash ? t(flash.key, flash.params) : null}

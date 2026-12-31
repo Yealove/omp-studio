@@ -1,0 +1,35 @@
+/* Local Skill import dialog (SkillImportDialog.tsx). */
+.skill-import-modal { width: min(520px, calc(100vw - 32px)); padding: var(--sp-20) var(--sp-24) var(--sp-16); }
+.si-head { display: flex; align-items: center; gap: var(--sp-12); }
+.si-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-8);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.skill-import-modal h2 { margin: 0; font-size: calc(17px * var(--text-font-scale)); }
+.si-hint { margin: var(--sp-10) 0 0; color: var(--text-3); font-size: var(--fs-12); line-height: 1.5; }
+.si-pick-row { display: flex; align-items: center; gap: var(--sp-10); margin-top: var(--sp-14); }
+.si-details {
+  display: grid;
+  gap: var(--sp-10);
+  margin-top: var(--sp-14);
+  padding: var(--sp-12);
+  border: 1px solid var(--border);
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+}
+.si-facts { display: grid; gap: var(--sp-6); margin: 0; font-size: var(--fs-12); }
+.si-facts > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: var(--sp-8); }
+.si-facts dt { color: var(--text-3); }
+.si-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.si-check { display: flex; align-items: center; gap: var(--sp-8); color: var(--text-2); font-size: var(--fs-12); cursor: pointer; }
+.si-check input { accent-color: var(--accent); }
+.si-demo { margin: 0; padding: var(--sp-6) var(--sp-10); border-radius: var(--r-6); background: var(--accent-softer); color: var(--accent); font-size: var(--fs-11); }
+.si-conflict { margin: 0; padding: var(--sp-6) var(--sp-10); border-radius: var(--r-6); background: var(--amber-soft); color: var(--amber); font-size: var(--fs-11); }
+.si-error { margin: var(--sp-12) 0 0; padding: var(--sp-6) var(--sp-10); border-radius: var(--r-6); background: var(--red-soft); color: var(--red); font-size: var(--fs-12); }
+.skill-import-modal .dk-actions { margin-top: var(--sp-18); padding: 0; border-top: 0; justify-content: flex-end; }

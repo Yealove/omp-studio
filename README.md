@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.2** 修复安装版在持久化布局残留失效活动文档 / 焦点时一直停在「正在加载工作台」的问题；0.6.1 修复窗口被遮挡或最小化时启动画面不撤下。内置 Runtime 保持 `19.5.0-studio.40`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.2)
+> **0.6.3** 新增从本机导入 Skill、首次 SSH 连接的主机密钥 SHA-256 指纹确认，Web 访问默认监听所有网卡（`0.0.0.0:8560`）并支持固定端口与地址切换；内置 Runtime 升至 `19.5.0-studio.41`，修复 Command Code 对话请求的会话头。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.3)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 
@@ -65,7 +65,7 @@
 |---|---|
 | Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19`（commit `c0167fb`） |
 | Runtime 上游 | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0`（commit `a5f826f`） |
-| 随应用分发 | Runtime `19.5.0-studio.40`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
+| 随应用分发 | Runtime `19.5.0-studio.41`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
 
 
 同步方式：能直接合入的上游改动走普通合并；Studio 对上游文件的新增改动只放在 `omp-patch/overlay/`，对上游已有文件的接缝改动只放在 `omp-patch/patches/*.patch`，由 `omp:overlay:apply` 与 `omp:patches:regen` 维护，`studio-*` 测试随 overlay 一起维护。
@@ -75,12 +75,12 @@
 | 领域 | 改动 |
 |---|---|
 | 发布与 Runtime | 由本仓库构建、签名并发布 Runtime，自带 fork 信任的签名公钥；桌面版从本仓库 Release 下载更新，不依赖上游发布产物 |
-| 远程与容器 | 把已存在的 dev container 作为远程目标附加；区分容器启动失败的真实原因；远程草稿与听写在本地 Runtime 上识别 |
+| 远程与容器 | 首次连接 SSH 主机时确认其 SHA-256 主机密钥指纹；把已存在的 dev container 作为远程目标附加；区分容器启动失败的真实原因；远程草稿与听写在本地 Runtime 上识别 |
 | Git | 新增项目仓库 dock 面板；Git / GitHub 面板按子项目作用域；分组仓库支持手动刷新 |
 | 侧栏与工作台 | 左侧栏改为标签页，在项目页与工具页间切换；按执行环境分组；分叉对话收在来源会话下；会话转移、侧栏排序与项目重命名；Explorer 单链目录自动展开 |
 | 用量与模型 | Token 用量弹窗展示套餐额度（按会话供应商作用域、缓存刷新、重置倒计时本地化）；移动端「更多 → 用量」提供 Token 用量、套餐用量与用量统计；保存模型时同步供应商 API Key 与凭据 |
 | 诊断与更新 | 对话打开与首次绘制耗时追踪；渲染层性能采样校验；托盘菜单重载主窗口；本地 Runtime 更新脚本 |
-| Web | Web 工作台支持可选访问密码，并可经桌面端打开其已连接的 SSH / WSL / 容器工作位置；保留配对码登录；`/m` 手机 / 平板布局；任务完成等浏览器通知（含移动浏览器 Service Worker 路径） |
+| Web | 默认监听所有网卡并支持固定端口与按网卡切换 HTTP / HTTPS / 仅限本机；Web 工作台支持可选访问密码，并可经桌面端打开其已连接的 SSH / WSL / 容器工作位置；保留配对码登录；`/m` 手机 / 平板布局；任务完成等浏览器通知（含移动浏览器 Service Worker 路径） |
 | 对话与输入 | 可自定义快捷发送按钮并在设置中排序；移动端对话 minimap 支持拖动快滑与底部时间线；移动端输入框发送或上滑后自动折叠，折叠时保留「回到最新」 |
 | 后台进程与资源 | 本机常驻对话的状态、内存、空闲时长与批量停止（受保护实例不可停）；设置中 Host 侧自动清理策略，默认关闭；移动端 Web「更多」入口，未接管只读 |
 | 对话内容 | 对话中的 HTML 代码块按需创建隔离 iframe 预览，默认源码、脚本需显式运行且不可访问网络或同源存储 |
@@ -253,7 +253,7 @@ xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"
 ./omp-studio-web pair
 ```
 
-默认本机地址为 `http://127.0.0.1:8560`。打开 `pair` 输出的链接，确认授权范围并点击配对；链接有效期为 **60 秒**，过期后重新运行 `pair`。后续命令以 macOS / Linux 为例，Windows 将 `./omp-studio-web` 换成 `.\omp-studio-web.cmd`。
+默认监听所有网卡 `0.0.0.0:8560`（HTTP），本机入口为 `http://127.0.0.1:8560`；可用 `start --port <端口>` 指定固定端口（1–65535）。打开 `pair` 输出的链接，确认授权范围并点击配对；链接有效期为 **60 秒**，过期后重新运行 `pair`。后续命令以 macOS / Linux 为例，Windows 将 `./omp-studio-web` 换成 `.\omp-studio-web.cmd`。
 
 ### 2 · 打开项目并开始使用
 
@@ -263,17 +263,17 @@ xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"
 
 ### 3 · 从局域网其他设备访问
 
-将示例 IP 换成 Host 机器实际的局域网地址：
+默认监听所有网卡，局域网内设备可直接访问 `pair` 输出的 HTTP 链接；由于默认开放局域网，建议设置访问密码或仅通过一次性配对码授权设备。如需为单个网卡启用 HTTPS，将示例 IP 换成 Host 机器实际的局域网地址：
 
 ```bash
-./omp-studio-web listen --ip 192.168.1.20
+./omp-studio-web listen --ip 192.168.1.20 --port 8560
 ./omp-studio-web certificate OMP-Studio-CA.cer
 ./omp-studio-web pair
 ```
 
-通过可信方式把导出的 CA 证书传到自己的电脑、平板或手机，安装并信任后，再打开 `pair` 输出的 **HTTPS 链接**。使用桌面程序时，也可以从右下角的 **Web 访问** 完成地址选择、证书导出与配对，并核对证书 SHA-256 指纹。
+通过可信方式把导出的 CA 证书传到自己的电脑、平板或手机，安装并信任后，再打开 `pair` 输出的 **HTTPS 链接**。使用桌面程序时，也可以从右下角的 **Web 访问** 设置固定端口、选择所有网卡（HTTP）/ 单个局域网地址（HTTPS）/ 仅限本机、导出证书与配对，并核对证书 SHA-256 指纹。
 
-用 `./omp-studio-web devices` 查看设备，`./omp-studio-web revoke <device-id>` 撤销授权。运行不带 `--ip` 的 `./omp-studio-web listen` 可关闭局域网访问。本功能面向本机或局域网内同一系统账户的工作台共享。
+用 `./omp-studio-web devices` 查看设备，`./omp-studio-web revoke <device-id>` 撤销授权。运行 `./omp-studio-web listen --ip 127.0.0.1` 仅监听本机；不带 `--ip` 则切回所有网卡监听。本功能面向本机或局域网内同一系统账户的工作台共享。
 
 ### 4 · 查看状态、停止与升级
 

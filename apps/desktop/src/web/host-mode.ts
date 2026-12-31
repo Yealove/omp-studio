@@ -13,7 +13,11 @@ async function readWebState(path: string): Promise<unknown> {
 
 export async function readListenerConfig(path: string): Promise<{ ip?: string; port?: number }> {
   const config = await readWebState(path) as { ip?: string; port?: number } | undefined;
-  return typeof config?.ip === "string" && config.ip.trim() ? config : {};
+  const ip = typeof config?.ip === "string" && config.ip.trim() ? config.ip.trim() : undefined;
+  const port = typeof config?.port === "number" && Number.isInteger(config.port) && config.port > 0 && config.port <= 65535
+    ? config.port
+    : undefined;
+  return ip ? { ip, ...(port === undefined ? {} : { port }) } : {};
 }
 
 export async function readPairedDevices(path: string): Promise<RememberedWebSession[]> {

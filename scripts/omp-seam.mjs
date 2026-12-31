@@ -120,6 +120,7 @@ export const SEAM_GROUPS = Object.freeze([
 			"packages/coding-agent/src/session/session-entries.ts",
 			"packages/coding-agent/src/utils/file-mentions.ts",
 			"packages/coding-agent/src/autocomplete/mentions/sources/files.ts",
+			"packages/ai/src/providers/inference-headers.ts",
 			"packages/ai/src/providers/anthropic.ts",
 			"packages/ai/test/anthropic-fable-request-shaping.test.ts",
 			"packages/ai/test/anthropic-server-compaction.test.ts",

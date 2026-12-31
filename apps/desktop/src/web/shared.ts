@@ -15,10 +15,17 @@ export interface WebDevice {
   lastSeenAt: number;
 }
 
+export const DEFAULT_WEB_PORT = 8560;
+
 export interface WebStatus {
   deviceId?: string;
+  /** Concrete URL for this browser; pairing uses a LAN address when one exists. */
   origin: string;
-  lanOrigin?: string;
+  /** Bind address. `0.0.0.0` listens on every network interface. */
+  ip: string;
+  port: number;
+  /** HTTPS is used when bound to a specific LAN address; `0.0.0.0` uses HTTP. */
+  secure: boolean;
   fingerprint?: string;
   addresses: string[];
   devices: WebDevice[];
@@ -37,7 +44,7 @@ export interface WebAccessApi {
   setPassword?(password: string | null): Promise<void>;
   revoke(id: string): Promise<void>;
   rename(id: string, name: string): Promise<void>;
-  listen(ip?: string): Promise<WebStatus>;
+  listen(input?: { ip?: string; port?: number }): Promise<WebStatus>;
   exportCertificate(): Promise<boolean>;
   onControl(listener: (state: ControlState) => void): () => void;
 }

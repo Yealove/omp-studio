@@ -129,8 +129,9 @@ export interface WebServerOptions {
 export async function startWebServer(options: WebServerOptions) {
   const root = await realpath(options.rendererDirectory);
   await readFile(join(root, "web.html"));
-  const ip = options.ip ?? "127.0.0.1";
-  const secure = ip !== "127.0.0.1";
+  const ip = options.ip ?? "0.0.0.0";
+  const wildcard = ip === "0.0.0.0";
+  const secure = !wildcard && ip !== "127.0.0.1";
   if (secure && !lanAddresses().includes(ip))
     throw new Error(desktopText("请选择此主机上的网络地址", "Select an address belonging to this Host"));
   const storage = join(options.stateDirectory, "web");
@@ -152,18 +153,34 @@ export async function startWebServer(options: WebServerOptions) {
     });
   });
   const address = server.address() as { port: number };
-  const origin = `${secure ? "https" : "http"}://${ip}:${address.port}`;
+  const scheme = secure ? "https" : "http";
+  const localHost = secure ? ip : "127.0.0.1";
+  const origin = `${scheme}://${localHost}:${address.port}`;
+  const allowedHosts = new Set([`${localHost}:${address.port}`]);
+  if (wildcard) {
+    for (const candidate of [...lanAddresses(), "0.0.0.0", "localhost", "::1"])
+      allowedHosts.add(`${candidate.includes(":") ? `[${candidate}]` : candidate}:${address.port}`);
+  } else if (!secure) {
+    allowedHosts.add(`localhost:${address.port}`);
+    allowedHosts.add(`[::1]:${address.port}`);
+  }
+  const allowedOrigins = [...allowedHosts].map(host => `${scheme}://${host}`);
+  // Pairing and HTML preview links must point to a reachable LAN address when
+  // listening on all interfaces; loopback stays available for this browser.
+  const advertiseOrigin = wildcard
+    ? `${scheme}://${lanAddresses()[0] ?? localHost}:${address.port}`
+    : origin;
   let saving = Promise.resolve();
   // The adapter has no target routing; HTML preview resources use this Host connection.
   // Bind lazily: minimal Hosts (such as shared-web bootstrap fixtures) may omit query.
   const htmlPreview = new HtmlPreviewResources(
     () => ({ query: options.host.query.bind(options.host) as unknown as Pick<ClientTransport, "query">["query"] }),
-    run => `${origin}/api/web/html-preview/${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`,
+    run => `${advertiseOrigin}/api/web/html-preview/${run.id}/${encodePreviewUrlPath(run.entryUrlPath)}`,
   );
   const adapter = new LoopbackWebAdapter({
     ...(options.openView ? { openView: options.openView } : {}),
     host: options.host,
-    origins: [origin],
+    origins: allowedOrigins,
     secure,
     cookieName: `studio_web_${createHash("sha256").update(options.stateDirectory).digest("hex").slice(0, 12)}`,
     sessionTtlMs: 400 * 24 * 60 * 60 * 1000,
@@ -215,6 +232,9 @@ export async function startWebServer(options: WebServerOptions) {
   };
   const api = {
     origin,
+    ip,
+    port: address.port,
+    secure,
     fingerprint: material
       ? new X509Certificate(material.authority).fingerprint256
       : undefined,
@@ -224,7 +244,7 @@ export async function startWebServer(options: WebServerOptions) {
     adapter,
     async pair() {
       adapter.rotatePairingCode();
-      const url = `${origin}/#pair=${adapter.pairingCode}`;
+      const url = `${advertiseOrigin}/#pair=${adapter.pairingCode}`;
       return {
         url,
         expiresAt: adapter.pairingExpiresAt,
@@ -250,7 +270,7 @@ export async function startWebServer(options: WebServerOptions) {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    if (req.headers.host !== new URL(origin).host)
+    if (!allowedHosts.has((req.headers.host ?? "").toLowerCase()))
       return sendJson(res, 403, { error: "forbidden" });
     const path = new URL(req.url ?? "/", origin).pathname;
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -533,7 +553,7 @@ export async function startWebServer(options: WebServerOptions) {
   server.on("upgrade", (req, socket, head) => {
     const path = new URL(req.url ?? "/", origin).pathname;
     if (
-      req.headers.host !== new URL(origin).host ||
+      !allowedHosts.has((req.headers.host ?? "").toLowerCase()) ||
       !["/api/v1/events", "/api/web/events"].includes(path) ||
       !adapter.authenticateWebSocket(req)
     ) {

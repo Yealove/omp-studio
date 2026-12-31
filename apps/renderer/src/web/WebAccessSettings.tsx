@@ -81,7 +81,7 @@ export function WebAccessSettings() {
   return <SettingSection title={zh ? "Web 访问" : "Web access"}>
     <SettingRow
       label={zh ? "设备与控制权" : "Devices and control"}
-      desc={zh ? "管理配对设备、局域网访问和当前控制权。隐藏控制条后仍可从这里打开。" : "Manage paired devices, LAN access and control. This entry remains available when the control bar is hidden."}
+      desc={zh ? "管理配对设备、所有网卡监听（默认 0.0.0.0）、固定端口与当前控制权。隐藏控制条后仍可从这里打开。" : "Manage paired devices, all-interface listening (0.0.0.0 by default), the fixed port and control. This entry remains available when the control bar is hidden."}
       source={available ? null : "unavailable"}
       {...(!available ? { reason } : {})}
     >

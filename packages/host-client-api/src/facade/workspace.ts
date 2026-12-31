@@ -66,7 +66,7 @@ const COMMAND_NAMES: ReadonlySet<CommandName> = new Set([
   "fs.directory.create", "fs.rename", "fs.trash",
   "workspace.file.create", "workspace.directory.create", "artifacts.saveText",
   "artifacts.delete", "plugins.setEnabled", "skills.setEnabled",
-  "skills.reveal", "skills.revealRoot", "mcp.setInstructions",
+  "skills.reveal", "skills.revealRoot", "skills.import", "mcp.setInstructions",
   "mcp.setEnabled", "mcp.refresh", "mcp.test",
   "agents.definition.upsert", "agents.definition.delete", "agents.definition.configure",
   "git.execute", "github.execute",
@@ -385,9 +385,10 @@ export class WorkspaceFacade {
       case "plugins.setEnabled":
       case "skills.setEnabled":
       case "skills.reveal":
-      case "skills.revealRoot": {
+      case "skills.revealRoot":
+      case "skills.import": {
         return this.#commandExtensibility(
-          request as ClientCommandRequest<"plugins.setEnabled" | "skills.setEnabled" | "skills.reveal" | "skills.revealRoot">,
+          request as ClientCommandRequest<"plugins.setEnabled" | "skills.setEnabled" | "skills.reveal" | "skills.revealRoot" | "skills.import">,
         );
       }
       case "mcp.setInstructions":
@@ -587,7 +588,7 @@ export class WorkspaceFacade {
    * disk mutations and never require a Runtime snapshot.
    */
   async #commandExtensibility(
-    request: ClientCommandRequest<"plugins.setEnabled" | "skills.setEnabled" | "skills.reveal" | "skills.revealRoot">,
+    request: ClientCommandRequest<"plugins.setEnabled" | "skills.setEnabled" | "skills.reveal" | "skills.revealRoot" | "skills.import">,
   ): Promise<ClientCommandAccepted> {
     const service = this.#context.options.extensibility;
     if (
@@ -604,6 +605,9 @@ export class WorkspaceFacade {
         case "skills.setEnabled": return service.setSkillEnabled(request.input as never);
         case "skills.reveal": return service.revealSkill(request.input as never);
         case "skills.revealRoot": return service.revealSkillRoot(request.input as never);
+        case "skills.import":
+          if (service.importSkill === undefined) throw clientError("CAPABILITY_UNAVAILABLE", "skills.import is not available: no skill import adapter is wired");
+          return service.importSkill(request.input as never);
       }
     }, { onSettled: () => this.#context.options.projectReads?.invalidate("skills", "mcp", "agents.definitions") });
   }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { usePreviewMode } from "../preview/PreviewContext";
-import type { WebStatus } from "../../../desktop/src/web/shared";
+import { DEFAULT_WEB_PORT, type WebStatus } from "../../../desktop/src/web/shared";
 import { webAccessPreview } from "../preview/webAccessPreview";
 import { updateControlState } from "./controlState";
 import { useWebAccessUi } from "./WebAccessContext";
@@ -27,6 +27,7 @@ export function WebAccess() {
   const [previewControl, setPreviewControl] = useState(false);
   const [editingDevice, setEditingDevice] = useState<string | null>(null);
   const [deviceDraft, setDeviceDraft] = useState("");
+  const [portDraft, setPortDraft] = useState(String(DEFAULT_WEB_PORT));
   useEffect(() => {
     if (!open) return;
     const close = (event: KeyboardEvent) => {
@@ -49,7 +50,6 @@ export function WebAccess() {
   useEffect(() => {
     if (state) updateControlState(state.control, state.deviceId);
   }, [state]);
-  if (!api && !preview) return null;
   const fixture = webAccessPreview(zh);
   const model = preview
     ? {
@@ -62,6 +62,15 @@ export function WebAccess() {
           })),
       }
     : state;
+  useEffect(() => {
+    if (model?.port !== undefined) setPortDraft(String(model.port));
+  }, [model?.port]);
+  if (!api && !preview) return null;
+  const portValue = Number(portDraft);
+  const portValid = Number.isInteger(portValue) && portValue >= 1 && portValue <= 65535;
+  const applyListen = (input?: { ip?: string; port?: number }): void => {
+    void run(() => preview ? Promise.resolve() : api!.listen(input));
+  };
   const controlling = preview
     ? previewControl
     : state?.deviceId !== undefined && model?.control.owner?.id === state.deviceId;
@@ -150,8 +159,8 @@ export function WebAccess() {
             </header>
             <p className="web-help">
               {zh
-                ? "已配对设备共享项目与会话。每次由一个设备控制写入和终端。"
-                : "Paired devices share projects and conversations. One device controls changes and terminal input at a time."}
+                ? "默认监听所有网卡（0.0.0.0）并固定端口。已配对设备共享项目与会话；每次由一个设备控制写入和终端。"
+                : "Listens on all interfaces (0.0.0.0) with a fixed port. Paired devices share projects and conversations; one device controls changes and terminal input at a time."}
             </p>
             <div className="web-dialog-control">
               <span className="web-control-dot" data-state={holder.kind} aria-hidden="true" />
@@ -168,40 +177,79 @@ export function WebAccess() {
                     : <span>{zh ? "生成配对码后开启" : "Starts when you generate a pairing code"}</span>}
                 </div>
                 <div className="web-address-row">
-                  <span>{zh ? "局域网" : "Local network"}</span>
-                  <span>
-                    {model?.lanOrigin ??
-                      (zh
-                        ? "选择地址以开启 HTTPS"
-                        : "Select an address to enable HTTPS")}
-                  </span>
+                  <span>{zh ? "所有网卡" : "All interfaces"}</span>
+                  {model && !model.secure && model.ip === "0.0.0.0" ? (
+                    <span className="web-address-links">
+                      {model.addresses.length
+                        ? model.addresses.map((ip) => (
+                            <a
+                              key={ip}
+                              href={`http://${ip}:${model.port}`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {`http://${ip}:${model.port}`}
+                            </a>
+                          ))
+                        : (zh ? "未检测到局域网地址" : "No LAN address detected")}
+                    </span>
+                  ) : (
+                    <span>
+                      {zh
+                        ? "选择地址以启用 HTTPS"
+                        : "Select an address to enable HTTPS"}
+                    </span>
+                  )}
+                </div>
+                <div className="web-address-row">
+                  <span>{zh ? "端口" : "Port"}</span>
+                  <form
+                    className="web-port-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (portValid) applyListen({ port: portValue });
+                    }}
+                  >
+                    <input
+                      className="input"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={portDraft}
+                      aria-label={zh ? "监听端口" : "Listen port"}
+                      disabled={busy || !model}
+                      onChange={(event) => setPortDraft(event.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !model || !portValid || portValue === model?.port}
+                    >
+                      {zh ? "应用端口" : "Apply port"}
+                    </button>
+                  </form>
                 </div>
                 <div className="web-address-buttons">
+                  <button
+                    disabled={busy || !model}
+                    onClick={() => applyListen({ ip: "0.0.0.0", ...(portValid ? { port: portValue } : {}) })}
+                  >
+                    {zh ? "监听所有网卡（HTTP）" : "Listen on all interfaces (HTTP)"}
+                  </button>
                   {model?.addresses.map((ip) => (
                     <button
                       key={ip}
                       disabled={busy}
-                      onClick={() => {
-                        void run(() =>
-                          preview ? Promise.resolve() : api!.listen(ip),
-                        );
-                      }}
+                      onClick={() => applyListen({ ip, ...(portValid ? { port: portValue } : {}) })}
                     >
-                      {ip}
+                      {zh ? `${ip}（HTTPS）` : `${ip} (HTTPS)`}
                     </button>
                   ))}
-                  {model?.lanOrigin && (
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        void run(() =>
-                          preview ? Promise.resolve() : api!.listen(),
-                        );
-                      }}
-                    >
-                      {zh ? "关闭局域网" : "Disable LAN"}
-                    </button>
-                  )}
+                  <button
+                    disabled={busy || !model}
+                    onClick={() => applyListen({ ip: "127.0.0.1", ...(portValid ? { port: portValue } : {}) })}
+                  >
+                    {zh ? "仅限本机" : "Loopback only"}
+                  </button>
                 </div>
                 {model?.fingerprint && (
                   <>

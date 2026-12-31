@@ -450,6 +450,7 @@ const SENSITIVE_COMMANDS: Readonly<Record<CommandName, boolean>> = {
   "skills.setEnabled": true,
   "skills.reveal": true,
   "skills.revealRoot": true,
+  "skills.import": true,
   "mcp.setEnabled": true,
   "mcp.setInstructions": true,
   "mcp.refresh": true,

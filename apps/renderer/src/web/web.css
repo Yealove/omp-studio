@@ -450,6 +450,20 @@
   color: var(--accent);
   overflow-wrap: anywhere;
 }
+.web-address-links {
+  display: flex;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.web-port-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.web-port-form .input {
+  width: 92px;
+}
 .web-address-buttons {
   display: flex;
   gap: 6px;

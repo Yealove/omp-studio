@@ -18,6 +18,7 @@ import { COMPUTER_FRAME_CHANNELS, type ComputerFrameRequest, type ComputerFrameR
 import { CHROME_SERVICE_CHANNELS, type ServiceDefinitionResult, type ServiceDefinitionsInput } from "./chrome-services-shared.js";
 import { PAYLOAD_HEALTH_CHANNEL, type PayloadHealthStatus } from "./payload-health-shared.js";
 import { CHROME_ARTIFACT_CHANNELS, type ArtifactFileResult, type ArtifactImportInput } from "./chrome-artifacts-shared.js";
+import { CHROME_SKILL_IMPORT_CHANNEL, type SkillImportDesktopResult } from "./chrome-skill-import-shared.js";
 import { TITLEBAR_OVERLAY_CHANNEL } from "./titlebar-overlay-shared.js";
 import { DESKTOP_LANGUAGE_CHANNEL, type DesktopLocale } from "./desktop-language-shared.js";
 import { CHROME_PERFORMANCE_CHANNEL } from "./chrome-performance-shared.js";
@@ -220,6 +221,9 @@ export function createOmpStudioChromeApi(ipcRenderer: IpcRendererLike, webUtils?
     },
     exportArtifact(input: { artifactId: string }): Promise<ArtifactFileResult> {
       return ipcRenderer.invoke(CHROME_ARTIFACT_CHANNELS.export, input) as Promise<ArtifactFileResult>;
+    },
+    importSkill(): Promise<SkillImportDesktopResult> {
+      return ipcRenderer.invoke(CHROME_SKILL_IMPORT_CHANNEL) as Promise<SkillImportDesktopResult>;
     },
     setConversationViewState(state: ConversationViewState): Promise<boolean> {
       return ipcRenderer.invoke(CONVERSATION_VIEW_CHANNEL, state) as Promise<boolean>;

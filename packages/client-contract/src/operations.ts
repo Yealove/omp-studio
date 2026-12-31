@@ -19,7 +19,7 @@ import type {
 } from "@omp-studio/studio-protocol";
 import type { UpgradeOperation, UpgradeResultMap } from "@omp-studio/studio-protocol";
 import type { EvaluationOperation } from "@omp-studio/studio-protocol";
-import type { SkillSelector } from "./skills.js";
+import type { SkillSelector, SkillImportInput } from "./skills.js";
 /**
  * Semantic request/response maps and envelopes for the product client.
  *
@@ -950,6 +950,8 @@ interface CoreCommandInputMap {
   "skills.revealRoot": {
     readonly scope?: "user" | "project";
   };
+  /** Import locally selected skill files into the user skills root. */
+  "skills.import": SkillImportInput;
   /**
    * Re-scan configured MCP inventory from disk. Does not reconnect a live
    * Runtime MCPManager (`runtimeEffect: new-session`).
@@ -1065,6 +1067,7 @@ interface CoreCommandResultMap {
   "skills.setEnabled": ConfigWriteResult;
   "skills.reveal": ConfigWriteResult;
   "skills.revealRoot": ConfigWriteResult;
+  "skills.import": ConfigWriteResult;
   "mcp.setEnabled": ConfigWriteResult;
   "mcp.setInstructions": ConfigWriteResult;
   "mcp.refresh": ConfigWriteResult;

@@ -25,3 +25,19 @@ function normalizeSkillPath(filePath: string): string {
 export function skillFileId(filePath: string): string {
   return bytesToHex(sha256(utf8ToBytes(normalizeSkillPath(filePath))));
 }
+
+/** UTF-8 text files of a locally picked skill, relative to the skill directory. */
+export interface SkillImportFile {
+  readonly path: string;
+  readonly content: string;
+}
+
+/** Import a user-selected local skill into the target Host's user skills root. */
+export interface SkillImportInput {
+  /** Fallback name when SKILL.md frontmatter has no `name`. */
+  readonly sourceName?: string;
+  readonly files: readonly SkillImportFile[];
+  readonly enabled: boolean;
+  /** Overwrite an existing user-level skill of the same name. */
+  readonly overwrite?: boolean;
+}

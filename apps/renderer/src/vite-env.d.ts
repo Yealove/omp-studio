@@ -96,6 +96,7 @@ declare global {
         saveServiceDefinition?(input: StudioServiceDefinitionsInput): Promise<StudioServiceDefinitionResult>;
         removeServiceDefinition?(input: StudioServiceDefinitionsInput): Promise<StudioServiceDefinitionResult>;
         chooseArtifactDirectory?(): Promise<StudioArtifactFileResult>;
+        importSkill?(): Promise<import("../../desktop/src/chrome-skill-import-shared.js").SkillImportDesktopResult>;
         importArtifact?(input: { kind: import("@omp-studio/studio-protocol").ArtifactKind; sessionId?: string; workspaceId?: string }): Promise<StudioArtifactFileResult>;
         exportArtifact?(input: { artifactId: string }): Promise<StudioArtifactFileResult>;
         /** Initial workbench health; absent on older installed main/preload versions. */

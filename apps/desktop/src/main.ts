@@ -19,6 +19,7 @@ import { createOmpModelsService } from "@omp-studio/host-client-api/models";
 import { defaultOmpAgentDir } from "@omp-studio/studio-host";
 import { DesktopPrediction, registerPredictionIpc } from "./prediction.js";
 import { registerSkillshareTokenIpc } from "./chrome-skillshare.js";
+import { registerSkillImportIpc } from "./chrome-skill-import.js";
 import { DesktopLiveAudio, registerLiveAudioIpc } from "./live-audio.js";
 import { DesktopDictationAudio, registerDictationAudioIpc } from "./dictation-audio.js";
 import { DesktopBrowserObservation, registerBrowserObservationIpc } from "./browser-observation.js";
@@ -1210,6 +1211,20 @@ export async function main(): Promise<void> {
       },
     });
     const disposeSkillshareTokens = registerSkillshareTokenIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, directory: activeMediaDirectory });
+    const disposeSkillImport = registerSkillImportIpc({
+      ipcMain,
+      isTrustedSender: isTrustedLocalSender,
+      async showOpenDialog(sender) {
+        const owner = BrowserWindow.fromWebContents(sender as WebContents);
+        const options = {
+          title: desktopText("导入 Skill", "Import Skill"),
+          properties: ["openFile", "openDirectory"] as Array<"openFile" | "openDirectory">,
+          filters: [{ name: desktopText("Skill 文件", "Skill files"), extensions: ["md"] }],
+        };
+        const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+        return result.canceled ? undefined : result.filePaths[0];
+      },
+    });
     const disposeMediaUploads = registerMediaUploadIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, manager: mediaUploads });
     const disposeDictationAudio = registerDictationAudioIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, manager: dictationAudio, isVisible: sender => { const owner = BrowserWindow.fromWebContents(sender as WebContents); return !!owner && owner.isVisible() && !owner.isMinimized(); } });
     const disposeLiveAudio = registerLiveAudioIpc({ ipcMain, isTrustedSender: isTrustedLocalSender, manager: liveAudio, isVisible: sender => { const owner = BrowserWindow.fromWebContents(sender as WebContents); return !!owner && owner.isVisible() && !owner.isMinimized(); } });
@@ -1496,6 +1511,7 @@ export async function main(): Promise<void> {
         disposeArtifacts.dispose();
         disposeMediaUploads.dispose();
         disposeSkillshareTokens.dispose();
+        disposeSkillImport.dispose();
         disposeDictationAudio.dispose();
         disposeLiveAudio.dispose();
         disposePrediction.dispose();

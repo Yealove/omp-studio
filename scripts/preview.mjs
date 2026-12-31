@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rename, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -34,6 +35,135 @@ const previewData = process.env.OMP_PREVIEW_DATA === "1";
 /** 渲染层入口地址；预览数据时带上强制预览与隐藏提示的查询串。 */
 function rendererEntryUrl() {
   return previewData ? `${previewUrl}/?preview=1&marks=off` : previewUrl;
+}
+
+/**
+ * xrdp / VNC / SSH 下的 Linux 会话里图形服务器已在运行，但 shell 可能没继承
+ * DISPLAY / WAYLAND_DISPLAY / XAUTHORITY / DBUS_SESSION_BUS_ADDRESS，Electron
+ * 会以 "Missing X server or $DISPLAY" 退出或卡在 Wayland 启动阶段。
+ * 未指定显示时复用当前会话可连接的 Wayland / X socket 与对应认证，不新起虚拟显示。
+ */
+function canConnectToSocket(path) {
+  return new Promise((resolve) => {
+    const socket = connect({ path });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function resolveSessionBus(runtimeDir) {
+  if (process.env.DBUS_SESSION_BUS_ADDRESS) return;
+  const busPath = join(runtimeDir, "bus");
+  if (existsSync(busPath)) process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busPath}`;
+}
+
+async function findXAuthFiles() {
+  const files = [process.env.XAUTHORITY, join(homedir(), ".Xauthority")].filter(Boolean);
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  if (runtimeDir) {
+    try {
+      const entries = await readdir(runtimeDir);
+      for (const name of entries) {
+        if (/^xauth_/.test(name)) files.push(join(runtimeDir, name));
+      }
+    } catch {
+      // No runtime dir entries; fall back to ~/.Xauthority.
+    }
+  }
+  return [...new Set(files)].filter((file) => existsSync(file));
+}
+
+function hasXAuthCookie(authFile, display) {
+  try {
+    const list = execFileSync("xauth", ["-f", authFile, "list"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return list.split("\n").some((line) => line.trim().split(/\s+/)[0]?.endsWith(`:${display}`));
+  } catch {
+    return false;
+  }
+}
+
+function clearLinuxDisplay() {
+  delete process.env.DISPLAY;
+  delete process.env.WAYLAND_DISPLAY;
+  delete process.env.XAUTHORITY;
+}
+
+async function resolveLinuxDisplay() {
+  if (process.platform !== "linux") return true;
+  const runtimeDir = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid()}`;
+  resolveSessionBus(runtimeDir);
+  if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return true;
+  // Native Wayland gets real output geometry; Xwayland's rootless root is 0x0
+  // on some compositors and shrinks Electron windows to their minimum size.
+  let waylandSockets;
+  try {
+    waylandSockets = (await readdir(runtimeDir)).filter((name) => /^wayland-\d+$/.test(name));
+  } catch {
+    waylandSockets = [];
+  }
+  for (const name of waylandSockets) {
+    // Do not probe the Wayland socket with a bare connect(): an unauthenticated
+    // client that disconnects immediately can stall the compositor's next client.
+    if (existsSync(join(runtimeDir, name))) {
+      process.env.WAYLAND_DISPLAY = name;
+      return true;
+    }
+  }
+  const directory = "/tmp/.X11-unix";
+  let entries;
+  try {
+    entries = await readdir(directory);
+  } catch {
+    return false;
+  }
+  const displays = entries
+    .filter((name) => /^X\d+$/.test(name))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  const authFiles = await findXAuthFiles();
+  let fallbackDisplay;
+  for (const name of displays) {
+    if (!await canConnectToSocket(join(directory, name))) continue;
+    const display = name.slice(1);
+    const authFile = authFiles.find((file) => hasXAuthCookie(file, display));
+    if (authFile) {
+      process.env.DISPLAY = `:${display}`;
+      process.env.XAUTHORITY = authFile;
+      return true;
+    }
+    fallbackDisplay ??= `:${display}`;
+  }
+  if (fallbackDisplay) {
+    process.env.DISPLAY = fallbackDisplay;
+    return true;
+  }
+  return false;
+}
+
+async function waitForLinuxDisplay(timeoutMs = 180_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await resolveLinuxDisplay()) return true;
+    if (stopping || Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+async function currentDisplayLost() {
+  if (process.platform !== "linux") return false;
+  const display = /^:(\d+)/.exec(process.env.DISPLAY ?? "")?.[1];
+  if (display) return !await canConnectToSocket(join("/tmp/.X11-unix", `X${display}`));
+  const wayland = process.env.WAYLAND_DISPLAY;
+  if (wayland) return !existsSync(join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid()}`, wayland));
+  return true;
 }
 
 function isPortAvailable(host, port) {
@@ -439,6 +569,12 @@ async function main() {
     throw new Error("The current preview launcher supports Windows, macOS and Linux Electron builds.");
   }
 
+  if (!await resolveLinuxDisplay()) {
+    console.log("[preview] Waiting for an active X11/Wayland graphical session...");
+    if (!await waitForLinuxDisplay()) {
+      throw new Error("No active X11/Wayland graphical session found. Connect to the desktop session and retry.");
+    }
+  }
   ensureWorktreeSubmodule(root);
   if (!existsSync(join(root, "node_modules", "electron", "package.json"))) {
     if (isLinkedWorktree(root)) {
@@ -548,21 +684,39 @@ async function main() {
     await waitForRenderer(renderer);
   }
 
-  console.log(`[preview] Opening OMP Studio Desktop (${production ? "production bundle" : previewData ? "dev server, preview data" : "dev server"})...`);
-  const desktopArgs = [join(root, "apps", "desktop")];
-  const desktop = start(electronExecutable, desktopArgs, {
-    env: {
-      ...process.env,
-      OMP_APP_USER_MODEL_ID: previewAumid,
-      ...(runtime ? { OMP_PRODUCTION_PREVIEW_STATE: runtime.stateDirectory } : {}),
-      ...(production ? {} : { OMP_RENDERER_DEV_URL: rendererEntryUrl() }),
-    },
-  });
+  let exitCode = 0;
+  for (;;) {
+    console.log(`[preview] Opening OMP Studio Desktop (${production ? "production bundle" : previewData ? "dev server, preview data" : "dev server"})...`);
+    const desktopArgs = [
+      join(root, "apps", "desktop"),
+      ...(process.env.WAYLAND_DISPLAY ? ["--ozone-platform=wayland"] : []),
+    ];
+    const desktop = start(electronExecutable, desktopArgs, {
+      env: {
+        ...process.env,
+        OMP_APP_USER_MODEL_ID: previewAumid,
+        ...(runtime ? { OMP_PRODUCTION_PREVIEW_STATE: runtime.stateDirectory } : {}),
+        ...(production ? {} : { OMP_RENDERER_DEV_URL: rendererEntryUrl() }),
+      },
+    });
 
-  const exitCode = await new Promise((resolve, reject) => {
-    desktop.once("error", reject);
-    desktop.once("exit", (code) => resolve(code ?? 1));
-  });
+    const code = await new Promise((resolve, reject) => {
+      desktop.once("error", reject);
+      desktop.once("exit", (code) => resolve(code ?? 1));
+    });
+    // RDP/VNC disconnects tear down the X server beneath Electron. Keep the
+    // dev server alive and reopen when the desktop session comes back.
+    if (stopping || code === 0 || !await currentDisplayLost()) {
+      exitCode = code;
+      break;
+    }
+    console.log("[preview] Desktop session ended; waiting for a graphical session to reopen OMP Studio Desktop...");
+    clearLinuxDisplay();
+    if (!await waitForLinuxDisplay()) {
+      exitCode = code;
+      break;
+    }
+  }
   await cleanup();
   process.exitCode = exitCode;
 }

@@ -37,11 +37,15 @@ import { discoverAll, discoverSkills } from "./omp-discovery/index.js";
 import type { DiscoveredSkill, DiscoveredPlugin } from "./omp-discovery/types.js";
 import { collectDeclaredItems } from "./omp-discovery/plugin-manifest.js";
 import { resolveActiveProjectRegistryPath } from "./omp-discovery/helpers.js";
+import { parseFrontmatter } from "./omp-discovery/frontmatter.js";
 import { getAgentDir, getPluginsDir, getProjectConfigDir } from "./omp-discovery/paths.js";
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DESC_MAX = 240;
 const NAME_MAX = 80;
+const IMPORT_MAX_FILES = 32;
+const IMPORT_MAX_FILE_BYTES = 256 * 1024;
+const IMPORT_MAX_TOTAL_BYTES = 2 * 1024 * 1024;
 
 const WRITE_OK = (message: string): ConfigWriteResult => ({
   applied: true,
@@ -535,6 +539,74 @@ export function createOmpExtensibilityService(
       await fs.mkdir(directory, { recursive: true });
       await reveal(directory);
       return WRITE_OK(scope === "project" ? hostText("已打开项目技能目录", "Opened project skills folder") : hostText("已打开用户技能目录", "Opened user skills folder"));
+    },
+
+    async importSkill(input: CommandInput<"skills.import">): Promise<ConfigWriteResult> {
+      if (typeof input.enabled !== "boolean") {
+        throw { code: "INVALID_ARGUMENT", message: "skills.import enabled must be a boolean" };
+      }
+      if (input.overwrite !== undefined && typeof input.overwrite !== "boolean") {
+        throw { code: "INVALID_ARGUMENT", message: "skills.import overwrite must be a boolean" };
+      }
+      if (input.sourceName !== undefined && typeof input.sourceName !== "string") {
+        throw { code: "INVALID_ARGUMENT", message: "skills.import sourceName must be a string" };
+      }
+      const files = input.files;
+      if (!Array.isArray(files) || files.length === 0 || files.length > IMPORT_MAX_FILES) {
+        throw { code: "INVALID_ARGUMENT", message: hostText("导入文件数量必须在 1–32 之间。", "Import must contain between 1 and 32 files.") };
+      }
+      const skillFile = files.find(file => file?.path === "SKILL.md");
+      if (skillFile === undefined || typeof skillFile.content !== "string" || !skillFile.content.startsWith("---")) {
+        throw { code: "INVALID_ARGUMENT", message: hostText("缺少带 frontmatter 的 SKILL.md。", "Missing SKILL.md with frontmatter.") };
+      }
+      const { frontmatter } = parseFrontmatter(skillFile.content, { level: "off" });
+      const description = typeof frontmatter.description === "string" ? frontmatter.description.trim() : "";
+      if (description.length === 0) {
+        throw { code: "INVALID_ARGUMENT", message: hostText("SKILL.md 需要非空的 description。", "SKILL.md needs a non-empty description.") };
+      }
+      const frontmatterName = typeof frontmatter.name === "string" ? frontmatter.name.trim() : "";
+      const candidate = frontmatterName || (input.sourceName ?? "").trim();
+      if (!SKILL_NAME.test(candidate)) {
+        throw { code: "INVALID_ARGUMENT", message: hostText("Skill 名称需为字母或数字开头，仅含字母、数字、点、下划线或连字符（最长 64 字符）。", "Skill name must start with a letter or digit and contain only letters, digits, dots, underscores or hyphens (up to 64 chars).") };
+      }
+      let totalBytes = 0;
+      for (const file of files) {
+        if (!file || typeof file.path !== "string" || typeof file.content !== "string") {
+          throw { code: "INVALID_ARGUMENT", message: hostText("导入文件格式无效。", "Invalid imported file.") };
+        }
+        const relative: string = file.path;
+        if (relative.length === 0 || relative.startsWith("/") || /^[A-Za-z]:/.test(relative) || relative.includes("\0") || relative.includes("\\") || relative.split("/").some((segment: string) => segment === "" || segment === "." || segment === "..")) {
+          throw { code: "INVALID_ARGUMENT", message: hostText("导入文件路径无效。", "Invalid imported file path.") };
+        }
+        const bytes = Buffer.byteLength(file.content, "utf8");
+        if (bytes > IMPORT_MAX_FILE_BYTES) {
+          throw { code: "INVALID_ARGUMENT", message: hostText("单个导入文件不能超过 256 KiB。", "Each imported file must be 256 KiB or smaller.") };
+        }
+        totalBytes += bytes;
+        if (totalBytes > IMPORT_MAX_TOTAL_BYTES) {
+          throw { code: "INVALID_ARGUMENT", message: hostText("导入内容总量不能超过 2 MiB。", "Total import must be 2 MiB or smaller.") };
+        }
+      }
+      const home = options.home ?? homedir();
+      const root = path.join(getAgentDir(home), "skills", candidate);
+      const existing = await fs.lstat(root).catch(() => undefined);
+      if (existing !== undefined) {
+        if (!existing.isDirectory() || existing.isSymbolicLink()) {
+          throw { code: "INVALID_ARGUMENT", message: hostText("同名 Skill 路径不是普通目录。", "An existing skill with that name is not a regular directory.") };
+        }
+        if (input.overwrite !== true) {
+          throw { code: "INVALID_ARGUMENT", message: hostText(`已存在同名 Skill "${candidate}"，请确认覆盖后再导入。`, `A skill named "${candidate}" already exists; confirm overwrite to import.`) };
+        }
+      }
+      for (const file of files) {
+        const destination = path.resolve(root, file.path);
+        if (!destination.startsWith(root + path.sep)) {
+          throw { code: "INVALID_ARGUMENT", message: hostText("导入文件路径越界。", "Imported file path escapes the skill directory.") };
+        }
+        const content = file.path === "SKILL.md" ? editFrontmatterEnabled(file.content, input.enabled) : file.content;
+        await atomicWriteText(destination, content);
+      }
+      return WRITE_OK(hostText(`已导入 Skill "${candidate}"${input.enabled ? "" : "（已停用）"}。`, `Imported skill "${candidate}"${input.enabled ? "" : " (disabled)"}.`));
     },
   };
 }

@@ -3,7 +3,10 @@ import type { WebStatus } from "../../../desktop/src/web/shared";
 export function webAccessPreview(zh: boolean): WebStatus {
   return {
     origin: "http://127.0.0.1:8560",
-    addresses: [],
+    ip: "0.0.0.0",
+    port: 8560,
+    secure: false,
+    addresses: ["192.168.1.20"],
     control: {
       version: "preview",
       owner: { id: "preview", name: zh ? "工作电脑" : "Work computer" },

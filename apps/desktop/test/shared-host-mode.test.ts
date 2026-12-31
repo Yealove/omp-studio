@@ -225,6 +225,26 @@ test("desktop shares the live Host and shuts down only the Host it owns", async 
       assert.equal(observer.pid, client.pid);
       assert.equal(observer.authorityEpoch, client.authorityEpoch);
       assert.equal((await fetch(first.origin)).status, 200);
+      const fixedPort = 38561;
+      const listened = await observer.call<WebStatus>("web.listen", { port: fixedPort });
+      assert.equal(listened.ip, "0.0.0.0");
+      assert.equal(listened.port, fixedPort);
+      assert.equal(listened.secure, false);
+      assert.equal((await fetch(listened.origin)).status, 200);
+      assert.deepEqual(JSON.parse(await readFile(join(state, "web", "listener.json"), "utf8")), { ip: "0.0.0.0", port: fixedPort });
+      const loopback = await observer.call<WebStatus>("web.listen", { ip: "127.0.0.1", port: fixedPort });
+      assert.equal(loopback.ip, "127.0.0.1");
+      assert.equal(loopback.port, fixedPort);
+      assert.equal((await fetch(loopback.origin)).status, 200);
+      assert.deepEqual(JSON.parse(await readFile(join(state, "web", "listener.json"), "utf8")), { ip: "127.0.0.1", port: fixedPort });
+      const unchanged = await observer.call<WebStatus>("web.listen", { ip: "127.0.0.1", port: fixedPort });
+      assert.equal(unchanged.origin, loopback.origin);
+      assert.equal((await fetch(unchanged.origin)).status, 200);
+      const wildcard = await observer.call<WebStatus>("web.listen", { ip: "0.0.0.0", port: fixedPort });
+      assert.equal(wildcard.ip, "0.0.0.0");
+      assert.equal(wildcard.port, fixedPort);
+      assert.equal((await fetch(wildcard.origin)).status, 200);
+      await assert.rejects(observer.call("web.listen", { port: 70000 }), /端口|Port must be an integer/);
     } finally {
       await observer.call("shutdown", { force: true });
       await new Promise<void>(resolve => observer.peer.onClose(() => resolve()));

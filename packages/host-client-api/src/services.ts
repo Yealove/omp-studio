@@ -607,6 +607,8 @@ export interface HostExtensibilityService {
   revealSkillRoot(input?: {
     readonly scope?: "user" | "project";
   }): ConfigWriteResult | Promise<ConfigWriteResult>;
+  /** Import user-selected skill files into the user skills root. */
+  importSkill?(input: CommandInput<"skills.import">): ConfigWriteResult | Promise<ConfigWriteResult>;
 }
 
 /**

@@ -8,7 +8,7 @@ Web 工作台在 Windows、macOS 和 Linux 上运行，可以在本机浏览器�
 
 从 GitHub Release 下载与你的系统和架构匹配的 `omp-studio-remote-<版本>-<平台>` 运行环境包并解压。其中包含私有 Node、签名 Runtime、Web 页面和终端模块。
 
-Windows 执行 `omp-studio-web.cmd start`。macOS / Linux 执行 `./omp-studio-web start`。服务默认监听 `http://127.0.0.1:8560`。运行 `status` 可以查询正在运行的服务地址。
+Windows 执行 `omp-studio-web.cmd start`。macOS / Linux 执行 `./omp-studio-web start`。服务默认监听 `0.0.0.0:8560`（HTTP，所有网卡均可访问），本机入口为 `http://127.0.0.1:8560`。运行 `status` 可以查询正在运行的服务地址。可通过 `--port <端口>` 或在 **管理 Web 访问** 中设置固定端口；默认监听开放局域网，因此建议设置访问密码或仅通过一次性配对码授权设备。
 
 从源码运行时，先执行 `npm ci`、`npm run omp:overlay:apply`、`npm run build`，再执行以下命令。
 
@@ -23,14 +23,15 @@ npm run web -- pair
 
 ### 局域网和设备管理
 
-在 **设置 → 常规与通知 → Web 访问** 中点击 **管理 Web 访问**，选择主机的局域网地址，导出 CA 证书。通过可信方式将证书传到自己的设备，核对界面中的 SHA-256 指纹，在系统或浏览器中安装并信任。之后使用界面生成的 HTTPS 配对链接。
+默认已监听所有网卡，无需选择地址即可从局域网访问（HTTP）。若要对单个网卡启用 HTTPS，在 **设置 → 常规与通知 → Web 访问** 中点击 **管理 Web 访问**，选择主机的局域网地址并导出 CA 证书。通过可信方式将证书传到自己的设备，核对界面中的 SHA-256 指纹，在系统或浏览器中安装并信任。之后使用该地址的 HTTPS 配对链接。界面也支持设置固定端口、切回「监听所有网卡（HTTP）」或「仅限本机」。
 
 **显示 Web 控制条** 默认关闭；开启后，控制条默认停靠在工作台下方并保留独立空间，不遮挡审批或输入区。拖动左侧手柄或状态文字可在窗口内自由移动，位置保存在当前设备上；缩小窗口时会保持在可见范围内。点击控制条的停靠按钮，或在设置中选择「回到底部」，可恢复底部停靠。手柄也支持方向键移动（Shift 加速）和 Home 键回到底部。可直接点击关闭按钮隐藏，设备管理和接管入口仍可从设置中打开。
 
 无桌面环境可以通过命令行完成同一流程。
 
 ```bash
-./omp-studio-web listen --ip 192.168.1.20
+./omp-studio-web listen --port 8560
+./omp-studio-web listen --ip 192.168.1.20 --port 8560
 ./omp-studio-web certificate OMP-Studio-CA.cer
 ./omp-studio-web pair
 ./omp-studio-web password
@@ -38,7 +39,7 @@ npm run web -- pair
 ./omp-studio-web revoke <device-id>
 ```
 
-`listen` 不带 `--ip` 会关闭局域网监听。本机入口继续可用。局域网地址变化后重新选择地址、导出并信任更新后的证书。设备列表支持重命名与单独撤销，撤销会断开该设备的事件流并释放其视图。
+`listen` 不带 `--ip` 保持/切换到所有网卡监听，可用 `--port` 指定固定端口（1–65535，默认 8560）；传 `--ip 127.0.0.1` 只监听本机，传具体局域网地址则在该地址上启用 HTTPS。启用 HTTPS 时局域网地址变化后需重新选择地址、导出并信任更新后的证书。设备列表支持重命名与单独撤销，撤销会断开该设备的事件流并释放其视图。
 
 ### 使用项目和控制权
 
@@ -78,13 +79,13 @@ Host 日志沿用 Studio 的 `logs/host-YYYY-MM-DD.log`，服务启动日志为�
 
 The Web workbench runs on Windows, macOS and Linux. Desktop and browser clients connect to one Host and share the system account's projects, conversations, model configuration and terminals. Desktop starts a separate Host with only an authenticated local channel. It stays alive in the tray and stops on desktop exit. Generating a pairing code, enabling LAN access or running `omp-studio-web start` turns on Web access in that same process. Tasks and terminals stay attached and the Host keeps running after desktop exit. Existing pairings and listeners restore shared mode at the next launch. Phones and tablets can open `/m` on the same address for the mobile layout; connection, pairing, features and drafts match the desktop Web page.
 
-Download and extract the matching `omp-studio-remote-<version>-<platform>` release environment. It includes private Node, a signed Runtime, the workbench and the terminal module. Run `omp-studio-web.cmd start` on Windows or `./omp-studio-web start` on macOS / Linux. The default local address is `http://127.0.0.1:8560`. Run `status` to inspect the active address and `pair` to generate a link valid for 60 seconds.
+Download and extract the matching `omp-studio-remote-<version>-<platform>` release environment. It includes private Node, a signed Runtime, the workbench and the terminal module. Run `omp-studio-web.cmd start` on Windows or `./omp-studio-web start` on macOS / Linux. The service listens on `0.0.0.0:8560` (HTTP, all interfaces) by default, with `http://127.0.0.1:8560` for local access. Use `--port <port>` or **Manage Web access** to set a fixed port; because LAN access is open by default, set an access password or authorize devices only through one-time pairing codes. Run `status` to inspect the active address and `pair` to generate a link valid for 60 seconds.
 
 For source development, run `npm ci`, `npm run omp:overlay:apply`, and `npm run build`, followed by `npm run web -- start --renderer apps/renderer/dist` and `npm run web -- pair`.
 
 You can also set a persistent access password in **Settings → General → Web access**. The browser login page then offers **Password** instead of a one-time pairing code. Only an scrypt hash is stored; failed attempts are rate-limited per source. Changing or clearing the password signs out devices that signed in with it, while code-paired devices stay authorized. Without the desktop, run `omp-studio-web password` (reads the password from stdin) or `omp-studio-web password --clear` on the Host.
 
-For LAN access, open **Settings → General and notifications → Web access → Manage Web access**, select a local network address, and export the CA certificate. Transfer it through a trusted channel, verify its SHA-256 fingerprint, and trust it on the other device. Open the HTTPS pairing link to authorize that browser. The CLI equivalents are `listen --ip <address>`, `certificate <output.cer>`, `pair` and `password [--clear]`. Run `listen` without an IP to disable LAN access. An address change requires exporting and trusting the updated certificate.
+All network interfaces are reachable by default (HTTP), so no address selection is needed for LAN access. To use HTTPS on one interface, open **Settings → General and notifications → Web access → Manage Web access**, select a local network address, and export the CA certificate. Transfer it through a trusted channel, verify its SHA-256 fingerprint, and trust it on the other device. Open that address's HTTPS pairing link to authorize the browser. The same dialog sets a fixed listen port, restores all-interface HTTP listening, or restricts to loopback. The CLI equivalents are `listen [--ip <address>] [--port <port>]`, `certificate <output.cer>`, `pair` and `password [--clear]`. An address change in HTTPS mode requires exporting and trusting the updated certificate.
 
 **Show Web control bar** is off by default. When enabled, the bar docks below the workbench with its own space, keeping approvals and message input accessible. Drag the left handle or the status text to move it freely within the window; its position is saved on this device and kept in view when the window shrinks. Use the bar’s dock button or **Dock at bottom** in Settings to restore the docked layout. The handle also supports arrow keys to move (Shift for larger steps) and Home to dock. Its close button hides the bar; device management and takeover remain available in Settings.
 

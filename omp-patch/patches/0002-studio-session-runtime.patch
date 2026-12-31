@@ -618,6 +618,24 @@ index a1d99da5d2..a7153ef1e9 100644
  			}
  			await notifyProviderResponse(options, response, model, response.headers.get("x-goog-request-id"));
  			if (!response.body) {
+diff --git a/packages/ai/src/providers/inference-headers.ts b/packages/ai/src/providers/inference-headers.ts
+index 6416b0f0d7..ae18420f67 100644
+--- a/packages/ai/src/providers/inference-headers.ts
++++ b/packages/ai/src/providers/inference-headers.ts
+@@ -145,6 +145,13 @@ export function applyInferenceHeaders(headers: Record<string, string>, options:
+ 	if (!sessionId && !options.cacheAffinity) return;
+ 
+ 	if (sessionId) {
++		// Command Code requires its own conversation header on GOAT/Pro/Max chat
++		// requests, independent of protocol and prompt-cache settings. Existing
++		// protocol headers stay in place; an explicit caller header wins.
++		if (backend === "commandcode") {
++			setHeaderIfAbsent(headers, "CommandCode-Session-Id", sessionId);
++		}
++
+ 		// A host with its own session header gets only that. Every other OpenAI-
+ 		// or Anthropic-protocol host also gets `x-session-id`, which most
+ 		// gateways and proxies route on; a caller-set value wins.
 diff --git a/packages/ai/src/providers/openai-responses.ts b/packages/ai/src/providers/openai-responses.ts
 index c2aa79fe89..9b11e45b83 100644
 --- a/packages/ai/src/providers/openai-responses.ts

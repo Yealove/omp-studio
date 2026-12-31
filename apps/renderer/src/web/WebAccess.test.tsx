@@ -18,7 +18,7 @@ import { WebAccess } from "./WebAccess";
 import { WebAccessProvider } from "./WebAccessContext";
 import { WebAccessSettings } from "./WebAccessSettings";
 import { updateControlState, useHostControl } from "./controlState";
-import type { WebAccessApi } from "../../../desktop/src/web/shared";
+import type { WebAccessApi, WebStatus } from "../../../desktop/src/web/shared";
 
 function ControlProbe() {
   return <output aria-label="Writable">{String(useHostControl())}</output>;
@@ -77,7 +77,7 @@ it("remembers a dragged control bar, cancels a later move and keeps it reachable
   __resetAppSettingsForTests(JSON.stringify({ language: "zh", webAccessVisible: true }));
   const takeControl = vi.fn(async () => ({ version: "2" }));
   vi.stubGlobal("ompStudioWebAccess", {
-    status: async () => ({ deviceId: "desktop", addresses: [], devices: [], control: { version: "1" } }),
+    status: async () => ({ deviceId: "desktop", origin: "", ip: "0.0.0.0", port: 8560, secure: false, addresses: [], devices: [], control: { version: "1" } }),
     takeControl,
     onControl: () => () => {},
   });
@@ -139,6 +139,9 @@ it("keeps device edits and the open panel while the mounted language changes", a
     status: async () => ({
       deviceId: "desktop",
       origin: "http://127.0.0.1:8560",
+      ip: "0.0.0.0",
+      port: 8560,
+      secure: false,
       addresses: [],
       devices: [{ id: "phone", name: "My phone", createdAt: 1, lastSeenAt: 1 }],
       control: { version: "1", owner: { id: "desktop", name: "Desktop" } },
@@ -197,7 +200,7 @@ it("keeps control and takeover available through settings when the bar is hidden
     return { version: "2", owner };
   });
   const api: WebAccessApi = {
-    status: async () => ({ deviceId: "desktop", origin: "http://127.0.0.1:8560", addresses: [], devices: [], control: { version: "1", owner } }),
+    status: async () => ({ deviceId: "desktop", origin: "http://127.0.0.1:8560", ip: "0.0.0.0", port: 8560, secure: false, addresses: [], devices: [], control: { version: "1", owner } }),
     takeControl,
     setPassword: async () => {},
     pair: async () => ({ url: "", qr: "", expiresAt: 0 }),
@@ -243,6 +246,10 @@ it("sets an access password from settings", async () => {
   vi.stubGlobal("ompStudioWebAccess", {
     status: async () => ({
       deviceId: "desktop",
+      origin: "",
+      ip: "0.0.0.0",
+      port: 8560,
+      secure: false,
       addresses: [],
       devices: [],
       control: { version: "1" },
@@ -267,6 +274,10 @@ it("does not offer password editing from a stale preload API", async () => {
   vi.stubGlobal("ompStudioWebAccess", {
     status: async () => ({
       deviceId: "desktop",
+      origin: "",
+      ip: "0.0.0.0",
+      port: 8560,
+      secure: false,
       addresses: [],
       devices: [],
       control: { version: "1" },
@@ -284,6 +295,10 @@ it("turns a stale main-process rejection into an actionable message", async () =
   vi.stubGlobal("ompStudioWebAccess", {
     status: async () => ({
       deviceId: "desktop",
+      origin: "",
+      ip: "0.0.0.0",
+      port: 8560,
+      secure: false,
       addresses: [],
       devices: [],
       control: { version: "1" },
@@ -305,4 +320,45 @@ it("turns a stale main-process rejection into an actionable message", async () =
   expect(
     await screen.findByText(/完全退出桌面端后重新启动/),
   ).toBeTruthy();
+});
+
+it("sets a fixed listen port and switches between all interfaces and loopback", async () => {
+  __resetAppSettingsForTests(JSON.stringify({ language: "zh" }));
+  let status: WebStatus = {
+    deviceId: "desktop",
+    origin: "http://127.0.0.1:8560",
+    ip: "0.0.0.0",
+    port: 8560,
+    secure: false,
+    addresses: ["192.168.1.20"],
+    devices: [],
+    control: { version: "1" },
+  };
+  const listen = vi.fn(async (input?: { ip?: string; port?: number }) => {
+    status = { ...status, ip: input?.ip ?? status.ip, port: input?.port ?? status.port };
+    return status;
+  });
+  const api: WebAccessApi = {
+    status: async () => status,
+    takeControl: async () => status.control,
+    setPassword: async () => {},
+    pair: async () => ({ url: "", qr: "", expiresAt: 0 }),
+    revoke: async () => {},
+    rename: async () => {},
+    listen,
+    exportCertificate: async () => true,
+    onControl: () => () => {},
+  };
+  vi.stubGlobal("ompStudioWebAccess", api);
+  renderAccess();
+  fireEvent.click(await screen.findByRole("button", { name: "管理 Web 访问" }));
+  expect(screen.getByText("http://192.168.1.20:8560")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("监听端口"), { target: { value: "9123" } });
+  fireEvent.click(screen.getByRole("button", { name: "应用端口" }));
+  await waitFor(() => expect(listen).toHaveBeenCalledWith({ port: 9123 }));
+  expect(await screen.findByText("http://192.168.1.20:9123")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "仅限本机" }));
+  await waitFor(() => expect(listen).toHaveBeenCalledWith({ ip: "127.0.0.1", port: 9123 }));
+  fireEvent.click(screen.getByRole("button", { name: "监听所有网卡（HTTP）" }));
+  await waitFor(() => expect(listen).toHaveBeenCalledWith({ ip: "0.0.0.0", port: 9123 }));
 });

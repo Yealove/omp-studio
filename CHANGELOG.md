@@ -5,6 +5,29 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-31
+
+### Added
+
+- 对话 / Skills：能力中心的 Skills 页新增「导入 Skill」，桌面端可选择本机 `SKILL.md` 或包含 `SKILL.md` 的技能目录，预览名称、描述与文件列表，选择导入后启用或停用；同名 Skill 需显式确认覆盖。Host 校验 frontmatter、路径越界与单文件 256 KiB / 总计 2 MiB / 最多 32 个文件的限制后写入用户技能目录；Web 端没有本机文件选择时提示仅桌面端支持。预览模式提供独立演示数据。
+- Conversation / Skills: the Capabilities Skills page now offers Import Skill on desktop, letting you pick a local `SKILL.md` or a skill folder containing `SKILL.md`, review its name, description and files, and choose whether to enable it after import; importing over an existing name requires explicit overwrite confirmation. The Host validates frontmatter, path traversal and limits of 32 files, 256 KiB per file and 2 MiB total before writing to the user skills directory; Web clients without a local picker are told to use desktop. Preview mode has an isolated demo fixture.
+- SSH：首次连接未知主机时，Studio 通过系统 SSH 在隔离的临时 `known_hosts` 中读取主机密钥，并以中英文对话框展示 SHA-256 指纹；确认后才把核对过的密钥写入本机 `known_hosts` 并在同一次连接内重试，保留原连接方式。已改变的主机密钥仍直接阻断，不自动替换旧记录，也不关闭 `StrictHostKeyChecking`。
+- SSH: on the first connection to an unknown host, Studio reads the host key presented by system SSH in an isolated temporary `known_hosts` and shows SHA-256 fingerprints in a bilingual dialog; confirming appends only the verified key(s) to your local `known_hosts` and retries within the same connect attempt, preserving the selected authentication mode. Changed host keys stay blocked, require out-of-band cleanup, and never disable `StrictHostKeyChecking`.
+- Web 访问：桌面端与独立 Web Host 默认监听所有网卡 `0.0.0.0:8560`（HTTP），可在管理 Web 访问或 CLI `listen --ip/--port` 中设置固定端口（1–65535），并切换所有网卡 HTTP、单个局域网地址 HTTPS 或仅限本机 `127.0.0.1`；启动时恢复上次保存的监听配置，配对链接与 HTML 预览使用可达的局域网地址。`omp-studio-web start` 新增 `--port`，监听配置只保存一份。
+- Web access: desktop and standalone Web Hosts listen on all interfaces at `0.0.0.0:8560` (HTTP) by default, with a fixed port (1–65535) configurable in Manage Web access or CLI `listen --ip/--port`, and switching between all-interface HTTP, a specific LAN address with HTTPS, or loopback `127.0.0.1`; startup restores the saved listener, pairing links and HTML previews use a reachable LAN address, and `omp-studio-web start` accepts `--port`. Only one listener configuration is persisted.
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.41`（patchset `studio.40` → `studio.41`），上游固定 `a5f826f` 不变；Command Code 的 GOAT / Pro / Max 对话请求在 OpenAI Completions、OpenAI Responses 与 Anthropic Messages 三种协议下都会携带 `CommandCode-Session-Id`，保留现有协议头并优先使用调用方显式设置的头部，其他供应商不受影响。
+- Bundled Runtime is now `19.5.0-studio.41` (patchset `studio.40` → `studio.41`) with upstream pinned at `a5f826f`; Command Code GOAT / Pro / Max chat requests now carry `CommandCode-Session-Id` across OpenAI Completions, OpenAI Responses and Anthropic Messages while keeping existing protocol headers and preferring an explicit caller header; other providers are unaffected.
+- Linux 开发预览会探测当前会话可用的 Wayland / X11 显示、Wayland 启动参数与 D-Bus 会话，并在 RDP / VNC 断开后重新打开 Electron，而不是直接退出。
+- Linux development preview resolves the active Wayland / X11 display and D-Bus session, starts Electron with Wayland when available, and reopens Electron after an RDP / VNC disconnect instead of exiting.
+
+### Fixed
+
+- 修复管理 Web 访问切换同端口监听地址时因旧监听尚未释放而报 `EADDRINUSE` 的问题，并让重复应用相同地址 / 端口不再重启监听。
+- Fixed `EADDRINUSE` when switching Web access between bind addresses on the same port while the previous listener was still open, and stopped reapplying an identical address / port from restarting the listener.
+
 ## [0.6.2] - 2026-12-22
 
 ### Fixed
