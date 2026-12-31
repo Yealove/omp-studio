@@ -163,9 +163,14 @@ export function createStudioRuntimeServices({
 		await modes.applyPending();
 		await permissions.applyPending();
 		attachQueueCapture();
-		await timeTravel.capture("before");
+		// Workspace checkpoints observe turn boundaries; they must never hold the
+		// next prompt, turn completion, or the idle state behind a Host scan.
+		void timeTravel.capture("before");
 	});
-	session.setAfterUserTurn?.(() => timeTravel.capture("after"));
+	session.setAfterUserTurn?.(async () => {
+		// A completed turn is already idle for the operator and the next prompt.
+		void timeTravel.capture("after");
+	});
 	const interaction = new StudioInteractionGateway((message, level) =>
 		session.emitNotice(level, message, "extension"),
 	);
@@ -379,10 +384,10 @@ export function createStudioRuntimeServices({
 		unsubscribeQueueCapture();
 		const agent = session.agent;
 		unsubscribeQueueCapture =
-			agent?.addBeforeQueuedMessageDequeueHook?.(async () => {
+			agent?.addBeforeQueuedMessageDequeueHook?.(() => {
 				const queued = [...agent.peekSteeringQueue(), ...agent.peekFollowUpQueue()];
 				if (!queued.some(message => message.role === "user")) return;
-				await timeTravel.capture("before");
+				void timeTravel.capture("before");
 			}) ?? (() => {});
 	};
 	attachQueueCapture();
