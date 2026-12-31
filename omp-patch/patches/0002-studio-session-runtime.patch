@@ -2702,7 +2702,7 @@ index 84803708e7..dee779a736 100644
  	attribution?: MessageAttribution;
  	/** Called synchronously with the messages pushed onto the steering queue. See {@link PromptOptions.onPromptQueued}. */
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index d7bd104d35..6229c5fbe7 100644
+index d7bd104d35..857fbf33ee 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
 @@ -136,6 +136,7 @@ import {
@@ -3249,7 +3249,7 @@ index d7bd104d35..6229c5fbe7 100644
 +		this.#beforeNextUserTurn = hook;
 +	}
 +
-+	/** Studio turn-boundary hook; the completed turn waits for this promise to settle. */
++	/** Studio persists its workspace boundary before publishing the completed turn. */
 +	setAfterUserTurn(hook: (() => Promise<void>) | undefined): void {
 +		this.#afterUserTurn = hook;
 +	}

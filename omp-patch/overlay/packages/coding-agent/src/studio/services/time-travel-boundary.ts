@@ -11,7 +11,7 @@ export interface TimeTravelCaptureRequest {
 	phase: "before" | "after";
 }
 
-/** Captures at turn boundaries in request order; callers decide whether to await the Host scan. */
+/** Captures only at awaited turn boundaries; queued user messages start a new boundary. */
 export class StudioTimeTravelBoundary {
 	#listener: ((request: TimeTravelCaptureRequest) => void) | undefined;
 	#pending = new Map<string, (error?: string) => void>();

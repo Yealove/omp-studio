@@ -12,7 +12,6 @@ import { convertToLlm } from "../src/session/messages";
 import { SessionManager } from "../src/session/session-manager";
 import { StudioTimeTravelBoundary, type TimeTravelCaptureRequest } from "../src/studio/services/time-travel-boundary";
 import { StudioTreeService } from "../src/studio/services/tree-service";
-import { createStudioHostRuntime } from "../src/studio/host/bootstrap";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 test("real turns capture their boundaries and exact restores persist while keeping later branches", async () => {
@@ -105,47 +104,6 @@ test("real turns capture their boundaries and exact restores persist while keepi
 		expect(reopened.getEntry(laterLeaf)).toBeDefined();
 	} finally {
 		boundary.dispose();
-		await session.dispose();
-		auth.close();
-	}
-});
-
-test("background Time Travel capture does not hold run end or the next prompt", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "studio-time-travel-background-"));
-	const auth = createInMemoryAuthStorage();
-	auth.keys.setRuntime("anthropic", "test-only");
-	const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
-	const provider = createMockModel({ id: model.id, provider: model.provider, handler: () => ({ content: ["done"] }) });
-	const agent = new Agent({
-		initialState: { model, systemPrompt: [], tools: [] },
-		convertToLlm,
-		getApiKey: () => "test-only",
-		streamFn: provider.stream,
-	});
-	const manager = SessionManager.create(directory, join(directory, "sessions"));
-	const session = new AgentSession({
-		agent,
-		sessionManager: manager,
-		settings: Settings.isolated({ "compaction.enabled": false, "retry.enabled": false, "todo.enabled": false }),
-		modelRegistry: new ModelRegistry(auth, join(directory, "models.yml")),
-	});
-	const runtime = createStudioHostRuntime(session, { runtimeEpoch: 1 }, () => "background-time-travel");
-	const requests: TimeTravelCaptureRequest[] = [];
-	// The Host scan stays pending: turn completion and new prompts must not wait for it.
-	runtime.services.timeTravel?.subscribe(request => {
-		requests.push(request);
-	});
-	try {
-		await session.prompt("first request");
-		await session.waitForRunEnd();
-		expect(session.isRunActive).toBe(false);
-		expect(session.isStreaming).toBe(false);
-		await session.prompt("second request");
-		await session.waitForRunEnd();
-		expect(session.isRunActive).toBe(false);
-		expect(requests[0]?.phase).toBe("before");
-	} finally {
-		runtime.dispose();
 		await session.dispose();
 		auth.close();
 	}
