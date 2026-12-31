@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.3** adds local Skill import, SHA-256 host-key confirmation on first SSH connection, and Web access listening on all interfaces by default (`0.0.0.0:8560`) with a configurable port and address switching; bundled Runtime moves to `19.5.0-studio.41` with the Command Code session header fix. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.3)
+> **0.6.4** includes 0.6.3's local Skill import, SHA-256 host-key confirmation on first SSH connection, Web access listening on all interfaces by default (`0.0.0.0:8560`), and the Command Code session-header fix, plus the Time Travel turn-snapshot fix so completion notifications and the next send are no longer delayed; bundled Runtime moves to `19.5.0-studio.42`. [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.4)
 >
 > Screenshots use this version’s app components with isolated demo data. Accounts, model names and usage figures are examples. Bring your own model accounts; no provider keys are bundled.
 
@@ -65,7 +65,7 @@ This project is a modified fork of [the-snowpear/omp-studio](https://github.com/
 |---|---|
 | Studio upstream | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19` (commit `c0167fb`) |
 | Runtime upstream | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0` (commit `a5f826f`) |
-| Shipped Runtime | `19.5.0-studio.41`: Studio overlay + seam patches, built and signed in this repository |
+| Shipped Runtime | `19.5.0-studio.42`: Studio overlay + seam patches, built and signed in this repository |
 
 
 How sync works: upstream changes that merge cleanly are taken through ordinary merges. Studio-owned files live only in `omp-patch/overlay/`, and edits to existing upstream files live only in `omp-patch/patches/*.patch`, maintained with `omp:overlay:apply` and `omp:patches:regen`; `studio-*` tests travel with the overlay.

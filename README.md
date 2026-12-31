@@ -51,7 +51,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.3** 新增从本机导入 Skill、首次 SSH 连接的主机密钥 SHA-256 指纹确认，Web 访问默认监听所有网卡（`0.0.0.0:8560`）并支持固定端口与地址切换；内置 Runtime 升至 `19.5.0-studio.41`，修复 Command Code 对话请求的会话头。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.3)
+> **0.6.4** 包含 0.6.3 的本机 Skill 导入、首次 SSH 连接的主机密钥 SHA-256 指纹确认、Web 访问默认监听所有网卡（`0.0.0.0:8560`）与 Command Code 会话头修复，并修复开启 Time Travel 后回合快照阻塞完成通知和下一条发送的问题；内置 Runtime 升至 `19.5.0-studio.42`。 [GitHub Release](https://github.com/Yealove/omp-studio/releases/tag/v0.6.4)
 >
 > 截图使用本版本实际组件与隔离演示数据；账户、模型名和用量为示例。使用时配置自己的模型账户，应用不内置供应商密钥。
 
@@ -65,7 +65,7 @@
 |---|---|
 | Studio 上游 | [the-snowpear/omp-studio](https://github.com/the-snowpear/omp-studio) `0.2.19`（commit `c0167fb`） |
 | Runtime 上游 | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `v19.5.0`（commit `a5f826f`） |
-| 随应用分发 | Runtime `19.5.0-studio.41`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
+| 随应用分发 | Runtime `19.5.0-studio.42`：Studio overlay + 接缝补丁，由本仓库构建并签名 |
 
 
 同步方式：能直接合入的上游改动走普通合并；Studio 对上游文件的新增改动只放在 `omp-patch/overlay/`，对上游已有文件的接缝改动只放在 `omp-patch/patches/*.patch`，由 `omp:overlay:apply` 与 `omp:patches:regen` 维护，`studio-*` 测试随 overlay 一起维护。

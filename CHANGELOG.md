@@ -5,6 +5,18 @@ All notable changes to OMP Studio are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.4] - 2026-12-31
+
+### Changed
+
+- 内置 Runtime 升级为 `19.5.0-studio.42`（patchset `studio.41` → `studio.42`），上游固定 `a5f826f` 不变；Time Travel 回合边界快照改为后台采集，不再阻塞会话空闲与下一条消息。
+- Bundled Runtime is now `19.5.0-studio.42` (patchset `studio.41` → `studio.42`) with upstream pinned at `a5f826f`; Time Travel's turn-boundary snapshots now run in the background instead of holding the session idle or the next message.
+
+### Fixed
+
+- 修复开启 Time Travel 后，回合结束后的工作区快照阻塞完成通知和下一次发送的问题：快照改为后台排队采集，最后一段输出结束后会话立即进入空闲并可发送下一条消息。
+- Fixed Time Travel's after-turn workspace snapshot delaying the completion notification and the next send: snapshots now queue in the background, so the conversation becomes idle and accepts the next message as soon as output ends.
+
 ## [0.6.3] - 2026-12-31
 
 ### Added
